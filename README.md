@@ -94,7 +94,7 @@ cargo build --manifest-path clients/desktop/src-tauri/Cargo.toml   # desktop she
 gradle assembleDebug -p clients/mobile         # Android debug APK (needs SDK 34)
 python3 backend/actions/test_subtitle_pipeline.py   # pipeline tests
 npm run budget                                 # static payload gate
-npm run deploy                                 # sync ui + wrangler deploy
+npm run deploy                                 # full idempotent deploy (same as npm run go)
 ```
 
 ## CI / CD

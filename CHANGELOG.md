@@ -5,6 +5,11 @@ All notable changes to Nova are documented here. Format follows
 
 ## Unreleased
 
+- **Fix (CI)**: removed `android-actions/setup-android` (fails with `Failed to find package 'tools'` on current
+  runner images; the runner already ships the SDK with licenses accepted).
+- **Fix (deploy)**: `npm run deploy` (root or backend) now runs the full idempotent pipeline, so a fresh clone can
+  no longer fail with `binding DB ... must have a valid database_id`. Old behavior: `npm run deploy:quick` in backend.
+
 - **Fix (auth)**: refresh tokens rotate server-side but native clients never received the new one, so
   desktop/Android were signed out ~30 min after login. `/api/refresh` now returns `refresh_token` to
   header-based clients; Rust core, desktop UI and Android store it. Desktop native commands no longer
