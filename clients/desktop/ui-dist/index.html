@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self' https: http:; media-src 'self' https: http: blob:; img-src 'self' https: http: data:; style-src 'self' 'unsafe-inline'" />
+    <title>Nova</title>
+    <link rel="stylesheet" href="app.css" />
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="brand"><span class="logo">N</span> Nova</div>
+      <input id="search" class="search" type="search" placeholder="Search library…" />
+      <div class="actions">
+        <button id="btn-add" class="btn ghost" title="Add media">+ Add</button>
+        <button id="btn-settings" class="btn ghost" title="Settings">Settings</button>
+        <span id="user-chip" class="chip" hidden></span>
+      </div>
+    </header>
+
+    <main id="view-library">
+      <section id="grid" class="grid"></section>
+      <p id="empty" class="empty" hidden>No titles yet — use “+ Add” to acquire your first release.</p>
+    </main>
+
+    <!-- Settings -->
+    <dialog id="dlg-settings">
+      <h2>Settings</h2>
+      <label>Server URL
+        <input id="in-server" type="url" placeholder="https://nova.your-name.workers.dev" />
+      </label>
+      <label>Access token
+        <input id="in-at" type="password" placeholder="paste from device.html" />
+      </label>
+      <label>Refresh token
+        <input id="in-rt" type="password" placeholder="paste from device.html" />
+      </label>
+      <p class="hint">Sign in: open <code id="login-link">…</code> in your browser, complete the OAuth click, then paste the tokens shown on the device page.</p>
+      <div class="row">
+        <button id="btn-copy-login" class="btn ghost">Copy login URL</button>
+        <span class="spacer"></span>
+        <button id="btn-logout" class="btn danger ghost">Log out</button>
+        <button id="btn-save" class="btn primary">Save &amp; connect</button>
+      </div>
+    </dialog>
+
+    <!-- Add media (StartJob) -->
+    <dialog id="dlg-add">
+      <h2>Add media</h2>
+      <label>Title name<input id="in-name" type="text" placeholder="Movie Name" /></label>
+      <label>Year<input id="in-year" type="number" value="0" min="0" /></label>
+      <label>Magnet or torrent URL<input id="in-magnet" type="text" placeholder="magnet:?xt=urn:btih:…" /></label>
+      <label class="check"><input id="in-sub" type="checkbox" checked /> Also build subtitles (ASR + agentic translation)</label>
+      <div class="row">
+        <span id="add-error" class="error"></span>
+        <span class="spacer"></span>
+        <button id="btn-add-cancel" class="btn ghost">Cancel</button>
+        <button id="btn-add-start" class="btn primary">Start job</button>
+      </div>
+    </dialog>
+
+    <!-- Title detail + player -->
+    <dialog id="dlg-title">
+      <h2 id="t-name">Title</h2>
+      <p id="t-meta" class="hint"></p>
+      <video id="player" controls playsinline hidden></video>
+      <div id="releases" class="releases"></div>
+      <div class="row">
+        <span class="hint" id="dl-progress"></span>
+        <span class="spacer"></span>
+        <button id="btn-close-title" class="btn ghost">Close</button>
+      </div>
+    </dialog>
+
+    <!-- Job watcher -->
+    <dialog id="dlg-job">
+      <h2>Job</h2>
+      <div class="progress"><div id="job-bar" class="bar"></div></div>
+      <p id="job-detail" class="hint">waiting for runner…</p>
+      <div class="row"><span class="spacer"></span><button id="btn-job-close" class="btn ghost">Close</button></div>
+    </dialog>
+
+    <div id="toast" class="toast" hidden></div>
+    <script src="app.js"></script>
+  </body>
+</html>

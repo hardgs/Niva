@@ -1,0 +1,129 @@
+name: acquire
+
+# Nova job runner: magnet -> media (+ optional subtitles) -> R2 + Drive -> callback.
+# Triggered by the Worker via repository_dispatch (event nova-acquire).
+#
+# Required repository secrets:
+#   NOVA_WORKER_URL        https://<your-worker>.workers.dev
+#   INTERNAL_HMAC_SECRET   same value as the Worker secret INTERNAL_HMAC_SECRET
+#   R2_ACCESS_KEY_ID       R2 API token credentials (Account > R2 > Manage API tokens)
+#   R2_SECRET_ACCESS_KEY   "
+#   R2_S3_ENDPOINT         https://<account_id>.r2.cloudflarestorage.com
+#   GROQ_API_KEY           only needed when makeSubtitle is used
+#   DRIVE_RCLONE_CONFIG    optional rclone config text for the cold archive mirror
+
+on:
+  repository_dispatch:
+    types: [nova-acquire]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nova-job-${{ github.event.client_payload.jobId }}
+  cancel-in-progress: true
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    env:
+      NOVA_WORKER_URL: ${{ secrets.NOVA_WORKER_URL }}
+      NOVA_INTERNAL_SECRET: ${{ secrets.INTERNAL_HMAC_SECRET }}
+      GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+      AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+      AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+      R2_ENDPOINT: ${{ secrets.R2_S3_ENDPOINT }}
+      AWS_DEFAULT_REGION: auto
+      P: ${{ toJSON(github.event.client_payload) }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install tools
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq aria2 ffmpeg jq
+
+      - name: Report running
+        run: backend/actions/report.sh "$(jq -r .jobId <<<"$P")" acquire running 0.05 "runner started"
+
+      - name: Download (aria2c, seed disabled)
+        run: |
+          mkdir -p work
+          aria2c --seed-time=0 --dir=work --console-log-level=warn --summary-interval=30 \
+            --enable-dht=true --dht-entry-point=router.bittorrent.com:6881 \
+            --follow-torrent=true --bt-save-metadata=true --file-allocation=none \
+            --max-connection-per-server=8 --split=8 \
+            --timeout=60 --connect-timeout=30 --max-tries=8 --retry-wait=15 \
+            --bt-stop-timeout=900 \
+            "$(jq -r .magnet <<<"$P")"
+
+      - name: Pick largest media file (remux MKV to MP4 when possible)
+        id: pick
+        run: |
+          set -euo pipefail
+          MEDIA=$(find work -type f \( -name '*.mp4' -o -name '*.mkv' -o -name '*.m4v' -o -name '*.webm' \) -printf '%s %p\n' | sort -rn | head -1 | cut -d' ' -f2-)
+          if [ -z "$MEDIA" ]; then echo "no media file found" >&2; exit 1; fi
+          echo "picked: $MEDIA"
+          if [[ "$MEDIA" == *.mkv ]]; then
+            if ffmpeg -y -loglevel error -i "$MEDIA" -c copy work/remuxed.mp4; then
+              MEDIA=work/remuxed.mp4
+              echo "remuxed to MP4 (stream copy)"
+            else
+              echo "remux failed, keeping original container"
+            fi
+          fi
+          SIZE=$(stat -c%s "$MEDIA")
+          echo "media=$MEDIA" >> "$GITHUB_OUTPUT"
+          echo "size=$SIZE" >> "$GITHUB_OUTPUT"
+
+      - name: Subtitles (transcribe + translate)
+        if: ${{ fromJSON(github.event.client_payload.makeSubtitle || 'false') }}
+        run: |
+          MEDIA="${{ steps.pick.outputs.media }}"
+          backend/actions/report.sh "$(jq -r .jobId <<<"$P")" transcribe running 0.3 "ASR + translation"
+          python3 backend/actions/subtitle_pipeline.py \
+            --media "$MEDIA" \
+            --out work/subs.srt \
+            --groq-key "$GROQ_API_KEY" \
+            --target English
+          backend/actions/report.sh "$(jq -r .jobId <<<"$P")" mirror running 0.6 "subtitles ready"
+
+      - name: Upload to R2 (streaming layer)
+        run: |
+          TITLE_ID=$(jq -r .titleId <<<"$P")
+          MEDIA="${{ steps.pick.outputs.media }}"
+          BASE=$(basename "$MEDIA")
+          aws s3 cp --endpoint-url "$R2_ENDPOINT" "$MEDIA" "s3://nova-media/$TITLE_ID/$BASE"
+          if [ -f work/subs.srt ]; then
+            aws s3 cp --endpoint-url "$R2_ENDPOINT" work/subs.srt "s3://nova-media/$TITLE_ID/${BASE%.*}.srt"
+          fi
+          backend/actions/report.sh "$(jq -r .jobId <<<"$P")" mirror running 0.85 "R2 upload complete"
+
+      - name: Mirror to Google Drive (cold archive)
+        env:
+          DRIVE_RCLONE_CONFIG: ${{ secrets.DRIVE_RCLONE_CONFIG }}
+        run: |
+          TITLE_ID=$(jq -r .titleId <<<"$P")
+          if [ -z "$DRIVE_RCLONE_CONFIG" ]; then
+            echo "skipped: no DRIVE_RCLONE_CONFIG secret"
+            exit 0
+          fi
+          mkdir -p /tmp/rclone
+          printf '%s\n' "$DRIVE_RCLONE_CONFIG" > /tmp/rclone/rclone.conf
+          chmod 600 /tmp/rclone/rclone.conf
+          rclone --config /tmp/rclone/rclone.conf copy work "drive:nova-media/$TITLE_ID" --transfers 4
+
+      - name: Finalize (worker callback)
+        run: |
+          backend/actions/finalize.sh \
+            "$(jq -r .jobId <<<"$P")" \
+            "$(jq -r .titleId <<<"$P")" \
+            "$(jq -r .titleName <<<"$P")" \
+            "$(jq -r '.year // 0' <<<"$P")" \
+            "$(jq -r .releaseName <<<"$P")" \
+            "$(basename "${{ steps.pick.outputs.media }}")" \
+            "${{ steps.pick.outputs.size }}" \
+            "$([ -f work/subs.srt ] && echo true || echo false)"
+
+      - name: Report failure
+        if: failure()
+        run: backend/actions/report.sh "$(jq -r .jobId <<<"$P")" finalize failed 1.0 "runner failed" "see Actions log"

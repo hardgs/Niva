@@ -1,0 +1,180 @@
+// Session lifecycle: issue (OAuth callback), refresh (rotation), logout.
+//
+// Access token : JWT HS256, 15 min, Bearer header or nova_at cookie.
+// Refresh token: 32 random bytes, 30 days, stored SHA-256-hashed in D1,
+//                HttpOnly nova_rt cookie (Path=/api) for the web client.
+
+import { cookie, parseCookies, randomToken, sha256Hex, uuid } from "../util";
+import type { Env, UserRow } from "../env";
+import { ConnectError, json } from "../http";
+import { signJwt, verifyJwt } from "./jwt";
+
+export const AT_COOKIE = "nova_at";
+export const RT_COOKIE = "nova_rt";
+export const AT_TTL_SECONDS = 15 * 60;
+export const RT_TTL_SECONDS = 30 * 24 * 3600;
+
+export function toUser(row: UserRow) {
+  return {
+    id: row.id,
+    email: row.email,
+    name: row.name,
+    avatar_url: row.avatar_url,
+    provider: row.provider,
+    created_at: row.created_at,
+  };
+}
+
+export async function issueSessionResponse(
+  env: Env,
+  user: UserRow,
+  flow: "web" | "device",
+  origin: string,
+  secure: boolean,
+): Promise<Response> {
+  const access = await signJwt({ sub: user.id, email: user.email, name: user.name }, env.JWT_SECRET, AT_TTL_SECONDS);
+  const refresh = randomToken(32);
+  await env.DB.prepare(
+    "INSERT INTO refresh_tokens (id, user_id, token_hash, expires_at, created_at) VALUES (?, ?, ?, ?, ?)",
+  )
+    .bind(uuid(), user.id, await sha256Hex(refresh), Date.now() + RT_TTL_SECONDS * 1000, Date.now())
+    .run();
+
+  if (flow === "device") {
+    // Desktop/mobile phase: client reads tokens from /device.html (copy-paste).
+    return new Response(null, {
+      status: 302,
+      headers: {
+        location: `${origin}/device.html?at=${encodeURIComponent(access)}&rt=${encodeURIComponent(refresh)}`,
+        "cache-control": "no-store",
+      },
+    });
+  }
+
+  const headers = new Headers({ location: `${origin}/#/auth`, "cache-control": "no-store" });
+  headers.append(
+    "set-cookie",
+    cookie(AT_COOKIE, access, { maxAge: AT_TTL_SECONDS, path: "/", httpOnly: true, secure, sameSite: "Lax" }),
+  );
+  headers.append(
+    "set-cookie",
+    cookie(RT_COOKIE, refresh, { maxAge: RT_TTL_SECONDS, path: "/api", httpOnly: true, secure, sameSite: "Lax" }),
+  );
+  return new Response(null, { status: 302, headers });
+}
+
+function bearerToken(req: Request): string | null {
+  const h = req.headers.get("authorization");
+  if (!h) return null;
+  const m = /^Bearer\s+(.+)$/i.exec(h.trim());
+  return m ? m[1].trim() : null;
+}
+
+function tokenFromRequest(req: Request): { access: string | null; refresh: string | null } {
+  const cookies = parseCookies(req);
+  return {
+    access: bearerToken(req) ?? cookies[AT_COOKIE] ?? null,
+    refresh: cookies[RT_COOKIE] ?? null,
+  };
+}
+
+export async function requireUser(
+  env: Env,
+  req: Request,
+): Promise<{ payload: { sub: string; email?: string; name?: string }; user: UserRow }> {
+  const { access } = tokenFromRequest(req);
+  if (!access) throw new ConnectError("unauthenticated", "missing access token");
+  const payload = await verifyJwt(access, env.JWT_SECRET);
+  if (!payload) throw new ConnectError("unauthenticated", "invalid or expired access token");
+  const user = await env.DB.prepare("SELECT * FROM users WHERE id = ?").bind(payload.sub).first<UserRow>();
+  if (!user) throw new ConnectError("unauthenticated", "user no longer exists");
+  return { payload, user };
+}
+
+// GET /api/session — cookie- or bearer-authenticated; returns a fresh access
+// token plus the profile list so the client can bootstrap immediately.
+export async function handleSession(req: Request, env: Env): Promise<Response> {
+  const { user } = await requireUser(env, req);
+  const access = await signJwt({ sub: user.id, email: user.email, name: user.name }, env.JWT_SECRET, AT_TTL_SECONDS);
+  const profiles = await env.DB.prepare(
+    "SELECT * FROM profiles WHERE user_id = ? ORDER BY created_at ASC",
+  )
+    .bind(user.id)
+    .all();
+  return json({
+    user: toUser(user),
+    access_token: access,
+    expires_in: AT_TTL_SECONDS,
+    profiles: profiles.results ?? [],
+  });
+}
+
+// POST /api/refresh — rotates the refresh token, returns a new access token.
+// Web clients send the nova_rt cookie; native clients (desktop/mobile) send
+// the refresh token in the x-nova-refresh header (or as a Bearer token).
+export async function handleRefresh(req: Request, env: Env): Promise<Response> {
+  const cookieRefresh = tokenFromRequest(req).refresh;
+  const refresh = cookieRefresh ?? req.headers.get("x-nova-refresh")?.trim() ?? bearerToken(req);
+  if (!refresh) return json({ code: "unauthenticated", message: "missing refresh token" }, 401);
+
+  const hash = await sha256Hex(refresh);
+  const row = await env.DB.prepare(
+    "SELECT * FROM refresh_tokens WHERE token_hash = ? AND revoked_at IS NULL AND expires_at > ?",
+  )
+    .bind(hash, Date.now())
+    .first<{ id: string; user_id: string }>();
+  if (!row) return json({ code: "unauthenticated", message: "invalid or expired refresh token" }, 401);
+
+  const user = await env.DB.prepare("SELECT * FROM users WHERE id = ?").bind(row.user_id).first<UserRow>();
+  if (!user) return json({ code: "unauthenticated", message: "user no longer exists" }, 401);
+
+  // Rotation: revoke the old token, issue a new pair.
+  await env.DB.prepare("UPDATE refresh_tokens SET revoked_at = ? WHERE id = ?").bind(Date.now(), row.id).run();
+  const newRefresh = randomToken(32);
+  await env.DB.prepare(
+    "INSERT INTO refresh_tokens (id, user_id, token_hash, expires_at, created_at) VALUES (?, ?, ?, ?, ?)",
+  )
+    .bind(uuid(), user.id, await sha256Hex(newRefresh), Date.now() + RT_TTL_SECONDS * 1000, Date.now())
+    .run();
+  const access = await signJwt({ sub: user.id, email: user.email, name: user.name }, env.JWT_SECRET, AT_TTL_SECONDS);
+
+  const secure = new URL(req.url).protocol === "https:";
+  const headers = new Headers();
+  headers.append(
+    "set-cookie",
+    cookie(AT_COOKIE, access, { maxAge: AT_TTL_SECONDS, path: "/", httpOnly: true, secure, sameSite: "Lax" }),
+  );
+  headers.append(
+    "set-cookie",
+    cookie(RT_COOKIE, newRefresh, {
+      maxAge: RT_TTL_SECONDS,
+      path: "/api",
+      httpOnly: true,
+      secure,
+      sameSite: "Lax",
+    }),
+  );
+  // Native clients carry no cookie jar and the old token is now revoked, so they
+  // must receive the rotated refresh token in the body. Web clients keep it in
+  // the HttpOnly cookie only (never exposed to page JS).
+  const body: Record<string, unknown> = { user: toUser(user), access_token: access, expires_in: AT_TTL_SECONDS };
+  if (!cookieRefresh) body.refresh_token = newRefresh;
+  return json(body, 200, headers);
+}
+
+// POST /api/logout — revokes the presented refresh token and clears cookies.
+export async function handleLogout(req: Request, env: Env): Promise<Response> {
+  const { refresh } = tokenFromRequest(req);
+  if (refresh) {
+    await env.DB.prepare(
+      "UPDATE refresh_tokens SET revoked_at = ? WHERE token_hash = ? AND revoked_at IS NULL",
+    )
+      .bind(Date.now(), await sha256Hex(refresh))
+      .run();
+  }
+  const secure = new URL(req.url).protocol === "https:";
+  const headers = new Headers();
+  headers.append("set-cookie", cookie(AT_COOKIE, "", { maxAge: 0, path: "/", httpOnly: true, secure, sameSite: "Lax" }));
+  headers.append("set-cookie", cookie(RT_COOKIE, "", { maxAge: 0, path: "/api", httpOnly: true, secure, sameSite: "Lax" }));
+  return json({ ok: true }, 200, headers);
+}

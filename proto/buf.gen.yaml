@@ -1,0 +1,8 @@
+# Optional: generate typed clients from the API contract.
+#   cd proto && buf generate
+# The Worker itself speaks Connect-JSON directly (no codegen needed);
+# this is for TypeScript clients that want buf-generated message types.
+version: v2
+plugins:
+  - remote: buf.build/bufbuild/es
+    out: gen/ts

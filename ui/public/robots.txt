@@ -1,0 +1,8 @@
+User-agent: *
+Allow: /
+Disallow: /api/
+Disallow: /nova.v1.Api/
+Disallow: /ws/
+Disallow: /stream/
+Disallow: /internal/
+Disallow: /auth/

@@ -1,0 +1,14 @@
+# Local development secrets for `wrangler dev` — copy to .dev.vars and fill in.
+# NEVER commit .dev.vars. In production use: npx wrangler secret put <NAME>
+
+JWT_SECRET=dev-only-change-me-32-bytes-minimum
+STREAM_HMAC_SECRET=dev-only-change-me
+INTERNAL_HMAC_SECRET=dev-only-change-me
+
+GOOGLE_CLIENT_ID=
+GOOGLE_CLIENT_SECRET=
+GITHUB_CLIENT_ID=
+GITHUB_CLIENT_SECRET=
+
+# Optional: enables dispatching jobs to GitHub Actions runners
+GHA_TOKEN=

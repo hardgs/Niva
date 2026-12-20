@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.Nova" parent="Theme.Material3.Dark.NoActionBar">
+        <item name="colorPrimary">@color/nova_accent</item>
+        <item name="colorOnPrimary">#0B0F19</item>
+        <item name="android:statusBarColor">@color/nova_bg</item>
+        <item name="android:windowBackground">@color/nova_bg</item>
+    </style>
+</resources>

@@ -1,0 +1,22 @@
+{
+  "name": "nova",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Nova — ultra-optimized media platform: Cloudflare Worker control plane + web client, monorepo.",
+  "type": "module",
+  "workspaces": [
+    "backend"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "go": "node scripts/deploy.mjs",
+    "bootstrap": "node scripts/deploy.mjs",
+    "dev": "npm run dev --workspace backend",
+    "deploy": "npm run deploy --workspace backend",
+    "typecheck": "npm run typecheck --workspace backend",
+    "test": "npm run test --workspace backend",
+    "budget": "node scripts/budget.mjs"
+  }
+}

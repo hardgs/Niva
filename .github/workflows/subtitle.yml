@@ -1,0 +1,83 @@
+name: subtitle
+
+# Nova job runner: existing media in R2 -> subtitles -> R2 -> callback.
+# Triggered by the Worker via repository_dispatch (event nova-subtitle).
+# Requires the same secrets as acquire.yml.
+
+on:
+  repository_dispatch:
+    types: [nova-subtitle]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nova-job-${{ github.event.client_payload.jobId }}
+  cancel-in-progress: true
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    env:
+      NOVA_WORKER_URL: ${{ secrets.NOVA_WORKER_URL }}
+      NOVA_INTERNAL_SECRET: ${{ secrets.INTERNAL_HMAC_SECRET }}
+      GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+      AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+      AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+      R2_ENDPOINT: ${{ secrets.R2_S3_ENDPOINT }}
+      AWS_DEFAULT_REGION: auto
+      P: ${{ toJSON(github.event.client_payload) }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install tools
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg jq
+
+      - name: Report running
+        run: backend/actions/report.sh "$(jq -r .jobId <<<"$P")" transcribe running 0.1 "runner started"
+
+      - name: Fetch media from R2
+        run: |
+          TITLE_ID=$(jq -r .titleId <<<"$P")
+          mkdir -p work
+          aws s3 cp --endpoint-url "$R2_ENDPOINT" --recursive \
+            "s3://nova-media/$TITLE_ID/" work/ --exclude "*" --include "*.mp4" --include "*.mkv" --include "*.m4v" --include "*.webm"
+          MEDIA=$(find work -type f \( -name '*.mp4' -o -name '*.mkv' -o -name '*.m4v' -o -name '*.webm' \) -printf '%s %p\n' | sort -rn | head -1 | cut -d' ' -f2-)
+          if [ -z "$MEDIA" ]; then echo "no media in R2 for title $TITLE_ID" >&2; exit 1; fi
+          echo "media=$MEDIA" >> "$GITHUB_OUTPUT"
+        id: fetch
+
+      - name: Transcribe + translate
+        run: |
+          MEDIA="${{ steps.fetch.outputs.media }}"
+          python3 backend/actions/subtitle_pipeline.py \
+            --media "$MEDIA" \
+            --out "work/subs.srt" \
+            --groq-key "$GROQ_API_KEY" \
+            --target English
+
+      - name: Upload subtitles to R2
+        run: |
+          TITLE_ID=$(jq -r .titleId <<<"$P")
+          MEDIA="${{ steps.fetch.outputs.media }}"
+          BASE=$(basename "$MEDIA")
+          aws s3 cp --endpoint-url "$R2_ENDPOINT" work/subs.srt "s3://nova-media/$TITLE_ID/${BASE%.*}.srt"
+
+      - name: Finalize (worker callback)
+        run: |
+          MEDIA="${{ steps.fetch.outputs.media }}"
+          SIZE=$(stat -c%s "$MEDIA")
+          backend/actions/finalize.sh \
+            "$(jq -r .jobId <<<"$P")" \
+            "$(jq -r .titleId <<<"$P")" \
+            "$(jq -r '.titleName // ""' <<<"$P")" \
+            "$(jq -r '.year // 0' <<<"$P")" \
+            "$(jq -r '.releaseName // ""' <<<"$P")" \
+            "$(basename "$MEDIA")" \
+            "$SIZE" \
+            "true"
+
+      - name: Report failure
+        if: failure()
+        run: backend/actions/report.sh "$(jq -r .jobId <<<"$P")" finalize failed 1.0 "runner failed" "see Actions log"

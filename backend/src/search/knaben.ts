@@ -1,0 +1,128 @@
+// Knaben search + Nova pick scoring.
+//
+// API (verified 2026-12): POST https://api.knaben.org/v1
+//   request : { search_type, search_field, query, categories, order_by,
+//               order_direction, from, size, hide_unsafe, hide_xxx }
+//   response: { hits: [{ title, hash, magnetUrl, details, tracker, date,
+//                        bytes, seeders }] }
+//
+// Nova scoring (non-negotiable formula, weights sum to 1.0):
+//   HEVC/x265        0.40
+//   1080p            0.25
+//   seeders          0.20  (seeders/100, capped at 1)
+//   size <= 8 GiB    0.15  (everything larger is filtered out entirely)
+//   Top 10 by score.
+
+import { ConnectError } from "../http";
+
+export interface CandidateRelease {
+  releaseName: string;
+  source: string;
+  sizeBytes: number;
+  seeders: number;
+  magnet: string;
+  infohash: string;
+  score: number;
+  reasons: string[];
+}
+
+const KNABEN_URL = "https://api.knaben.org/v1";
+const MAX_SIZE_BYTES = 8 * 1024 * 1024 * 1024; // 8 GiB
+const TOP_N = 10;
+const HEVC_RE = /(x\s?265|h\.?265|hevc)/i;
+const F1080_RE = /\b1080p\b/i;
+
+export function scoreRelease(
+  releaseName: string,
+  sizeBytes: number,
+  seeders: number,
+): { score: number; reasons: string[] } {
+  const reasons: string[] = [];
+  let score = 0;
+
+  if (HEVC_RE.test(releaseName)) {
+    score += 0.4;
+    reasons.push("HEVC/x265");
+  }
+  if (F1080_RE.test(releaseName)) {
+    score += 0.25;
+    reasons.push("1080p");
+  }
+  const seedScore = Math.min(Math.max(seeders, 0) / 100, 1);
+  score += 0.2 * seedScore;
+  if (seeders > 0) reasons.push(`${seeders} seeders`);
+  if (sizeBytes > 0 && sizeBytes <= MAX_SIZE_BYTES) {
+    score += 0.15;
+    reasons.push("size <= 8 GiB");
+  }
+  return { score: Math.round(score * 1000) / 1000, reasons };
+}
+
+interface KnabenHit {
+  title?: string;
+  hash?: string;
+  magnetUrl?: string;
+  bytes?: number;
+  seeders?: number;
+  tracker?: string;
+}
+
+export async function searchReleases(query: string): Promise<CandidateRelease[]> {
+  let payload: { hits?: KnabenHit[] };
+  try {
+    const res = await fetch(KNABEN_URL, {
+      method: "POST",
+      headers: { "content-type": "application/json", "user-agent": "nova-worker" },
+      body: JSON.stringify({
+        search_type: "100%", // every word must match the title
+        search_field: "title",
+        query,
+        categories: [],
+        order_by: "seeders",
+        order_direction: "desc",
+        from: 0,
+        size: 100,
+        hide_unsafe: true,
+        hide_xxx: true,
+      }),
+      signal: AbortSignal.timeout(10_000),
+    });
+    if (!res.ok) throw new Error(`knaben HTTP ${res.status}`);
+    payload = (await res.json()) as { hits?: KnabenHit[] };
+  } catch (err) {
+    throw new ConnectError(
+      "unavailable",
+      `release search failed: ${err instanceof Error ? err.message : "unknown error"}`,
+    );
+  }
+
+  const seen = new Set<string>();
+  const candidates: CandidateRelease[] = [];
+  for (const hit of payload.hits ?? []) {
+    const releaseName = hit.title ?? "";
+    const magnet = hit.magnetUrl ?? (hit.hash ? `magnet:?xt=urn:btih:${hit.hash}` : "");
+    const sizeBytes = Number(hit.bytes ?? 0);
+    const seeders = Number(hit.seeders ?? 0);
+    const infohash = hit.hash ?? "";
+
+    if (!releaseName || !magnet || sizeBytes <= 0 || sizeBytes > MAX_SIZE_BYTES) continue;
+    const dedupeKey = infohash || magnet;
+    if (seen.has(dedupeKey)) continue;
+    seen.add(dedupeKey);
+
+    const { score, reasons } = scoreRelease(releaseName, sizeBytes, seeders);
+    candidates.push({
+      releaseName,
+      source: "knaben",
+      sizeBytes,
+      seeders,
+      magnet,
+      infohash,
+      score,
+      reasons,
+    });
+  }
+
+  candidates.sort((a, b) => b.score - a.score || b.seeders - a.seeders);
+  return candidates.slice(0, TOP_N);
+}

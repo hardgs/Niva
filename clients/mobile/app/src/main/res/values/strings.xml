@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Nova</string>
+    <string name="login_title">Sign in with Nova</string>
+    <string name="player_title">Now playing</string>
+    <string name="server_hint">https://nova.your-name.workers.dev</string>
+    <string name="sign_in_google">Sign in with Google</string>
+    <string name="sign_in_github">Sign in with GitHub</string>
+    <string name="refresh">Refresh library</string>
+    <string name="logout">Log out</string>
+</resources>

@@ -1,0 +1,420 @@
+// The 17 unary RPCs of nova.v1.Api, implemented on D1 (+ Knaben + R2 token signing).
+// Responses are JSON in proto-JSON shape (camelCase keys, enum value names),
+// so a buf-generated Connect client can consume them unchanged later.
+
+import type { UserRow } from "../env";
+import { ConnectError } from "../http";
+import { uuid } from "../util";
+import {
+  bool as getBool,
+  num as getNum,
+  str as getStr,
+  type RpcContext,
+  unary,
+} from "./connect";
+import { searchReleases, type CandidateRelease } from "../search/knaben";
+import { dispatchJob } from "../jobs/pipeline";
+import { signStreamToken } from "../stream";
+
+// ---------------------------------------------------------------- mappers
+
+const JOB_STATUS_PROTO: Record<string, string> = {
+  queued: "JOB_STATUS_QUEUED",
+  running: "JOB_STATUS_RUNNING",
+  done: "JOB_STATUS_DONE",
+  failed: "JOB_STATUS_FAILED",
+  cancelled: "JOB_STATUS_CANCELLED",
+};
+
+const JOB_STAGE_PROTO: Record<string, string> = {
+  search: "JOB_STAGE_SEARCH",
+  acquire: "JOB_STAGE_ACQUIRE",
+  transcribe: "JOB_STAGE_TRANSCRIBE",
+  translate: "JOB_STAGE_TRANSLATE",
+  sync: "JOB_STAGE_SYNC",
+  mirror: "JOB_STAGE_MIRROR",
+  finalize: "JOB_STAGE_FINALIZE",
+};
+
+export function toUserJSON(row: UserRow) {
+  return {
+    id: row.id,
+    email: row.email,
+    name: row.name,
+    avatarUrl: row.avatar_url,
+    provider: row.provider,
+    createdAt: row.created_at,
+  };
+}
+
+function toProfileJSON(row: Record<string, unknown>) {
+  return {
+    id: String(row.id),
+    userId: String(row.user_id),
+    name: String(row.name),
+    avatar: String(row.avatar ?? ""),
+    isKid: Number(row.is_kid) === 1,
+    createdAt: Number(row.created_at),
+  };
+}
+
+function parseReleases(raw: unknown): ReleaseJSON[] {
+  if (typeof raw !== "string" || raw.length === 0) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as ReleaseJSON[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+export interface ReleaseJSON {
+  releaseName: string;
+  source: string;
+  sizeBytes: number;
+  seeders: number;
+  magnet: string;
+  infohash: string;
+  score: number;
+  reasons: string[];
+  file?: string;
+  hasSubtitle?: boolean;
+}
+
+function toTitleJSON(row: Record<string, unknown>) {
+  return {
+    id: String(row.id),
+    name: String(row.name),
+    year: Number(row.year ?? 0),
+    kind: String(row.kind ?? "movie"),
+    releases: parseReleases(row.releases),
+    createdAt: Number(row.created_at),
+  };
+}
+
+function toJobJSON(row: Record<string, unknown>) {
+  return {
+    id: String(row.id),
+    userId: String(row.user_id),
+    kind: String(row.kind),
+    status: JOB_STATUS_PROTO[String(row.status)] ?? "JOB_STATUS_UNSPECIFIED",
+    stage: JOB_STAGE_PROTO[String(row.stage)] ?? "JOB_STAGE_UNSPECIFIED",
+    progress: Number(row.progress ?? 0),
+    detail: String(row.detail ?? ""),
+    error: String(row.error ?? ""),
+    titleId: String(row.title_id ?? ""),
+    releaseName: String(row.release_name ?? ""),
+    createdAt: Number(row.created_at),
+    updatedAt: Number(row.updated_at),
+  };
+}
+
+function toReleaseJSON(r: CandidateRelease): ReleaseJSON {
+  return {
+    releaseName: r.releaseName,
+    source: r.source,
+    sizeBytes: r.sizeBytes,
+    seeders: r.seeders,
+    magnet: r.magnet,
+    infohash: r.infohash,
+    score: r.score,
+    reasons: r.reasons,
+  };
+}
+
+// ---------------------------------------------------------------- helpers
+
+function requireStr(body: Record<string, unknown>, ...keys: string[]): string {
+  for (const k of keys) {
+    const v = body[k];
+    if (typeof v === "string" && v.length > 0) return v;
+  }
+  throw new ConnectError("invalid_argument", `missing required field (${keys.join(" | ")})`);
+}
+
+async function ownProfileId(c: RpcContext): Promise<string> {
+  const pid = getStr(c.body, "profileId", "profile_id");
+  if (!pid) return "";
+  const row = await c.env.DB.prepare("SELECT id FROM profiles WHERE id = ? AND user_id = ?")
+    .bind(pid, c.user.id)
+    .first();
+  if (!row) throw new ConnectError("invalid_argument", "unknown profile for this user");
+  return pid;
+}
+
+// Pre-create (or look up) a library entry by (name, year).
+async function upsertTitleShell(env: import("../env").Env, name: string, year: number): Promise<string> {
+  const existing = await env.DB.prepare("SELECT id FROM titles WHERE name = ? AND year = ?")
+    .bind(name, year)
+    .first<{ id: string }>();
+  if (existing) return existing.id;
+  const id = uuid();
+  await env.DB.prepare(
+    "INSERT INTO titles (id, name, year, kind, releases, created_at) VALUES (?, ?, ?, 'movie', '[]', ?)",
+  )
+    .bind(id, name, year, Date.now())
+    .run();
+  return id;
+}
+
+function registerApiRoutes(): void {
+  // ---- account / profiles --------------------------------------------------
+
+  unary("GetMe", async (c) => toUserJSON(c.user));
+
+  unary("ListProfiles", async (c) => {
+    const rows = await c.env.DB.prepare("SELECT * FROM profiles WHERE user_id = ? ORDER BY created_at ASC")
+      .bind(c.user.id)
+      .all();
+    return { profiles: (rows.results ?? []).map(toProfileJSON) };
+  });
+
+  unary("CreateProfile", async (c) => {
+    const name = requireStr(c.body, "name");
+    const avatar = getStr(c.body, "avatar");
+    const isKid = getBool(c.body, "isKid", "is_kid");
+    const countRow = await c.env.DB.prepare("SELECT COUNT(*) AS n FROM profiles WHERE user_id = ?")
+      .bind(c.user.id)
+      .first<{ n: number }>();
+    if ((countRow?.n ?? 0) >= 10) {
+      throw new ConnectError("resource_exhausted", "profile limit reached (10)");
+    }
+    const id = uuid();
+    await c.env.DB.prepare(
+      "INSERT INTO profiles (id, user_id, name, avatar, is_kid, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+    )
+      .bind(id, c.user.id, name, avatar, isKid ? 1 : 0, Date.now())
+      .run();
+    return { id, userId: c.user.id, name, avatar, isKid, createdAt: Date.now() };
+  });
+
+  unary("DeleteProfile", async (c) => {
+    const id = requireStr(c.body, "id");
+    const row = await c.env.DB.prepare("SELECT id FROM profiles WHERE id = ? AND user_id = ?")
+      .bind(id, c.user.id)
+      .first();
+    if (!row) throw new ConnectError("not_found", "profile not found");
+    await c.env.DB.batch([
+      c.env.DB.prepare("DELETE FROM profiles WHERE id = ?").bind(id),
+      c.env.DB.prepare("DELETE FROM favorites WHERE user_id = ? AND profile_id = ?").bind(c.user.id, id),
+      c.env.DB.prepare("DELETE FROM watch_history WHERE user_id = ? AND profile_id = ?").bind(c.user.id, id),
+    ]);
+    return {};
+  });
+
+  unary("GetStreamToken", async (c) => {
+    const titleId = requireStr(c.body, "titleId", "title_id");
+    const file = requireStr(c.body, "file");
+    const title = await c.env.DB.prepare("SELECT releases FROM titles WHERE id = ?").bind(titleId).first();
+    if (!title) throw new ConnectError("not_found", "title not found");
+    const releases = parseReleases(title.releases);
+
+    // A media file must be a finalized release. A subtitle file (.srt/.vtt) is
+    // allowed when it derives from a ready release: the runner stores subtitles
+    // right next to the media (`Movie.2021.mp4` + `Movie.2021.srt`).
+    const lower = file.toLowerCase();
+    const isSubtitle = lower.endsWith(".srt") || lower.endsWith(".vtt");
+    const base = isSubtitle ? file.slice(0, file.lastIndexOf(".")) : file;
+    const rel = releases.find((r) => r.file === base || r.file === file);
+    if (!rel) throw new ConnectError("invalid_argument", "file is not available for this title yet");
+
+    const signed = await signStreamToken(c.env, titleId, file, c.user.id);
+    return {
+      url: `${c.url.origin}/stream/${encodeURIComponent(titleId)}/${encodeURIComponent(file)}`,
+      token: signed.token,
+      mode: "STREAM_MODE_DIRECT",
+      expiresAt: signed.expiresAt,
+    };
+  });
+
+  // ---- library -------------------------------------------------------------
+
+  unary("ListTitles", async (c) => {
+    const limit = Math.min(Math.max(getNum(c.body, "limit", 100), 1), 500);
+    const rows = await c.env.DB.prepare("SELECT * FROM titles ORDER BY created_at DESC LIMIT ?")
+      .bind(limit)
+      .all();
+    return { titles: (rows.results ?? []).map(toTitleJSON) };
+  });
+
+  unary("GetTitle", async (c) => {
+    const id = requireStr(c.body, "id");
+    const row = await c.env.DB.prepare("SELECT * FROM titles WHERE id = ?").bind(id).first();
+    if (!row) throw new ConnectError("not_found", "title not found");
+    return toTitleJSON(row);
+  });
+
+  unary("SearchTitles", async (c) => {
+    const query = requireStr(c.body, "query");
+    const candidates = await searchReleases(query);
+    return { releases: candidates.map(toReleaseJSON) };
+  });
+
+  // ---- jobs ----------------------------------------------------------------
+
+  unary("StartJob", async (c) => {
+    const kind = getStr(c.body, "kind");
+    if (kind !== "acquire" && kind !== "subtitle") {
+      throw new ConnectError("invalid_argument", 'kind must be "acquire" or "subtitle"');
+    }
+    const makeSubtitle = getBool(c.body, "makeSubtitle", "make_subtitle");
+
+    let magnet = "";
+    let titleName = "";
+    let year = 0;
+    let titleId = getStr(c.body, "titleId", "title_id");
+    let releaseName = getStr(c.body, "releaseName", "release_name");
+
+    if (kind === "acquire") {
+      magnet = requireStr(c.body, "magnet");
+      if (!magnet.startsWith("magnet:")) {
+        throw new ConnectError("invalid_argument", "magnet must be a magnet: URI");
+      }
+      titleName = requireStr(c.body, "titleName", "title_name");
+      year = Math.trunc(getNum(c.body, "year", 0));
+      // Pre-create (or reuse) the library entry so the runner knows the R2
+      // key prefix `titleId/...` before it reports back.
+      titleId = await upsertTitleShell(c.env, titleName, year);
+    } else {
+      titleId = requireStr(c.body, "titleId", "title_id");
+      const exists = await c.env.DB.prepare("SELECT id FROM titles WHERE id = ?").bind(titleId).first();
+      if (!exists) throw new ConnectError("not_found", "title not found");
+    }
+
+    const now = Date.now();
+    const id = uuid();
+    const payload = {
+      magnet,
+      releaseName,
+      titleName,
+      year,
+      makeSubtitle,
+      titleId,
+    };
+    await c.env.DB.prepare(
+      "INSERT INTO jobs (id, user_id, kind, status, stage, progress, payload, result, error, title_id, release_name, created_at, updated_at) VALUES (?, ?, ?, 'queued', 'search', 0, ?, '{}', '', ?, ?, ?, ?)",
+    )
+      .bind(id, c.user.id, kind, JSON.stringify(payload), titleId, releaseName, now, now)
+      .run();
+
+    const row = await c.env.DB.prepare("SELECT * FROM jobs WHERE id = ?").bind(id).first();
+    const jobRow = row as Record<string, unknown>;
+    // Fire the GitHub Actions runner after the response returns.
+    c.execCtx.waitUntil(dispatchJob(c.env, { id, kind, payload: JSON.stringify(payload) }));
+    return toJobJSON(jobRow);
+  });
+
+  unary("GetJob", async (c) => {
+    const id = requireStr(c.body, "id");
+    const row = await c.env.DB.prepare("SELECT * FROM jobs WHERE id = ? AND user_id = ?")
+      .bind(id, c.user.id)
+      .first();
+    if (!row) throw new ConnectError("not_found", "job not found");
+    return toJobJSON(row as Record<string, unknown>);
+  });
+
+  unary("ListJobs", async (c) => {
+    const limit = Math.min(Math.max(getNum(c.body, "limit", 50), 1), 200);
+    const rows = await c.env.DB.prepare(
+      "SELECT * FROM jobs WHERE user_id = ? ORDER BY updated_at DESC LIMIT ?",
+    )
+      .bind(c.user.id, limit)
+      .all();
+    return { jobs: (rows.results ?? []).map(toJobJSON) };
+  });
+
+  unary("CancelJob", async (c) => {
+    const id = requireStr(c.body, "id");
+    await c.env.DB.prepare(
+      "UPDATE jobs SET status = 'cancelled', updated_at = ? WHERE id = ? AND user_id = ? AND status IN ('queued', 'running')",
+    )
+      .bind(Date.now(), id, c.user.id)
+      .run();
+    const row = await c.env.DB.prepare("SELECT * FROM jobs WHERE id = ? AND user_id = ?")
+      .bind(id, c.user.id)
+      .first();
+    if (!row) throw new ConnectError("not_found", "job not found");
+    const job = toJobJSON(row as Record<string, unknown>);
+    if (job.status !== "JOB_STATUS_CANCELLED") {
+      throw new ConnectError("failed_precondition", "job is no longer cancellable");
+    }
+    return job;
+  });
+
+  // ---- favorites + history -------------------------------------------------
+
+  unary("AddFavorite", async (c) => {
+    const titleId = requireStr(c.body, "titleId", "title_id");
+    const profileId = await ownProfileId(c);
+    await c.env.DB.prepare(
+      "INSERT OR IGNORE INTO favorites (id, user_id, profile_id, title_id, added_at) VALUES (?, ?, ?, ?, ?)",
+    )
+      .bind(uuid(), c.user.id, profileId, titleId, Date.now())
+      .run();
+    return {};
+  });
+
+  unary("RemoveFavorite", async (c) => {
+    const titleId = requireStr(c.body, "titleId", "title_id");
+    const profileId = await ownProfileId(c);
+    await c.env.DB.prepare("DELETE FROM favorites WHERE user_id = ? AND profile_id = ? AND title_id = ?")
+      .bind(c.user.id, profileId, titleId)
+      .run();
+    return {};
+  });
+
+  unary("ListFavorites", async (c) => {
+    const profileId = await ownProfileId(c);
+    const rows = await c.env.DB.prepare(
+      "SELECT f.title_id, f.added_at, t.name, t.year, t.kind FROM favorites f LEFT JOIN titles t ON t.id = f.title_id WHERE f.user_id = ? AND f.profile_id = ? ORDER BY f.added_at DESC LIMIT 200",
+    )
+      .bind(c.user.id, profileId)
+      .all();
+    return {
+      favorites: (rows.results ?? []).map((r) => ({
+        titleId: String(r.title_id),
+        addedAt: Number(r.added_at),
+        name: String(r.name ?? ""),
+        year: Number(r.year ?? 0),
+        kind: String(r.kind ?? ""),
+      })),
+    };
+  });
+
+  unary("UpsertHistory", async (c) => {
+    const titleId = requireStr(c.body, "titleId", "title_id");
+    const file = requireStr(c.body, "file");
+    const position = getNum(c.body, "positionSeconds", 0);
+    const duration = getNum(c.body, "durationSeconds", 0);
+    const profileId = await ownProfileId(c);
+    await c.env.DB.prepare(
+      "INSERT INTO watch_history (user_id, profile_id, title_id, file, position_seconds, duration_seconds, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (user_id, profile_id, title_id, file) DO UPDATE SET position_seconds = excluded.position_seconds, duration_seconds = excluded.duration_seconds, updated_at = excluded.updated_at",
+    )
+      .bind(c.user.id, profileId, titleId, file, position, duration, Date.now())
+      .run();
+    return {};
+  });
+
+  unary("ListHistory", async (c) => {
+    const profileId = await ownProfileId(c);
+    const limit = Math.min(Math.max(getNum(c.body, "limit", 50), 1), 200);
+    const rows = await c.env.DB.prepare(
+      "SELECT h.title_id, h.file, h.position_seconds, h.duration_seconds, h.updated_at, t.name, t.year FROM watch_history h LEFT JOIN titles t ON t.id = h.title_id WHERE h.user_id = ? AND h.profile_id = ? ORDER BY h.updated_at DESC LIMIT ?",
+    )
+      .bind(c.user.id, profileId, limit)
+      .all();
+    return {
+      items: (rows.results ?? []).map((r) => ({
+        titleId: String(r.title_id),
+        file: String(r.file),
+        positionSeconds: Number(r.position_seconds ?? 0),
+        durationSeconds: Number(r.duration_seconds ?? 0),
+        updatedAt: Number(r.updated_at),
+        name: String(r.name ?? ""),
+        year: Number(r.year ?? 0),
+      })),
+    };
+  });
+}
+
+registerApiRoutes();

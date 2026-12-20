@@ -1,0 +1,43 @@
+// Nova Worker configuration.
+// Deploy from backend/:  npm run deploy  (wrangler handles Cloudflare login)
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "nova",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-01-15",
+
+  // Static assets = the official website (built from ui/public by scripts/sync-ui.mjs).
+  // Asset-matched requests are served directly; everything else (auth, RPC, WS,
+  // stream, internal) hits the Worker below.
+  "assets": {
+    "directory": "./public",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application"
+  },
+
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "nova-db",
+      "database_id": "REPLACE_WITH_D1_ID",
+      "migrations_dir": "migrations"
+    }
+  ],
+
+  "r2_buckets": [
+    {
+      "binding": "MEDIA",
+      "bucket_name": "nova-media"
+    }
+  ],
+
+  "vars": {
+    // GitHub repo that receives repository_dispatch events for job runners.
+    // bootstrap/setup.sh replaces this placeholder automatically.
+    "github_repo": "your-org/nova"
+  },
+
+  "observability": {
+    "enabled": true
+  }
+}

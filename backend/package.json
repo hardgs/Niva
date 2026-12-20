@@ -1,0 +1,21 @@
+{
+  "name": "@nova/backend",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Nova control plane — Cloudflare Worker: auth, Connect-JSON RPC, D1, R2 streaming, WebSocket job hub.",
+  "scripts": {
+    "sync:ui": "node scripts/sync-ui.mjs",
+    "dev": "npm run sync:ui && wrangler dev",
+    "deploy": "npm run sync:ui && wrangler deploy",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "dry-run": "npm run sync:ui && wrangler deploy --dry-run --outdir dist-check"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^4.20260101",
+    "typescript": "^5.7.0",
+    "vitest": "^3.0.0",
+    "wrangler": "^4.0.0"
+  }
+}

@@ -1,0 +1,41 @@
+# dependencies
+node_modules/
+
+# wrangler state (local D1, caches, dev output)
+.wrangler/
+backend/.wrangler/
+backend/public/
+
+# secrets — NEVER commit these
+.dev.vars
+.env.deploy
+.env
+*.pem
+*.p12
+secrets/
+
+# build output
+dist/
+dist-check/
+*.tsbuildinfo
+
+# svelte-kit local build output
+.svelte-kit/
+ui/build/
+
+# rust / tauri build output
+target/
+clients/desktop/src-tauri/gen/
+
+# logs & OS noise
+*.log
+__pycache__/
+*.pyc
+.DS_Store
+Thumbs.db
+
+# android signing key (see scripts/android-keystore.mjs)
+*.jks
+clients/mobile/.gradle/
+clients/mobile/**/build/
+clients/mobile/local.properties
