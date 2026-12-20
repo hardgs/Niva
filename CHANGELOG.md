@@ -5,6 +5,8 @@ All notable changes to Nova are documented here. Format follows
 
 ## Unreleased
 
+- **Fix (provision)**: R2 creation is now verified via `r2 bucket list`; a failed create (e.g. R2 not enabled on the account) stops with a clear message instead of reporting success.
+
 - **Fix (CI)**: removed `android-actions/setup-android` (fails with `Failed to find package 'tools'` on current
   runner images; the runner already ships the SDK with licenses accepted).
 - **Fix (deploy)**: `npm run deploy` (root or backend) now runs the full idempotent pipeline, so a fresh clone can

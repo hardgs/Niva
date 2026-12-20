@@ -69,10 +69,27 @@ if (/REPLACE_WITH_D1_ID/.test(cfg)) {
 }
 
 // ---------------------------------------------------------------- R2 ------
-console.log("ensuring R2 bucket nova-media …");
-const r2 = wrangler(["r2", "bucket", "create", "nova-media"], { allowFail: true });
-if (/already exists/i.test(r2)) console.log("R2 bucket nova-media already exists");
-else if (/creat/i.test(r2)) console.log("R2 bucket nova-media created");
-else console.log("R2 bucket status unclear (deploy will validate):", r2.trim().split("\n")[0] ?? "");
+const R2_NAME = "nova-media";
+const hasBucket = () => new RegExp(`\\b${R2_NAME}\\b`).test(wrangler(["r2", "bucket", "list"], { allowFail: true }));
+
+console.log(`ensuring R2 bucket ${R2_NAME} …`);
+if (hasBucket()) {
+  console.log(`R2 bucket ${R2_NAME} already exists`);
+} else {
+  const out = wrangler(["r2", "bucket", "create", R2_NAME], { allowFail: true });
+  // Trust the bucket list, never the create output (it prints "Creating…" even on failure).
+  if (hasBucket()) {
+    console.log(`R2 bucket ${R2_NAME} created`);
+  } else {
+    console.error(out.trim());
+    const notEnabled = /10042|enable R2|not enabled|purchase/i.test(out);
+    throw new Error(
+      notEnabled
+        ? "R2 is not enabled on this Cloudflare account. One-time step: open https://dash.cloudflare.com → R2 Object Storage → Get started " +
+            "(the free plan needs a payment method on file; the free tier of 10 GB is not charged). Then run `npm run go` again."
+        : `could not create the R2 bucket ${R2_NAME} — see the error above (token needs R2 edit permission).`,
+    );
+  }
+}
 
 console.log("provision done");
