@@ -63,7 +63,7 @@ jobs:
         working-directory: backend
 
       - name: Upload build output (worker bundle + website)
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: niva-build-output
           path: |
@@ -91,7 +91,7 @@ jobs:
         working-directory: core
 
       - name: Upload core libraries
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: niva-core-libs
           path: |
@@ -143,7 +143,7 @@ jobs:
         working-directory: clients/desktop
 
       - name: Upload installers
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: niva-desktop-${{ matrix.name }}
           path: |
@@ -198,7 +198,7 @@ jobs:
         working-directory: clients/mobile
 
       - name: Upload APKs
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: niva-mobile-apk
           path: clients/mobile/app/build/outputs/apk/**/*.apk
