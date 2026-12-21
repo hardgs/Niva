@@ -250,5 +250,9 @@
   "drive_connected": "Connected - your Drive",
   "drive_disconnected": "Google Drive disconnected - files stay in your Drive; reconnect to stream them again",
   "svc_not_configured": "Server has no Google OAuth keys yet - put GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET in .env.deploy and run npm run go",
-  "gh_not_configured": "Server has no GitHub OAuth keys yet - put GITHUB_CLIENT_ID / GITHUB_CLIENT_SECRET in .env.deploy and run npm run go"
+  "gh_not_configured": "Server has no GitHub OAuth keys yet - put GITHUB_CLIENT_ID / GITHUB_CLIENT_SECRET in .env.deploy and run npm run go",
+  "packs_instead_heading": "Get the whole season instead",
+  "whole_season": "whole season downloads",
+  "picker_hint_packs": "Prefer the whole season? The packs sit right below the best pick — the entire season downloads in one go.",
+  "sign_in_continue": "After you sign in, we'll continue connecting the service automatically."
 }

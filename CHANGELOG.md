@@ -3,6 +3,28 @@
 All notable changes to Niva are documented here. Format follows
 [Keep a Changelog](https://keepachangelog.com); versioning is SemVer.
 
+## v19 — connect bounces fixed, signed Android APKs, season-pack option, keys card that speaks
+
+### Connect bounce ("I request /auth/drive, I got the home page" + "click connect, nothing happens")
+- **Diagnosis against the LIVE deployment first** (the Worker at `niva.<account>.workers.dev` answered every probe): the routes DO exist (`/auth/drive` 302s, `/api/connect/ticket`, `/api/connect/*` all deployed — the live Worker is v17+). The "home page" was the SPA shell served at `/#/auth?error=sign_in_first` — the Worker's not-signed-in bounce. Two real gaps made that happen during normal use:
+  1. **GitHub connect never auto-refreshed** (`auth/providers.ts`): the web app rotates its cookies only at boot, so a tab open longer than the 15-minute access-cookie TTL hit `/auth/github/connect` with a stale cookie — and the handler used plain `requireUser`, bouncing to `sign_in_first` even though the 30-day refresh cookie was perfectly valid. Drive already did the rotation; GitHub now does too (`requireUserAutoRefresh`, re-armed cookies ride on the GitHub 302).
+  2. **The bounce dead-ended**: GitHub landed on `#/settings?connect_error=sign_in_first`, Drive on `#/auth?error=sign_in_first`, and the sign-in card did nothing with the request afterwards — you signed in and were dumped on the home page, connect not retried. Both bounces now carry `next=/auth/…` (strictly whitelisted to the two connect paths, nothing else), the sign-in card says "After you sign in, we'll continue connecting … automatically", and after a successful sign-in the SPA navigates straight into the OAuth flow. Opening `/auth/drive` in a fresh browser, signing in, and continuing now WORKS end to end.
+- The native path is unchanged and already correct: ticket → system browser. (Reminder: an ALREADY-INSTALLED desktop build predates the ticket flow — rebuild from this tree; the old binary keeps bouncing no matter what the Worker does.)
+
+### Android release APKs are SIGNED — with or without secrets ("the android output need sign")
+- `release.yml` used to sign only when the `ANDROID_KEYSTORE_*` secrets existed, and silently uploaded UNSIGNED `*-release.apk` otherwise — Android refused to install them. Now every APK is signed, always:
+  1. Repo secrets when configured (permanent key);
+  2. else a keystore generated on the first run (`keytool`, RSA-4096, 10000 days) and stored in the **Actions cache** — later builds restore the SAME key, so APKs remain installable as updates (a fresh key every run would break updating);
+  3. the first-generated keystore + its password are additionally uploaded as a private `android-keystore-backup` artifact (retention 90 d) — GitHub caches are evictable, so promote it to repo secrets (`node scripts/android-keystore.mjs` does the same locally).
+- The sign step runs unconditionally: `zipalign` + `apksigner sign` + `apksigner verify`, output copied in place, so the release upload contains only signed APKs.
+
+### Season-pack option above the episode rows ("isn't better show an item of the season pack. on above")
+- The episode picker already returned packs — but buried at the BOTTOM of the page. Now, in episode mode: Best pick (the pinned episode file) → **"Get the whole season instead"** (the season packs, with an explicit orange **"whole season downloads"** chip so the alternative is never mistaken for the episode) → "Other releases". The hint sentence points at the packs when they exist ("Prefer the whole season? The packs sit right below the best pick…"). New i18n keys (`packs_instead_heading`, `whole_season`, `picker_hint_packs`) shipped in en.json; backend ordering and the `packs` wire field are untouched.
+
+### "My API keys" card now explains instead of going silent ("no groq token field?")
+- The Groq key field ALWAYS existed (`PROVIDERS = ["groq", "google", "openai", "openrouter"]`, per-user sealed under `user_secrets`); what broke was that a failing `GET /api/keys` (missing `KEYS_SECRET` → 500, expired session → 401) left the card EMPTY with only a fast-vanishing toast — it looked like the feature didn't exist. The card now renders the failure inline: "(500 …) The server is missing KEYS_SECRET — run `npm run go` once more (it generates the key), then reload Settings" or the sign-in hint, and the Groq row is labelled "Groq (AI subtitles)". An empty provider list gets its own line instead of a blank card.
+- `KEYS_SECRET` auto-generation on deploy was verified in place (`scripts/push-secrets.mjs` AUTO_GENERATE list); a fresh `npm run go` on the current tree yields a working keys endpoint.
+
 ## v17 — Android build (tauri 2.13), folder-torrent episode picks, per-user services
 
 ### Android CI (`Unresolved reference 'TauriActivity'`, the failing release job)

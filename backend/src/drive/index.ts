@@ -360,10 +360,12 @@ async function userOrPage(req: Request, env: Env, url: URL): Promise<{ user: Use
   } catch {
     // Not signed in (or the 30-day refresh cookie is gone too). The SPA's
     // #/auth route shows the sign-in card — and once signed in, the PWA's
-    // Settings page offers the Drive connect button again.
+    // Settings page offers the Drive connect button again. v19: `next`
+    // makes the SPA continue straight into the Drive connect after the
+    // sign-in instead of dumping the user on the home page.
     return new Response(null, {
       status: 302,
-      headers: { location: "/#/auth?error=sign_in_first", "cache-control": "no-store" },
+      headers: { location: "/#/auth?error=sign_in_first&next=/auth/drive", "cache-control": "no-store" },
     });
   }
   return { user: auth.user, rotated: auth.rotated };

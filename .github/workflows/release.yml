@@ -6,7 +6,9 @@ name: Release
 #   - niva-worker-bundle.zip, niva-website.zip, niva-api-contract.zip
 #   - desktop installers: Linux (.deb, .AppImage), Windows (.exe), macOS (.dmg, universal)
 #   - Android APKs — Tauri 2 mobile (Rust + niva-core) with ExoPlayer playback
-#     (signed when ANDROID_KEYSTORE_* secrets exist: `node scripts/android-keystore.mjs`)
+#     (EVERY APK is signed, v19: ANDROID_KEYSTORE_* secrets when configured,
+#     otherwise a keystore is generated once and cached for later builds —
+#     `node scripts/android-keystore.mjs` still sets the permanent secret)
 #
 # Nothing runs on plain pushes and nothing runs on pull requests — CI and
 # Dependabot were removed in v7 (the deploy workflow is manual-only).
@@ -216,14 +218,67 @@ jobs:
             --config "{\"version\":\"$VER\",\"bundle\":{\"android\":{\"versionCode\":$VCODE}}}"
         working-directory: clients/mobile
 
-      - name: Sign release APKs (when a keystore is configured)
-        if: env.KS_B64 != ''
+      # v19: EVERY release APK is signed. Priority:
+      #   1. ANDROID_KEYSTORE_* repo secrets (the permanent key — set them once
+      #      with `node scripts/android-keystore.mjs`, or from the backup
+      #      artifact uploaded below).
+      #   2. A keystore generated on the first run and stored in the Actions
+      #      cache — later builds reuse the SAME key, so APKs stay installable
+      #      as updates (Android refuses to install a different signature).
+      # The keystore + password are also uploaded as a private backup artifact
+      # the very first time they are generated (promote them to secrets!).
+      - name: Restore cached signing keystore (when no secret is configured)
+        if: env.KS_B64 == ''
+        uses: actions/cache@v4
+        with:
+          path: keystore
+          key: niva-android-keystore-${{ github.run_id }}
+          restore-keys: |
+            niva-android-keystore-
+
+      - name: Prepare signing keystore (secret, cache, or fresh)
         env:
-          KS_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          KS_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-          KS_KEYPASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          KS_PASS_SECRET: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KS_ALIAS_SECRET: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KS_KEYPASS_SECRET: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
-          echo "$KS_B64" | base64 -d > "$RUNNER_TEMP/niva.jks"
+          if [ -n "$KS_B64" ]; then
+            echo "$KS_B64" | base64 -d > "$RUNNER_TEMP/niva.jks"
+            {
+              echo "KS_ALIAS=$KS_ALIAS_SECRET"
+              echo "KS_PASS=$KS_PASS_SECRET"
+              echo "KS_KEYPASS=$KS_KEYPASS_SECRET"
+            } >> "$GITHUB_ENV"
+            echo "keystore source: repo secrets (permanent key)"
+          elif [ -f keystore/niva-release.jks ]; then
+            cp keystore/niva-release.jks "$RUNNER_TEMP/niva.jks"
+            KP=$(cat keystore/niva-release.password)
+            {
+              echo "KS_ALIAS=niva"
+              echo "KS_PASS=$KP"
+              echo "KS_KEYPASS=$KP"
+            } >> "$GITHUB_ENV"
+            echo "keystore source: restored from the Actions cache (same key as previous builds)"
+          else
+            mkdir -p keystore
+            KP=$(openssl rand -base64 24 | tr -d '\n=' | tr '+/' '-_')
+            keytool -genkeypair -v -keystore keystore/niva-release.jks -alias niva \
+              -keyalg RSA -keysize 4096 -validity 10000 \
+              -storepass "$KP" -keypass "$KP" \
+              -dname "CN=Niva, OU=Niva, O=Niva, C=US" 2>&1 | tail -1
+            echo "$KP" > keystore/niva-release.password
+            cp keystore/niva-release.jks "$RUNNER_TEMP/niva.jks"
+            {
+              echo "KS_ALIAS=niva"
+              echo "KS_PASS=$KP"
+              echo "KS_KEYPASS=$KP"
+              echo "KS_GENERATED=1"
+            } >> "$GITHUB_ENV"
+            echo "keystore source: freshly generated — cached for future builds and uploaded as a backup artifact"
+          fi
+
+      - name: Sign release APKs (always — every APK on the release is signed)
+        run: |
           BT=$(ls -d "$ANDROID_HOME"/build-tools/*/ | sort -V | tail -1)
           for APK in $(find clients/mobile/src-tauri/gen/android/app/build/outputs/apk -name '*-release-*.apk' -o -name 'app-*-release.apk' | sort -u); do
             OUT="${APK%.apk}-signed.apk"
@@ -241,6 +296,21 @@ jobs:
           find clients/mobile/src-tauri/gen/android/app/build/outputs/apk \
             -name '*.apk' -exec cp {} dist-apk/ \;
           ls -la dist-apk
+
+      # v19: the first generated keystore is the ONLY copy — GitHub caches are
+      # evictable. Download this artifact once and promote it to the
+      # ANDROID_KEYSTORE_* repo secrets (base64 the .jks, keep the password)
+      # so the signature stays stable even after a cache miss.
+      - name: Upload keystore backup (only when freshly generated)
+        if: env.KS_GENERATED == '1'
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-keystore-backup
+          path: |
+            keystore/niva-release.jks
+            keystore/niva-release.password
+          retention-days: 90
+          if-no-files-found: ignore
 
       - name: Upload to release
         run: |

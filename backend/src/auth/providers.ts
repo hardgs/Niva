@@ -19,7 +19,7 @@
 import { cookie, parseCookies, randomHex } from "../util";
 import type { Env } from "../env";
 import { json } from "../http";
-import { requireUser } from "./session";
+import { requireUser, requireUserAutoRefresh, refreshedCookieHeaders, type RotatedSession } from "./session";
 import { consumeConnectTicket, issueConnectTicket } from "./connect-tickets";
 import { sealSecret, driveRefreshKey, legacyDriveOwnerId } from "../drive";
 import { kvGet, kvPut, kvDel } from "../lib/kv";
@@ -64,9 +64,17 @@ async function sealOpen(env: Env, sealed: string): Promise<string> {
  *  Bearer) OR a one-time connect ticket (v16): the native apps open this URL
  *  in the system browser with `?ticket=<id>` because they hold no cookies
  *  (see auth/connect-tickets.ts). Opens GitHub's official authorize page; no
- *  tokens are hand-made. */
+ *  tokens are hand-made.
+ *
+ *  v19: the web-cookie path now uses requireUserAutoRefresh, same as the Drive
+ *  flow — the 15-minute access cookie is routinely stale when a tab has been
+ *  open for a while (the web app only rotates at boot), and the old plain
+ *  requireUser turned that into a `sign_in_first` bounce straight back to the
+ *  home page. With a valid 30-day refresh cookie the session is rotated right
+ *  here and the re-armed cookies ride along on the GitHub 302. */
 export async function beginGithubConnect(req: Request, env: Env, url: URL): Promise<Response> {
   let userId: string;
+  let rotated: RotatedSession | null = null;
   const ticket = url.searchParams.get("ticket") ?? "";
   if (ticket) {
     // One-time, service-bound, 10-minute ticket from the native app.
@@ -80,12 +88,16 @@ export async function beginGithubConnect(req: Request, env: Env, url: URL): Prom
     userId = user.id;
   } else {
     try {
-      const { user } = await requireUser(env, req);
-      userId = user.id;
+      const auth = await requireUserAutoRefresh(env, req);
+      userId = auth.user.id;
+      rotated = auth.rotated;
     } catch {
+      // Not signed in (or the refresh cookie is gone too). v19: bounce to the
+      // sign-in card with `next` — after signing in the SPA continues straight
+      // into the GitHub connect instead of dumping the user on the home page.
       return new Response(null, {
         status: 302,
-        headers: { location: `${url.origin}/#/settings?connect_error=sign_in_first` },
+        headers: { location: `${url.origin}/#/auth?error=sign_in_first&next=/auth/github/connect`, "cache-control": "no-store" },
       });
     }
   }
@@ -102,7 +114,7 @@ export async function beginGithubConnect(req: Request, env: Env, url: URL): Prom
   authorize.searchParams.set("scope", RUNNER_SCOPE);
   authorize.searchParams.set("state", state);
   authorize.searchParams.set("allow_signup", "true");
-  return new Response(null, {
+  const res = new Response(null, {
     status: 302,
     headers: {
       location: authorize.toString(),
@@ -116,6 +128,9 @@ export async function beginGithubConnect(req: Request, env: Env, url: URL): Prom
       "cache-control": "no-store",
     },
   });
+  // v19: re-arm the (possibly rotated) browser session on the way out.
+  for (const c of rotated ? refreshedCookieHeaders(rotated) : []) res.headers.append("set-cookie", c);
+  return res;
 }
 
 /** GET /auth/github/connect/callback — exchanges the code, seals the runner

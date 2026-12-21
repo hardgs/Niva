@@ -2,6 +2,36 @@
 
 Every check below was executed in this working tree.
 
+## v19 (2026-12-22) — connect bounces, signed APKs, pack option, keys card
+
+- **Live-deployment probes first** (curl against the real
+  `niva.javed1e37143.workers.dev`): `/auth/drive` → 302
+  `/#/auth?error=sign_in_first` (route EXISTS, session missing); `POST
+  /api/connect/ticket` → 401 JSON (v16+); `POST /api/connect/drive/disconnect`
+  → 401 JSON (v17+); `/api/coming` → 401 JSON (v16+). Conclusion: the deployed
+  Worker is current — the "home page" is the SPA shell rendered at the
+  not-signed-in bounce target, not a missing route.
+- `backend: npx tsc --noEmit` — clean (GitHub connect now imports
+  `requireUserAutoRefresh` / `refreshedCookieHeaders` / `RotatedSession`).
+- `backend: npx vitest run` — **186/186** (13 files) after the
+  providers.ts/drive bounce changes.
+- `node scripts/test-android-patch.mjs` — all assertions pass (patch step
+  untouched by v19, re-run as regression guard).
+- `node --check ui/public/app.js` — valid after the picker/auth/keys edits
+  (a doubled-backslash escape regression introduced mid-edit was caught by
+  byte inspection (`cat -A`) and fixed: single `\u2014`-style escapes, same
+  style as the rest of the file).
+- `release.yml` re-parsed with js-yaml after the signing rewrite — VALID.
+  Sign step has no `if:`; keystore order = secrets → cache → fresh generate;
+  backup artifact gated on `env.KS_GENERATED == '1'`; upload step copies only
+  APKs already overwritten in place by `apksigner` (all signed).
+- UI diff checks: renderAuth `next` whitelist is exactly
+  `{"/auth/drive", "/auth/github/connect"}` (any other value clears
+  `pendingConnect`); `t()` does no substitution, so `sign_in_continue` ships
+  as a complete sentence in en.json (256 keys total).
+- `backend/scripts/sync-ui.mjs` re-run after every edit — zero drift across
+  `backend/public`, `clients/desktop/ui-src`, `clients/mobile/ui-dist`.
+
 ## v17/v18 (2026-12-22) — Android TauriActivity + pack intelligence + per-user services
 
 - **The tauri crate diff is real, not recalled**: tauri 2.0.0, 2.12.5 and

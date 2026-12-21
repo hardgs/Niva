@@ -1128,6 +1128,15 @@
         pass.value = "";
         msg.textContent = t("landing_signin_ok", "Signed in — loading your library…");
         await loadSession();
+        // v19: if the user was bounced here from a connect page
+        // (/#/auth?error=sign_in_first&next=/auth/drive), continue straight
+        // into the OAuth flow now that the session cookies are armed.
+        if (pendingConnect) {
+          var target = pendingConnect;
+          pendingConnect = null;
+          location.href = target;
+          return;
+        }
         route();
       } catch (e) {
         pass.value = "";
@@ -1159,12 +1168,28 @@
       return restJson("/api/keys", { method: "POST", headers: { "content-type": "application/json" },
         body: JSON.stringify({ provider: provider, value: value }) }).then(show).catch(fail);
     }
-    function fail(e) { toast(e.message, "error"); }
+    function fail(e) {
+      // v19: an empty "My API keys" card with no fields at all looked like the
+      // feature was missing (the "no groq token field" report). Say what broke
+      // and how to fix it — 500 = the Worker has no KEYS_SECRET yet.
+      var m = (e && e.message) || "offline";
+      list.replaceChildren(
+        h("p", { class: "muted small", style: "margin:.4rem 0" },
+          "Could not load your keys (" + m + ").",
+          h("br"),
+          m.indexOf("500") >= 0 || /internal|server/i.test(m)
+            ? "The server is missing KEYS_SECRET — run npm run go once more (it generates the key), then reload Settings."
+            : "Sign in again and reopen Settings."));
+    }
     function show(data) {
+      if (!data || !data.providers || !data.providers.length) {
+        list.replaceChildren(h("p", { class: "muted small" }, "No key providers are enabled on this server."));
+        return;
+      }
       list.replaceChildren.apply(list, data.providers.map(function (p) {
         var found = data.keys.filter(function (k) { return k.provider === p; })[0];
         var input = h("input", { type: "password", autocomplete: "off", placeholder: found ? "saved ••••" + found.last4 : "not set" });
-        return h("div", { class: "field" }, h("label", null, p), input,
+        return h("div", { class: "field" }, h("label", null, p === "groq" ? "Groq (AI subtitles)" : p), input,
           btn("Save", "check", { class: "btn btn-ghost btn-small", onclick: function () { if (input.value.trim()) save(p, input.value); } }),
           found ? btn("Remove", "close", { class: "btn btn-ghost btn-small", onclick: function () { save(p, ""); } }) : null);
       }));
@@ -1236,15 +1261,26 @@
   /** Legacy #/auth route. OAuth sign-in was removed — the page now points at
    *  the username/password card. Service-connect flows return to Settings,
    *  not here. */
+  // v19: set by renderAuth when the Worker bounced a connect click to the
+  // sign-in card (/#/auth?error=sign_in_first&next=/auth/…). After a
+  // successful sign-in the app continues into that OAuth flow instead of
+  // dropping the user on the home page. Whitelisted strictly below.
+  var pendingConnect = null;
+
   function renderAuth(query) {
     if (state.user) {
       location.hash = "#/home";
       route();
       return;
     }
+    var NEXT_OK = { "/auth/drive": "Google Drive", "/auth/github/connect": "GitHub" };
+    var next = query && query.get("next") || "";
+    if (NEXT_OK[next]) pendingConnect = next;
+    else pendingConnect = null;
     var notice = query && query.get("error") === "sign_in_first"
       ? h("div", { class: "card", style: "max-width:520px;margin:1rem auto;border-left:4px solid var(--accent)" },
-          h("p", { style: "margin:0" }, t("sign_in_first", "Sign in first — then you can connect Google Drive and GitHub from Settings.")))
+          h("p", { style: "margin:0" }, t("sign_in_first", "Sign in first — then you can connect Google Drive and GitHub from Settings.") +
+            (pendingConnect ? " " + t("sign_in_continue", "After you sign in, we'll continue connecting " + NEXT_OK[pendingConnect] + " automatically.") : "")))
       : null;
     var card = h(
       "div",
@@ -1578,6 +1614,9 @@
         if (r.fileName) chips.push(chip(r.fileName, "accent"));
         chips.push(chip(t("only_this_episode", "only this episode downloads"), "ok"));
       }
+      // v19: a raw season-pack row is the WHOLE season — label it so the
+      // option above the episode rows is never mistaken for the episode.
+      if (r.match === "pack") chips.push(chip(t("whole_season", "whole season downloads"), "warn"));
       return chips;
     }
 
@@ -1649,18 +1688,22 @@
         }
 
         body.append(h("p", { class: "muted small" }, episodeMode
-          ? t("picker_hint_episode", "Filtered to this exact episode. Entries marked \u201cepisode inside a pack\u201d were found by opening season packs and pinning the episode\u2019s file inside \u2014 only that file downloads. The pipeline extracts every track and saves it to your Drive.")
+          ? t("picker_hint_episode", "Filtered to this exact episode. Entries marked \u201cepisode inside a pack\u201d were found by opening season packs and pinning the episode\u2019s file inside \u2014 only that file downloads. The pipeline extracts every track and saves it to your Drive.") +
+            (packs.length ? " " + t("picker_hint_packs", "Prefer the whole season? The packs sit right below the best pick \u2014 the entire season downloads in one go.") : "")
           : t("picker_hint", "Pick a release \u2014 the pipeline downloads it, extracts every track and saves it to your Drive.")));
         var best = releases[0];
         body.append(releasePickRow(best, true));
+        // v19: the whole-season option sits ABOVE the other episode rows —
+        // an alternative right next to the best pick, not buried at the
+        // bottom of the page.
+        if (packs.length) {
+          body.append(h("div", { class: "shelf-head" }, h("h2", null, t("packs_instead_heading", "Get the whole season instead"))));
+          packs.slice(0, 8).forEach(function (r) { body.append(releasePickRow(r, false)); });
+        }
         var rest = releases.slice(1, 12);
         if (rest.length) {
           body.append(h("div", { class: "shelf-head" }, h("h2", null, t("other_releases", "Other releases"))));
           rest.forEach(function (r) { body.append(releasePickRow(r, false)); });
-        }
-        if (packs.length) {
-          body.append(h("div", { class: "shelf-head" }, h("h2", null, t("packs_heading", "Season packs that include this episode"))));
-          packs.slice(0, 8).forEach(function (r) { body.append(releasePickRow(r, false)); });
         }
       }).catch(function (err) {
         body.replaceChildren(errorBox(err));
