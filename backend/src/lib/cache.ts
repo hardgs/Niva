@@ -12,7 +12,7 @@
 //  - Payload > 90 KB       → passed through uncached with a log line.
 //
 //  Never-cache list (assertCacheableRoute throws): auth, oauth, session,
-//  admin, ws, stream, internal, simkl incoming, new-this-week.
+//  admin, ws, stream, internal, simkl incoming.
 
 import type { Env } from "../env";
 import { kvDel, kvPut, KvPayloadTooLarge } from "./kv";
@@ -28,7 +28,6 @@ const NEVER_CACHE_ROUTES = new Set([
   "/api/refresh",
   "/api/logout",
   "/api/incoming",
-  "/api/new-this-week",
   "/api/export",
 ]);
 

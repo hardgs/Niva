@@ -19,10 +19,11 @@ the control plane; clients never touch storage or third-party APIs directly.
              │  (ListHomeRows,               Simkl (air dates)              │
              │   /api/discover)              Trakt (history sync)           │
              │                                                              │
-  web PWA ───┼─▶ /niva.v1.Api/<Method>  (Connect-JSON, 48 unary RPCs)       │
-  desktop ───┤        D1: users, profiles, favorites, history, watchlist,   │
-  android ───┤            playlists, jobs, titles, refresh_tokens,          │
-  (RPC only) │            user_passwords + user_secrets                     │
+  web PWA ───┼─▶ /niva.v1.Api/<Method>  (52 unary RPCs: Connect-JSON from
+  desktop ───┤        the PWA, binary protobuf from the Rust core)  │
+  android ───┤        D1: users, profiles, favorites, history, watchlist,   │
+             │            playlists, jobs, titles, refresh_tokens,          │
+             │            user_passwords + user_secrets                     │
              │                                                              │
              │──▶ /ws/jobs ─▶ JobHub Durable Object (~200 ms job push)      │
              │──▶ /stream/{title}/{file}?t= ─▶ Google Drive (Range, 206)    │
@@ -198,9 +199,18 @@ hour, and nothing to replay across files.
 
 The contract for every client:
 
-- **Talk to the Worker only** — Connect-JSON RPC (`/niva.v1.Api/*`), REST,
-  `/ws/jobs`, and signed `/stream/*` URLs. No client embeds the PWA runtime
-  or scrapes the website.
+- **Everything routes through the local Rust core.** The webview (its own
+  local UI bundle) talks ONLY to the core via Tauri IPC (`niva_call` /
+  `niva_rest` / `niva_refresh`) — it never opens an external connection
+  itself, and CORS never enters the picture. The core owns every HTTPS
+  request and speaks **binary protobuf** for the RPC layer
+  (`POST /niva.v1.Api/<Method>` with `content-type: application/proto`,
+  driven by `proto/niva/v1/wire.json`, byte-compatible with the Worker's
+  codec). REST (`/api/*`, token refresh) stays JSON by contract — it is
+  outside the proto message space.
+- **Talk to the Worker only** — the core connects exclusively to the user's
+  configured Niva backend: RPC (protobuf), REST, `/ws/jobs`, and signed
+  `/stream/*` URLs. No client embeds the PWA runtime or scrapes the website.
 - **Own their native player.** Desktop embeds **libmpv** with its own native
   controls (HEVC 10-bit / MKV need no remux grace). Android uses
   **Media3/ExoPlayer** with **chapters and skip segments as first-class
@@ -303,3 +313,39 @@ for the same title. Retention filter ≥ 365 days.
 single-flight + D1 lock-row stampede protection + 7-day stale-serve + >90 KB
 passthrough. TTL table and never-cache list: docs/CACHE.md. Ops logging:
 docs/OPS.md.
+
+## UPDATE 14 — Smart episode search (2026-12-22)
+
+Click an episode, get that episode. `SearchTitles` (only) gained an episode
+mode: when `season`/`episode` arrive — explicitly or as tokens parsed out of
+the raw query (`Show s01e02`, `1x05`, trailing `s01`) — the merged fan-out is
+post-filtered by `backend/src/adapters/episodes.ts`, a release-name pattern
+engine that understands the whole numbering vocabulary:
+
+| Vocabulary | Recognized | Matched as |
+| --- | --- | --- |
+| Seasonal | `S01E05`, `S01.E05`/`S01 E05`, `S01E05-E08` (ranges), `1x05`, `Season 2 Episode 5`, bare `E05`/`EP.5`/`Episode 5` | `exact` / `range` |
+| Packs | `S01`, `Season 3`, `Complete First Season`, `S01-S05`, `Seasons 1-5`, `Complete Series` | `pack` (separate bucket) |
+| Daily shows | `2026.12.21`, `12-21-2026` — compared with the episode's `airDate` | `date` |
+| Anime | `[Group] Show - 12v2 [1080p]`, `.-.12.`, `Show 12 [`, `Show #12` — compared with the client-computed `absolute` (season lengths summed) or a season-1 heuristic | `absolute` |
+| Specials | `S00E05`, `OVA`, `Special 5`, `SP 5` | `special` (season 0) |
+
+Guarded against look-alikes (`1920x1080`, `x264/x265`, `AAC2.0`, bare
+`.2013.` years, `S.W.A.T`, `10bit`, decimal channel counts). Every match must
+also be **title-safe**: the wanted title appears in the release's title region
+as an ordered token subsequence (diacritic-folded), so a same-episode release
+of another show can never leak in. The response splits: `releases` =
+exact-episode files (top 25, stamped `season`/`episode`/`match`), `packs` =
+season packs that contain the episode (top 8). The webview picker renders
+matches first, the pack shelf second, and offers an unfiltered re-search when
+nothing matched; subtitle-only torrents are dropped.
+
+Two new sources joined the 18-adapter parallel fan-out (both keyless,
+fail-soft, live-verified from the sandbox): **Torlock** via its official
+Torznab API (`/torznab/api` — `t=search`, structured `t=tvsearch` with
+`season`/`ep`; the HTML site is Cloudflare-walled but the Torznab path is
+not) and **The Black Hole Bay** (`theblackholebay.lol/api/search`, a public
+JSON aggregator that itself fans out to live indexers + its local index +
+DHT). The indexer's own S/E narrowing is NOT trusted anywhere — the filter
+is authoritative (both new sources were probed returning cross-episode and
+pack rows for explicit season/ep queries, exactly why it exists).

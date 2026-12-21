@@ -229,11 +229,31 @@ export async function handleSession(req: Request, env: Env): Promise<Response> {
   )
     .bind(user.id)
     .all();
+  // v12 fix: sanitize like the RPC path (toProfileJSON) — the previous raw
+  // SELECT * leaked pin_hash (PBKDF2 of the profile PIN) and rules_json to
+  // every client on bootstrap, and its snake_case rows did not even match
+  // the shape the web UI reads (isKid/pinLocked/kind).
+  const sanitized = (profiles.results ?? []).map((p) => {
+    const row = p as Record<string, unknown>;
+    return {
+      id: String(row.id),
+      userId: String(row.user_id),
+      name: String(row.name),
+      avatar: String(row.avatar ?? ""),
+      isKid: Number(row.is_kid ?? 0) === 1,
+      kind: String(row.kind ?? "adult"),
+      timezone: String(row.timezone ?? "UTC"),
+      pinLocked: !!row.pin_hash,
+      visibility: String(row.visibility ?? "private"),
+      publicUsername: row.public_username ? String(row.public_username) : "",
+      createdAt: Number(row.created_at ?? 0),
+    };
+  });
   return json({
     user: { ...toUser(user), isAdmin: await isDriveAdmin(env, user) },
     access_token: access,
     expires_in: AT_TTL_SECONDS,
-    profiles: profiles.results ?? [],
+    profiles: sanitized,
   });
 }
 
@@ -254,7 +274,13 @@ export async function handleRefresh(req: Request, env: Env): Promise<Response> {
   // the HttpOnly cookie only (never exposed to page JS).
   const body: Record<string, unknown> = { user: toUser(user), access_token: rotated.access, expires_in: AT_TTL_SECONDS, session_id: result.sessionId };
   if (!cookieRefresh) body.refresh_token = rotated.refresh;
-  return json(body, 200, refreshedCookieHeaders(rotated));
+  // v12 fix: refreshedCookieHeaders returns a string[] — spreading it into the
+  // headers object produced junk {0:…,1:…} headers and no set-cookie, so the
+  // rotated cookies never reached the browser (the presented refresh token is
+  // already revoked at this point). Append each cookie instead.
+  const res = json(body, 200);
+  for (const c of refreshedCookieHeaders(rotated)) res.headers.append("set-cookie", c);
+  return res;
 }
 
 // POST /api/logout — revokes the presented refresh token and clears cookies.
@@ -270,6 +296,8 @@ export async function handleLogout(req: Request, env: Env): Promise<Response> {
   const secure = new URL(req.url).protocol === "https:";
   const headers = new Headers();
   headers.append("set-cookie", cookie(AT_COOKIE, "", { maxAge: 0, path: "/", httpOnly: true, secure, sameSite: "Lax" }));
-  headers.append("set-cookie", cookie(RT_COOKIE, "", { maxAge: 0, path: "/api", httpOnly: true, secure, sameSite: "Lax" }));
+  // v12 fix: the refresh cookie is set with path:/ (v10), so it must also be
+  // CLEARED with path:/ — a Max-Age=0 cookie on path:/api deletes nothing.
+  headers.append("set-cookie", cookie(RT_COOKIE, "", { maxAge: 0, path: "/", httpOnly: true, secure, sameSite: "Lax" }));
   return json({ ok: true }, 200, headers);
 }

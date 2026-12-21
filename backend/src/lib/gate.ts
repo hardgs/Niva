@@ -1,6 +1,9 @@
 // Kids & Moral profile gating (UPDATE 3f). Applied at every list return —
-// search, home rows, recs, playlists. Never fail open: a title with no
-// Screenwise data AND no Parents Guide data is EXCLUDED for kids/moral.
+// search, home rows, recs, playlists. Kids profiles NEVER fail open: a title
+// with no Screenwise data AND no Parents Guide data is EXCLUDED. Moral
+// profiles (v12 fix) fail OPEN on the MPAA rating alone when both external
+// sources are unavailable — the parents-guide upstream is dead, and hiding
+// every no-data title made the profile useless (see decideGate).
 //
 // Kids gate:    mpaa ∈ {G, PG}; Screenwise safe >= 70 AND recommendedAge <=
 //               profile.max_recommended_age; fallback MPAA + no Parents Guide
@@ -9,9 +12,14 @@
 //               fallback MPAA + no nudity above Moderate, no graphic gore;
 //               per-profile rules from profile_rules add hard gates.
 //
-// PIN lock: PBKDF2-SHA256, 600,000 iterations, 16-byte salt, WebCrypto
-// deriveBits — zero new deps (Argon2id would need WASM and is forbidden in
-// the Worker). PIN is checked server-side, never a client flag.
+// PIN lock: PBKDF2-SHA256, 16-byte salt, WebCrypto deriveBits — zero new deps
+// (Argon2id would need WASM and is forbidden in the Worker). PIN is checked
+// server-side, never a client flag.
+//
+// v12 fix: the Workers runtime caps PBKDF2 at 100,000 iterations (the same cap
+// api/credentials.ts already documents). 600,000 iterations made every
+// hashPin/verifyPin call throw OperationError — SetProfilePin and
+// PIN-protected SwitchProfile were 100% broken.
 
 import type { Env } from "../env";
 import { b64u, b64uDecode, enc } from "../util";
@@ -74,7 +82,7 @@ export function decideGate(
     return { allowed: false, reason: "screenwise below moral threshold" };
   }
 
-  // Fallback: MPAA (already passed) + Parents Guide. Fail CLOSED on no data.
+  // Fallback: MPAA (already passed) + Parents Guide.
   if (external.parents) {
     const nudity = external.parents.nuditySeverity;
     if (isKids && (nudity === "moderate" || nudity === "severe")) {
@@ -86,6 +94,12 @@ export function decideGate(
     return { allowed: true, reason: "parents guide" };
   }
 
+  // v12 fix: when Parents Guide data is UNKNOWN (the upstream is dead —
+  // lib/catalog.ts), standard (non-kids) profiles fail OPEN on the MPAA
+  // rating alone instead of hiding the title — the MPAA ceiling was already
+  // enforced above, so this is no weaker than the documented gate. Kids
+  // profiles still fail CLOSED: for children, no data means no show.
+  if (!isKids) return { allowed: true, reason: "mpaa only — parents guide unavailable" };
   return { allowed: false, reason: "no rating data — failing closed" };
 }
 
@@ -120,7 +134,9 @@ export async function gateTitle(
 
 // ------------------------------------------------------------------ PIN (PBKDF2, zero deps)
 
-const PIN_ITERATIONS = 600_000;
+// The Workers runtime maximum for PBKDF2 is 100,000 iterations (see
+// api/credentials.ts). Going above it throws at runtime.
+const PIN_ITERATIONS = 100_000;
 
 export async function hashPin(pin: string): Promise<string> {
   const salt = crypto.getRandomValues(new Uint8Array(16));

@@ -11,6 +11,7 @@
 //    snapshot + deltas, JSON frames.
 
 import type { Env } from "../env";
+import { jobRowToProtoJSON } from "../rpc/api";
 
 interface JobRow {
   id: string;
@@ -42,14 +43,16 @@ export class JobHub implements DurableObject {
     return this.state.id.name ?? "";
   }
 
-  /** D1 is the source of truth; the DO only caches the latest snapshot. */
-  private async snapshotJobs(): Promise<JobRow[]> {
+  /** D1 is the source of truth; the DO only caches the latest snapshot.
+   *  v12: mapped to the ListJobs RPC shape (same as ws/hub.ts) so every
+   *  client sees JOB_STATUS_* names and camelCase keys. */
+  private async snapshotJobs(): Promise<Record<string, unknown>[]> {
     const res = await this.env.DB.prepare(
       "SELECT id, user_id, kind, status, stage, progress, detail, error, title_id, release_name, created_at, updated_at FROM jobs WHERE user_id = ? ORDER BY updated_at DESC LIMIT 100",
     )
       .bind(this.userId())
       .all<JobRow>();
-    return res.results ?? [];
+    return (res.results ?? []).map((r) => jobRowToProtoJSON(r as unknown as Record<string, unknown>));
   }
 
   private async pushSnapshot(force = false): Promise<void> {

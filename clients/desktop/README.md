@@ -1,7 +1,8 @@
 # Niva Desktop — Tauri 2
 
 The desktop client of the Niva platform. Independent app — it talks to the
-Worker over Connect-JSON RPC, REST and signed stream URLs only; it is not a
+Worker over binary protobuf RPC (`application/proto` via niva-core), REST and
+signed stream URLs only; it is not a
 mirror of the PWA. Rust shell (Tauri 2) + `niva-core` for everything native:
 RPC, token refresh, resumable multi-connection downloads, playback.
 
@@ -10,9 +11,9 @@ RPC, token refresh, resumable multi-connection downloads, playback.
 | Piece | Where | Notes |
 | --- | --- | --- |
 | Tauri commands | `src-tauri/src/lib.rs` | 9 commands: `niva_call`, `niva_refresh`, `get_stream_url`, `watch_job`, `play_with_mpv`, `play_with_options` (resume + fixed dual subs + IPC position tracker), `download_release`, `download_title`, `open_in_browser` |
-| Webview UI | `ui-dist/` | Own interface (rewritten 2026-12-21): **connect wizard** (backend URL + `/healthz` test → username/password sign-in), Netflix-style shelves, **smart search** (ranked releases, size first, AI-subtitle toggle, watch/download/prepare follow-up), themes, settings. The shared UI layer is copied to `ui-src/` by `backend/scripts/sync-ui.mjs` |
+| Webview UI | `ui-src/` | **The synced shared UI** (v15: the app previously served a stale diverged `ui-dist/` — pre-catalog, frozen 2026-12-21). Same shell as the PWA + Android: connect wizard (`connect.html`, backend URL + `/healthz` test → username/password sign-in), IMDb catalog with trailer modal + smart thumbnails, v14 episode-filtered release picker, themes, settings. Refreshed into `ui-src/` by `backend/scripts/sync-ui.mjs` (run it before `cargo build`) |
 | Sign-in | Connect wizard | **Username + password, in-app** (`POST /api/auth/login` + `x-niva-client: native`). Manual token paste survives under "Advanced" for TV/headless setups. Services connect via `open_in_browser` on the provider's official page |
-| Playback | mpv (spawned, its own window + controls) | HEVC 10-bit / MKV safe; resume via `--start`; dual subtitles via `--sub-file` × 2 + `--secondary-sid=auto`; a JSON-IPC tracker thread posts `UpdateWatchPosition` every 10 s (unix) |
+| Playback | mpv (spawned, its own window + controls) — v15: the shared player auto-detects the desktop shell and invokes `play_with_options` (resume `--start`, background IPC position tracker). mpv missing → in-webview `<video>` fallback; "Play in this window instead" pins the webview for the session | HEVC 10-bit / MKV safe; dual subtitles via `--sub-file` × 2 + `--secondary-sid=auto`; tracker posts `UpdateWatchPosition` every 10 s (unix) |
 | Downloads | `niva-core/src/downloader.rs` | 1–16 connection Range download, `.part` resume, `download.json` sidecar (skip segments, 90-day expiry) |
 
 ## Fixed (2026-12-21)

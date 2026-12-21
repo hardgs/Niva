@@ -7,10 +7,22 @@
   "use strict";
 
   var AT_KEY = "niva.at";
+  var RT_KEY = "niva.rt";
+  var SERVER_KEY = "niva_server";
   var PROFILE_KEY = "niva.profile";
   var LANG_KEY = "niva.lang";
   var THEME_KEY = "niva.theme";
   var I18N = {};
+
+  // Native shell detection (Tauri 2 — the Android/mobile webview). When the
+  // local Rust core is available, ALL RPC/REST traffic routes through it via
+  // window.__TAURI__.core.invoke: the webview never opens an external
+  // connection itself — the core speaks binary protobuf over HTTPS
+  // (application/proto) for niva.v1.Api. In a plain browser (PWA) everything
+  // stays same-origin Connect-JSON.
+  var HAS_TAURI = false;
+  try { HAS_TAURI = !!(window.__TAURI__ && window.__TAURI__.core && window.__TAURI__.core.invoke); } catch (e) { /* browser */ }
+  var TAURI = HAS_TAURI ? window.__TAURI__.core : null;
 
   /** Theme engine — every palette is a color-wheel (Newton) harmony set:
    *  one dominant hue for surfaces, a complementary accent, analogous
@@ -32,6 +44,10 @@
   var state = {
     user: null,
     token: localStorage.getItem(AT_KEY) || "",
+    // Native only: the backend address picked on connect.html + the rotating
+    // refresh token (the core keeps cookies out of the picture).
+    server: localStorage.getItem(SERVER_KEY) || "",
+    refresh: localStorage.getItem(RT_KEY) || "",
     profiles: [],
     activeProfile: localStorage.getItem(PROFILE_KEY) || "",
     favorites: {},
@@ -230,6 +246,7 @@
   }
 
   async function rpcRaw(method, body) {
+    if (TAURI) return rpcViaCore(method, body);
     var res = await rpcCall(method, body);
     if (res.status === 401) {
       var refreshed = await tryRefresh();
@@ -251,8 +268,93 @@
     return res.json();
   }
 
+  /** Native path: unary RPC through the local Rust core (binary protobuf
+   *  over HTTPS). The core auto-refreshes on 401 when a refresh token is
+   *  installed and reports the (possibly rotated) token pair back. */
+  async function rpcViaCore(method, body) {
+    try {
+      var out = await TAURI.invoke("niva_call", {
+        server: state.server,
+        method: method,
+        body: body || {},
+        access: state.token || null,
+        refresh: state.refresh || null,
+      });
+      saveNativeTokens(out);
+      return out.result || {};
+    } catch (e) {
+      var msg = String((e && e.message) || e);
+      if (msg.indexOf("unauthenticated") !== -1 || msg.indexOf("Session expired") !== -1) {
+        var ok = await tryRefresh();
+        if (ok) return rpcViaCore(method, body);
+        signOutLocal();
+        route();
+        throw new Error("Session expired — please sign in again.");
+      }
+      var err = new Error(msg);
+      err.status = 500;
+      throw err;
+    }
+  }
+
+  /** Persist the token pair the core reports back (refresh tokens rotate on
+   *  EVERY use — dropping one kills the native session). */
+  function saveNativeTokens(out) {
+    if (!out) return;
+    if (out.accessToken) {
+      state.token = out.accessToken;
+      localStorage.setItem(AT_KEY, state.token);
+    }
+    if (out.refreshToken) {
+      state.refresh = out.refreshToken;
+      localStorage.setItem(RT_KEY, state.refresh);
+    }
+  }
+
+  /** Response-like shim over a core niva_rest result { status, retryAfter, body }. */
+  function coreRestResponse(out) {
+    return {
+      status: out.status || 0,
+      ok: (out.status || 0) >= 200 && (out.status || 0) < 300,
+      headers: { get: function (name) { return String(name).toLowerCase() === "retry-after" ? (out.retryAfter || null) : null; } },
+      json: async function () { return out.body === null || out.body === undefined ? {} : out.body; },
+    };
+  }
+
   async function rest(path, opts) {
     var o = Object.assign({}, opts || {});
+    // Native: every REST call goes through the local core (niva_rest), so the
+    // webview itself opens no external connections. Raw (non-JSON) bodies
+    // (e.g. the CSV import) travel wrapped as {"__raw": ...} with their
+    // declared content type.
+    if (TAURI) {
+      var ct = (o.headers && (o.headers["content-type"] || o.headers["Content-Type"])) || null;
+      var payload = null;
+      if (o.body != null) {
+        if (typeof o.body === "string" && (!ct || ct.indexOf("json") !== -1)) {
+          try { payload = JSON.parse(o.body); } catch (e) { payload = { __raw: o.body }; }
+        } else if (typeof o.body === "string") {
+          payload = { __raw: o.body };
+        } else {
+          payload = o.body;
+        }
+      }
+      var out = await TAURI.invoke("niva_rest", {
+        server: state.server,
+        method: o.method || "GET",
+        path: path,
+        body: payload,
+        access: state.token || null,
+        contentType: ct,
+      });
+      if (out.status === 401 && (await tryRefresh())) return rest(path, opts);
+      if (out.status === 429) {
+        var rt = new Error("Too many requests — retry in " + (out.retryAfter || "60") + "s");
+        rt.retryAfter = Number(out.retryAfter) || 60;
+        throw rt;
+      }
+      return coreRestResponse(out);
+    }
     // Merge, don't replace: a caller's content-type must not drop the auth header.
     o.headers = Object.assign({ authorization: "Bearer " + state.token }, o.headers || {});
     var safe = !o.method || o.method === "GET";
@@ -294,6 +396,23 @@
   }
 
   async function doRefresh() {
+    // Native: rotate via the core command (header-based — the webview has no
+    // cookies for the backend origin).
+    if (TAURI) {
+      if (!state.refresh) return false;
+      try {
+        var out = await TAURI.invoke("niva_refresh", { server: state.server, refresh: state.refresh });
+        state.token = out.accessToken || "";
+        localStorage.setItem(AT_KEY, state.token);
+        if (out.refreshToken) {
+          state.refresh = out.refreshToken;
+          localStorage.setItem(RT_KEY, state.refresh);
+        }
+        return true;
+      } catch (e) {
+        return false;
+      }
+    }
     var res = await netFetch("/api/refresh", { method: "POST" }, false);
     if (res.status === 401 || res.status === 403) return false;
     if (!res.ok) { var err = new Error("Server unavailable. Try again shortly."); err.status = res.status; throw err; }
@@ -306,14 +425,19 @@
 
   async function loadSession() {
     try {
-      var res = await netFetch("/api/session", {}, true);
+      var res = await rest("/api/session");
       if (res.status >= 500) throw new Error("server");
       if (!res.ok) { clearSaved(); return null; }
       var data = await res.json();
       state.user = data.user;
-      state.token = data.access_token;
+      state.token = data.access_token || state.token;
       state.profiles = data.profiles || [];
-      localStorage.setItem(AT_KEY, data.access_token);
+      localStorage.setItem(AT_KEY, state.token);
+      // Native: the session carries both tokens (x-niva-client native).
+      if (data.refresh_token) {
+        state.refresh = data.refresh_token;
+        localStorage.setItem(RT_KEY, state.refresh);
+      }
       try { localStorage.setItem("niva.session", JSON.stringify({ user: data.user, profiles: data.profiles || [] })); } catch (er) { /* quota */ }
       return data;
     } catch (e) {
@@ -330,7 +454,10 @@
     state.profiles = [];
     closeJobsWs();
     localStorage.removeItem(AT_KEY);
+    localStorage.removeItem(RT_KEY);
+    state.refresh = "";
     clearSaved();
+    try { caches.delete("niva-media-v1"); } catch (e) { /* no SW — fine */ }
   }
 
   window.addEventListener("offline", function () { toast("You are offline. Showing saved data.", "error"); });
@@ -344,7 +471,10 @@
 
   async function signOut() {
     closeJobsWs();
-    try { await fetch("/api/logout", { method: "POST" }); } catch (e) { /* offline ok */ }
+    // Native: the logout POST goes through the core (best effort either way).
+    try {
+      await rest("/api/logout", { method: "POST" });
+    } catch (e) { /* offline ok */ }
     signOutLocal();
     location.hash = "#/";
     route();
@@ -400,8 +530,11 @@
     if (!state.token) return;
     var proto = location.protocol === "https:" ? "wss" : "ws";
     var ws;
+    var wsHost = TAURI
+      ? state.server.replace(/^http/, "ws").replace(/\/$/, "")
+      : proto + "://" + location.host;
     try {
-      ws = new WebSocket(proto + "://" + location.host + "/ws/jobs?token=" + encodeURIComponent(state.token));
+      ws = new WebSocket(wsHost + "/ws/jobs?token=" + encodeURIComponent(state.token));
     } catch (e) {
       scheduleWsReconnect(onSnapshot);
       return;
@@ -544,8 +677,8 @@
     var name = String((title && title.name) || "?");
     var v = "v" + (1 + (Math.abs(hashStr(name)) % 6));
     var cls = "art " + v + (variant ? " " + variant : "");
-    var box = h("div", { class: cls, "aria-hidden": "true" });
-    if (title && title.posterUrl) box.append(h("img", { src: title.posterUrl, alt: "", loading: "lazy" }));
+    var box = h("div", { class: cls, "aria-hidden": "true", dataset: { initials: initials(name) } });
+    if (title && title.posterUrl) box.append(resilientImg(title.posterUrl, box));
     else box.append(h("span", { class: "art-initial" }, initials(name)));
     return box;
   }
@@ -937,18 +1070,32 @@
     var msg = h("p", { class: "muted small", role: "alert" });
     async function send(kind) {
       msg.textContent = "";
-      var res = await fetch("/api/auth/" + kind, {
-        method: "POST", redirect: "manual",
+      // Native: sign-in POST through the core — the `x-niva-client: native`
+      // header (set by niva_rest) makes the backend return BOTH tokens in the
+      // body, which we persist for the header-based core refresh flow.
+      var res = await rest("/api/auth/" + kind, {
+        method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ username: user.value, password: pass.value }),
       });
-      if (res.type === "opaqueredirect") { location.hash = "#/auth"; location.reload(); return; }
       var data = await res.json().catch(function () { return {}; });
-      msg.textContent = data.message || "Sign-in failed (" + res.status + ")";
+      if (!res.ok) { msg.textContent = data.message || "Sign-in failed (" + res.status + ")"; return; }
+      if (data.access_token) {
+        state.token = data.access_token;
+        localStorage.setItem(AT_KEY, state.token);
+      }
+      if (data.refresh_token) {
+        state.refresh = data.refresh_token;
+        localStorage.setItem(RT_KEY, state.refresh);
+      }
+      if (data.user) state.user = data.user;
+      msg.textContent = t("landing_signin_ok", "Signed in — loading your library…");
+      await loadSession();
+      route();
     }
     var signupBtn = btn("Create account", "plus", { class: "btn btn-ghost", type: "button", onclick: function () { send("signup"); } });
     // Hide "Create account" while the admin has sign-up closed.
-    fetch("/api/auth/config").then(function (r) { return r.json(); }).then(function (c) {
+    rest("/api/auth/config").then(function (r) { return r.json(); }).then(function (c) {
       if (c && c.signup === "closed") { signupBtn.hidden = true; msg.textContent = "Sign-up is closed — ask the administrator for an account."; }
       else if (c && c.signup === "approval") signupBtn.title = "New accounts need the administrator's approval";
     }).catch(function () { /* offline: leave the button */ });
@@ -1155,11 +1302,54 @@
 
   // ------------------------------------------------------------- catalog (v10)
 
-  /** Poster artwork box for a catalog item (IMDb image, with initials fallback). */
+  /** IMDb image URL transform: `…_V1_.jpg` (full render) → a QL75 N-px-wide
+   *  JPG. Non-IMDb URLs pass through untouched. (v15 thumbnail choosing.) */
+  function imdbRender(url, width) {
+    if (!url) return "";
+    if (/\._V1_\.jpg$/.test(url)) return url.replace(/\._V1_\.jpg$/, "._V1_QL75_UX" + width + "_.jpg");
+    return url;
+  }
+
+  /** <img> that degrades gracefully: on load error it removes itself so the
+   *  gradient + initials placeholder behind it stays the only layer (a
+   *  broken image icon never shows, on any connection). */
+  function resilientImg(src, fallbackHost) {
+    var img = h("img", { src: src, alt: "", loading: "lazy", decoding: "async" });
+    img.addEventListener("error", function () {
+      img.remove();
+      if (fallbackHost && !fallbackHost.querySelector(".art-initial")) {
+        fallbackHost.append(h("span", { class: "art-initial" }, initials(fallbackHost.dataset.initials || "?")));
+      }
+    });
+    return img;
+  }
+
+  /** Poster artwork box for a catalog item. v15 picks the source per shape:
+   *  poster tiles take the 420px render with a 700/1280 srcset ladder (the
+   *  browser downloads only what the slot + DPR need); heroes/backdrops take
+   *  the 1280px render so wide crops never look soft. */
   function catalogArt(item, variant) {
-    var box = h("div", { class: "art " + (variant || "art-poster") });
-    if (item.poster || item.posterFull) box.append(h("img", { src: item.poster || item.posterFull, alt: "", loading: "lazy" }));
-    else box.append(h("span", { class: "art-initial" }, initials(item.title)));
+    var isBackdrop = variant && /art-(backdrop|wide)/.test(variant);
+    var base = item.posterFull || item.poster || "";
+    var box = h("div", { class: "art " + (variant || "art-poster"), dataset: { initials: initials(item.title || "?") } });
+    if (base) {
+      var src = isBackdrop ? imdbRender(base, 1280) : imdbRender(item.poster || base, 420);
+      var img = resilientImg(src, box);
+      var ladder = isBackdrop ? [700, 1280] : [420, 700, 1280];
+      var srcset = ladder
+        .map(function (w) { var u = imdbRender(base, w); return u ? u + " " + w + "w" : ""; })
+        .filter(Boolean)
+        .join(", ");
+      if (srcset) {
+        img.setAttribute("srcset", srcset);
+        img.setAttribute("sizes", isBackdrop
+          ? "(max-width:767px) 96vw, min(96vw, 1280px)"
+          : "(max-width:479px) 42vw, (max-width:767px) 138px, (min-width:1024px) 200px, 170px");
+      }
+      box.append(img);
+    } else {
+      box.append(h("span", { class: "art-initial" }, initials(item.title)));
+    }
     return box;
   }
 
@@ -1171,7 +1361,7 @@
     if (item.stars) meta.append(chip(item.stars.split(",")[0] || "", ""));
     meta.append(chip(t("vitrin_badge", "Vitrin"), "accent"));
     return h("section", { class: "feature-hero", "aria-label": item.title },
-      catalogArt(Object.assign({}, item, { posterUrl: item.posterFull || item.poster }), "art-backdrop art-wide"),
+      catalogArt(item, "art-backdrop art-wide"),
       h("div", { class: "hero-overlay" },
         meta,
         h("h2", { class: "fh-title" }, item.title + (item.year ? "  (" + item.year + ")" : "")),
@@ -1227,9 +1417,56 @@
           : btn(t("play"), "play", { class: "btn btn-primary btn-small", onclick: function () { torrentPicker({ title: item.title, year: item.year, imdbId: item.imdbId, query: item.title + (item.year ? " " + item.year : "") }); } })));
   }
 
-  /** "My list" tile from ListWanted → catalog page. */
+  /** "My list" tile from ListWanted → catalog page. v15: the server enriches
+   *  seed titles with poster + kind; anything outside the seed falls back to
+   *  the cached BrowseCatalog rows, and only true unknowns render initials. */
   function wantedTile(w) {
-    return catalogTile({ imdbId: w.imdbId, title: w.title, year: w.year, kind: "movie", poster: "", posterFull: "" });
+    var known = state.catalog.filter(function (x) { return x.imdbId === w.imdbId; })[0];
+    return catalogTile({
+      imdbId: w.imdbId,
+      title: w.title,
+      year: w.year,
+      kind: w.kind || (known && known.kind) || "movie",
+      poster: w.poster || (known && known.poster) || "",
+      posterFull: (known && known.posterFull) || "",
+    });
+  }
+
+  /** In-app trailer modal (v15). youtube-nocookie keeps cookies off the
+   *  user; the iframe dies with the overlay so playback stops on close.
+   *  Works in the PWA and in both native webviews (their CSPs allow-list
+   *  youtube-nocookie for frame-src) — and when a frame is still blocked,
+   *  the "Open on YouTube" link is right there. */
+  function trailerModal(title, videoId) {
+    var overlay = h("div", { class: "overlay", role: "presentation" });
+    var closeBtn = btn("", "close", { class: "icon-btn", "aria-label": t("close", "Close"), onclick: close });
+    var card = h("div", { class: "card trailer-modal", role: "dialog", "aria-modal": "true", "aria-label": t("trailer", "Trailer") + " — " + title });
+    var embed = h("div", { class: "video-embed" },
+      h("iframe", {
+        src: "https://www.youtube-nocookie.com/embed/" + encodeURIComponent(videoId) + "?autoplay=1&rel=0&modestbranding=1&playsinline=1",
+        title: t("trailer", "Trailer") + " — " + title,
+        allow: "autoplay; encrypted-media; picture-in-picture; fullscreen",
+        allowfullscreen: true,
+        loading: "lazy",
+      }));
+    card.append(
+      h("div", { class: "pop-head" },
+        h("h3", { style: "margin:0;flex:1;overflow-wrap:anywhere" }, title + " — " + t("trailer", "Trailer")),
+        closeBtn),
+      embed,
+      h("p", { class: "muted small", style: "margin:.6rem 0 0" },
+        h("a", { href: "https://youtu.be/" + videoId, target: "_blank", rel: "noopener noreferrer" }, t("open_on_youtube", "Open on YouTube"))));
+    overlay.append(card);
+    overlay.addEventListener("click", function (ev) { if (ev.target === overlay) close(); });
+    document.body.append(overlay);
+    closeBtn.focus();
+
+    function close() {
+      overlay.remove();
+      document.removeEventListener("keydown", onKey);
+    }
+    function onKey(ev) { if (ev.key === "Escape") close(); }
+    document.addEventListener("keydown", onKey);
   }
 
   // ------------------------------------------------------------------ torrent picker
@@ -1238,13 +1475,17 @@
    *  to play a movie or an episode, Niva searches the indexers, ranks the
    *  releases and the USER picks one. The picked magnet becomes an acquire
    *  job → GitHub Actions downloads it, extracts every track and mirrors
-   *  everything to Google Drive. */
+   *  everything to Google Drive.
+   *  v14 smart episode filter: when season/episode are known the backend
+   *  parses every release name and returns ONLY torrents that really contain
+   *  that episode — plus season packs that contain it, in their own shelf. */
   function torrentPicker(opts) {
+    var episodeMode = (opts.season > 0) || (opts.episode > 0);
     var overlay = h("div", { class: "overlay", role: "presentation" });
     var card = h("div", { class: "card torrent-modal", role: "dialog", "aria-modal": "true", "aria-label": t("choose_release", "Choose a release") });
     var closeBtn = btn("", "close", { class: "icon-btn", "aria-label": t("close", "Close"), onclick: function () { overlay.remove(); } });
     card.append(h("div", { class: "pop-head" },
-      h("h3", { style: "margin:0;flex:1" }, t("choose_release", "Choose a release") + " — " + opts.title),
+      h("h3", { style: "margin:0;flex:1" }, t("choose_release", "Choose a release") + " — " + opts.title + (episodeMode && opts.label ? " (" + opts.label + ")" : "")),
       closeBtn));
     var body = h("div", { class: "row-list", style: "margin-top:.6rem" });
     card.append(body);
@@ -1270,8 +1511,27 @@
       }).catch(function (err) { toast((err && err.message) || "failed to start job", "error"); });
     }
 
+    var MATCH_LABELS = {
+      exact: "match_exact",
+      range: "match_range",
+      absolute: "match_absolute",
+      date: "match_date",
+      special: "match_special",
+      season: "match_season",
+      pack: "match_pack",
+    };
+
+    function matchChips(r) {
+      if (!r.match) return [];
+      var chips = [];
+      if (MATCH_LABELS[r.match]) chips.push(chip(t(MATCH_LABELS[r.match], r.match), "accent"));
+      if (r.match === "absolute" && r.episode) chips.push(chip("#" + r.episode, "accent"));
+      return chips;
+    }
+
     function releasePickRow(r, best) {
       var reasons = h("div", { class: "tile-meta" });
+      matchChips(r).forEach(function (mChip) { reasons.append(mChip); });
       (r.reasons || []).slice(0, 4).forEach(function (x) { reasons.append(chip(x, "accent")); });
       var scoreBar = h("span", { class: "score-bar", "aria-hidden": "true" });
       scoreBar.append(h("span", { style: "width:" + Math.round((r.score || 0) * 100) + "%" }));
@@ -1293,26 +1553,59 @@
 
     function runSearch(query, retry) {
       body.replaceChildren(h("p", { class: "muted" }, t("searching_torrents", "Searching indexers for the best release…")));
-      rpc("SearchTitles", { query: query }).then(function (data) {
+      var payload = {
+        query: query,
+        title: opts.title || "",
+        year: opts.year || 0,
+        imdbId: opts.imdbId || "",
+        season: opts.season || 0,
+        episode: opts.episode || 0,
+        airDate: opts.airDate || "",
+        absolute: opts.absolute || 0,
+      };
+      rpc("SearchTitles", payload).then(function (data) {
         var releases = (data.releases || []).slice();
+        var packs = (data.packs || []).slice();
         body.replaceChildren();
+
         if (!releases.length) {
-          if (!retry) {
+          if (packs.length && episodeMode) {
+            // Nothing carries this episode alone — but season packs do.
+            body.append(h("p", { class: "muted" }, t("only_packs_found", "No single-episode release matched — but these season packs contain it.")));
+            packs.forEach(function (r) { body.append(releasePickRow(r, false)); });
+            return;
+          }
+          if (!retry && !episodeMode) {
             // Episode queries ("Title s01e02") often miss — retry the bare title.
             body.append(h("p", { class: "muted" }, t("no_release_for_episode", "No exact release matched — trying the title alone…")));
             runSearch(opts.title, true);
             return;
           }
-          body.append(h("div", { class: "empty" }, t("no_releases_for_title", "No releases matched this title yet — try again later or pick a different release name.")));
+          var emptyBox = h("div", { class: "empty" }, t("no_releases_for_title", "No releases matched this title yet — try again later or pick a different release name."));
+          if (episodeMode) {
+            emptyBox.append(h("div", { style: "margin-top:.8rem" },
+              btn(t("search_unfiltered", "Search without the episode filter"), "search", {
+                class: "btn btn-ghost btn-small",
+                onclick: function () { episodeMode = false; runSearch(opts.title, true); },
+              })));
+          }
+          body.append(emptyBox);
           return;
         }
+
+        body.append(h("p", { class: "muted small" }, episodeMode
+          ? t("picker_hint_episode", "Filtered to this exact episode — pick a release; the pipeline downloads it, extracts every track and saves it to your Drive.")
+          : t("picker_hint", "Pick a release — the pipeline downloads it, extracts every track and saves it to your Drive.")));
         var best = releases[0];
-        body.append(h("p", { class: "muted small" }, t("picker_hint", "Pick a release — the pipeline downloads it, extracts every track and saves it to your Drive.")));
         body.append(releasePickRow(best, true));
         var rest = releases.slice(1, 12);
         if (rest.length) {
           body.append(h("div", { class: "shelf-head" }, h("h2", null, t("other_releases", "Other releases"))));
           rest.forEach(function (r) { body.append(releasePickRow(r, false)); });
+        }
+        if (packs.length) {
+          body.append(h("div", { class: "shelf-head" }, h("h2", null, t("packs_heading", "Season packs that include this episode"))));
+          packs.slice(0, 8).forEach(function (r) { body.append(releasePickRow(r, false)); });
         }
       }).catch(function (err) {
         body.replaceChildren(errorBox(err));
@@ -1356,7 +1649,7 @@
     if (local && local.releaseCount) meta.append(chip(t("in_library", "In your library"), "ok", "check"));
 
     var hero = h("section", { class: "feature-hero", "aria-label": d.title },
-      catalogArt(Object.assign({}, d, { name: d.title, posterUrl: d.posterFull || d.poster }), "art-backdrop art-wide"),
+      catalogArt(d, "art-backdrop art-wide"),
       h("div", { class: "hero-overlay" },
         h("h1", { class: "fh-title" }, d.title + (d.year ? "  (" + d.year + ")" : "")),
         meta,
@@ -1398,6 +1691,14 @@
         },
       }));
     }
+    if (d.trailerId) {
+      actionBar.append(btn(t("trailer", "Trailer"), "playCircle", {
+        class: "btn btn-ghost",
+        // v15: keyless YouTube resolution, D1-cached; "" hides the button.
+        title: t("trailer_hint", "Watch the trailer right here"),
+        onclick: function () { trailerModal(d.title, d.trailerId); },
+      }));
+    }
     actionBar.append(
       btn(t("find_torrents", "Find torrents"), "search", {
         class: "btn btn-ghost",
@@ -1426,7 +1727,9 @@
     var seasonsCard = null;
     if (d.kind === "series") {
       seasonsCard = h("div", { class: "card", style: "margin-top:1rem" }, h("h2", null, t("episodes", "Episodes")));
-      var seasonTabs = h("div", { class: "tabs", role: "tablist", "aria-label": t("seasons", "Seasons") });
+      // Long-running shows have 20+ seasons: the tab strip scrolls sideways
+      // instead of wrapping into a wall of pills (v15).
+      var seasonTabs = h("div", { class: "tabs tabs-nowrap", role: "tablist", "aria-label": t("seasons", "Seasons") });
       var epList = h("div", { class: "row-list", style: "margin-top:.8rem" });
       seasonsCard.append(seasonTabs, epList);
       var seasons = (d.seasons || []);
@@ -1447,30 +1750,84 @@
             },
           }, "S" + sn.season));
         });
+        /** One episode row. v15: hi-DPI thumbnail choosing (medium 210px as
+         *  src, TVMaze's original 680px still as the 2x srcset candidate),
+         *  human dates, an Upcoming chip for unaired episodes, and the
+         *  still itself opens the release picker. */
+        function epRow(ep) {
+          var q = d.title + " s" + String(ep.season).padStart(2, "0") + "e" + String(ep.episode).padStart(2, "0");
+          function openPicker() {
+            // v14: the clicked episode drives the smart filter — the
+            // backend only returns releases that really contain it.
+            var absolute = ep.episode;
+            (d.seasons || []).forEach(function (sn) {
+              if (sn.season != null && sn.season < ep.season) absolute += (sn.episodes || []).length;
+            });
+            torrentPicker({
+              title: d.title, year: d.year || 0, imdbId: d.imdbId, query: q, label: "S" + ep.season + "E" + ep.episode,
+              season: ep.season, episode: ep.episode, airDate: ep.airdate || "", absolute: absolute,
+            });
+          }
+          var art = h("div", { class: "art art-thumb", dataset: { initials: "E" + ep.episode }, style: "cursor:pointer", role: "button", tabindex: "0", "aria-label": t("play") + " S" + ep.season + "E" + ep.episode });
+          art.addEventListener("click", openPicker);
+          art.addEventListener("keydown", function (ev) { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); openPicker(); } });
+          if (ep.image) {
+            var still = resilientImg(ep.image, art);
+            // "Good thumbnail choosing": the compact still loads first; hi-DPI
+            // screens swap to TVMaze's original (imageFull) via srcset.
+            if (ep.imageFull) {
+              still.setAttribute("srcset", ep.image + " 210w, " + ep.imageFull + " 680w");
+              still.setAttribute("sizes", "(max-width: 640px) 108px, 150px");
+            }
+            art.append(still);
+          } else {
+            art.append(h("span", { class: "art-initial" }, "E" + ep.episode));
+          }
+          var meta = h("div", { class: "tile-meta" });
+          if (ep.airdate) {
+            var air = new Date(ep.airdate + "T00:00:00");
+            if (!isNaN(air.getTime())) {
+              if (air.getTime() > Date.now()) meta.append(chip(t("upcoming_short", "Upcoming"), "warn"));
+              else meta.append(chip(air.toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" })));
+            } else meta.append(chip(ep.airdate));
+          }
+          if (ep.runtimeMinutes) meta.append(chip(ep.runtimeMinutes + " " + t("min_short", "min")));
+          if (ep.rating) meta.append(chip("★ " + ep.rating, "ok"));
+          return h("div", { class: "row-item ep-row" },
+            art,
+            h("div", { class: "row-main" },
+              h("div", { class: "row-title", style: "cursor:pointer", onclick: openPicker }, "S" + ep.season + "E" + ep.episode + " · " + ep.name),
+              meta,
+              ep.summary ? h("div", { class: "row-sub muted ep-summary" }, ep.summary) : null),
+            btn(t("play"), "play", {
+              class: "btn btn-primary btn-small",
+              title: t("play_searches_torrents", "Play searches torrents — you pick the release"),
+              onclick: openPicker,
+            }));
+        }
+        /** Progressive episode list: giant seasons (daytime soaps, long
+         *  anime runs) render the first chunk and expand on demand — the
+         *  Android webview never paints 300 rows at once. */
         function drawEpisodes() {
           var sn = seasons.filter(function (x) { return x.season === currentSeason; })[0];
           if (!sn) return;
           epList.replaceChildren();
-          sn.episodes.forEach(function (ep) {
-            var q = d.title + " s" + String(ep.season).padStart(2, "0") + "e" + String(ep.episode).padStart(2, "0");
-            var art = h("div", { class: "art art-thumb" });
-            if (ep.image) art.append(h("img", { src: ep.image, alt: "", loading: "lazy" }));
-            else art.append(h("span", { class: "art-initial" }, "E" + ep.episode));
-            epList.append(h("div", { class: "row-item ep-row" },
-              art,
-              h("div", { class: "row-main" },
-                h("div", { class: "row-title" }, "S" + ep.season + "E" + ep.episode + " · " + ep.name),
-                h("div", { class: "tile-meta" },
-                  ep.airdate ? chip(ep.airdate) : null,
-                  ep.runtimeMinutes ? chip(ep.runtimeMinutes + " " + t("min_short", "min")) : null,
-                  ep.rating ? chip("★ " + ep.rating, "ok") : null),
-                ep.summary ? h("div", { class: "row-sub muted ep-summary" }, ep.summary) : null),
-              btn(t("play"), "play", {
-                class: "btn btn-primary btn-small",
-                title: t("play_searches_torrents", "Play searches torrents — you pick the release"),
-                onclick: function () { torrentPicker({ title: d.title, year: d.year || 0, imdbId: d.imdbId, query: q, label: "S" + ep.season + "E" + ep.episode }); },
-              })));
-          });
+          var CHUNK = 24;
+          var eps = sn.episodes || [];
+          eps.slice(0, CHUNK).forEach(function (ep) { epList.append(epRow(ep)); });
+          if (eps.length > CHUNK) {
+            var moreHost = h("div", { class: "ep-more" });
+            var moreBtn = btn(t("show_all_episodes", "Show all") + " " + eps.length + " " + t("episodes", "Episodes"), "chevronDown", {
+              class: "btn btn-ghost",
+              "aria-expanded": "false",
+              onclick: function () {
+                moreHost.remove();
+                eps.slice(CHUNK).forEach(function (ep) { epList.append(epRow(ep)); });
+              },
+            });
+            moreHost.append(moreBtn);
+            epList.append(moreHost);
+          }
         }
         drawEpisodes();
       }
@@ -1766,8 +2123,8 @@
         list.forEach(function (tt) {
           var file = playableFile(tt);
           rowsEl.append(h("div", { class: "row-item" },
-            h("div", { class: "art art-poster", style: "width:44px;border-radius:8px;flex:none;align-self:stretch", "aria-hidden": "true" },
-              tt.posterUrl ? h("img", { src: tt.posterUrl, alt: "", loading: "lazy" }) : h("span", { class: "art-initial", style: "font-size:1rem" }, initials(tt.name))),
+            h("div", { class: "art art-poster", style: "width:44px;border-radius:8px;flex:none;align-self:stretch", "aria-hidden": "true", dataset: { initials: initials(tt.name) } },
+              tt.posterUrl ? resilientImg(tt.posterUrl) : h("span", { class: "art-initial", style: "font-size:1rem" }, initials(tt.name))),
             h("div", { class: "row-main" },
               h("div", { class: "row-title" }, tt.name),
               h("div", { class: "tile-meta" },
@@ -2236,8 +2593,8 @@
       var sub = h("div", { class: "row-sub" }, meta);
       if (s.stars) sub.append(h("div", { class: "row-sub muted" }, s.stars));
       else if ((s.aliases || []).length) sub.append(h("div", { class: "row-sub muted" }, "also: " + s.aliases.slice(0, 3).join(" · ")));
-      var art = h("div", { class: "art art-poster", style: "width:52px;border-radius:8px;flex:none", "aria-hidden": "true" });
-      if (s.image) art.append(h("img", { src: s.image, alt: "", loading: "lazy" }));
+      var art = h("div", { class: "art art-poster", style: "width:52px;border-radius:8px;flex:none", "aria-hidden": "true", dataset: { initials: initials(s.title) } });
+      if (s.image) art.append(resilientImg(s.image, art));
       else art.append(h("span", { class: "art-initial", style: "font-size:1.1rem" }, initials(s.title)));
       return h("div", { class: "row-item" },
         art,
@@ -2785,83 +3142,150 @@
   /** PWA downloads run through the service worker: a full 200 read of the
    *  signed /stream/ URL with ?dl=1 gets cache-first treatment, so airplane
    *  mode plays it back from the Cache API. */
-  async function startPwaDownload(title, file, release) {
-    var id = "dl-" + Date.now() + "-" + Math.random().toString(36).slice(2, 6);
-    var entry = {
-      id: id,
-      titleId: title.id,
-      file: file,
-      name: title.name + (title.year ? " (" + title.year + ")" : ""),
-      sizeBytes: (release && release.sizeBytes) || 0,
-      status: "downloading",
-      progress: 0,
-      createdAt: Date.now(),
-      expiresAt: Date.now() + 90 * 86400_000, // titles.leaving_soon_at or 90 days
-      cacheUrl: "",
-      segments: [],
-      watchedAtDownload: { progressFraction: (state.progress[title.id] || {}).progressFraction || 0 },
-    };
+  async function startPwaDownload(title, file, release, existing) {
+    // Native webview (Tauri/ExoPlayer) has no service worker: PWA offline
+    // downloads cannot work there — playback streams through ExoPlayer.
+    if (window.__TAURI__) {
+      toast("Playback streams through ExoPlayer; PWA offline downloads need the browser app", "error");
+      return;
+    }
+    var entry;
     var list = downloadsStore();
-    list.push(entry);
+    if (existing) {
+      // Queue handoff: adopt the queued row (it already has id/name/file) so
+      // the store keeps exactly one entry per download.
+      for (var i = 0; i < list.length; i++) {
+        if (list[i].id === existing.id) { entry = list[i]; break; }
+      }
+      if (!entry) return; // user removed it while queued — nothing to run
+      entry.status = "downloading";
+      entry.progress = 0;
+      entry.error = "";
+    } else {
+      entry = {
+        id: "dl-" + Date.now() + "-" + Math.random().toString(36).slice(2, 6),
+        titleId: title.id,
+        file: file,
+        name: title.name + (title.year ? " (" + title.year + ")" : ""),
+        sizeBytes: (release && release.sizeBytes) || 0,
+        status: "downloading",
+        progress: 0,
+        createdAt: Date.now(),
+        expiresAt: Date.now() + 90 * 86400_000, // titles.leaving_soon_at or 90 days
+        cacheUrl: "",
+        segments: [],
+        watchedAtDownload: { progressFraction: (state.progress[title.id] || {}).progressFraction || 0 },
+      };
+      list.push(entry);
+    }
     saveDownloadsStore(list);
     toast("Download started — see Downloads", "ok");
 
+    // Persist session mutations: locate the entry by id inside a fresh store
+    // (so Remove/edits from other views survive) and write the copy back.
+    function persistEntry() {
+      var fresh = downloadsStore();
+      for (var i = 0; i < fresh.length; i++) {
+        if (fresh[i].id === entry.id) {
+          Object.keys(entry).forEach(function (k) { fresh[i][k] = entry[k]; });
+          saveDownloadsStore(fresh);
+          return;
+        }
+      }
+    }
+
+    // Re-resolve a stored titleId → title object: cache first, then GetTitle.
+    // A queued entry must never reuse the completed item's title object.
+    async function resolveDownloadTitle(titleId) {
+      for (var i = 0; i < titleCache.length; i++) {
+        if (titleCache[i].id === titleId) return titleCache[i];
+      }
+      try { return await rpc("GetTitle", { id: titleId }); } catch (e) { return null; }
+    }
+
     try {
       // Serialize: one download at a time (polite to Drive's rate limits).
-      for (var i = 0; i < list.length; i++) {
-        if (list[i].status === "downloading" && list[i].id !== id) {
+      for (var j = 0; j < list.length; j++) {
+        if (list[j].status === "downloading" && list[j].id !== entry.id) {
           entry.status = "queued";
-          saveDownloadsStore(list);
+          persistEntry();
           return;
         }
       }
       var tok = await rpc("GetStreamToken", { titleId: title.id, file: file });
       var url = tok.url + "?t=" + encodeURIComponent(tok.token) + "&dl=1";
       entry.cacheUrl = new URL(url, location.origin).pathname + "?dl=1";
+      persistEntry();
 
       // Hydrate skip segments now so plane-mode intro-skip works (2a).
       if (title.imdbId) {
         try {
-          var dur = 0;
           var skip = await restJson("/api/skip/" + title.imdbId + "?duration=5400" + (title.parsedSeason ? "&s=" + title.parsedSeason : "") + (title.parsedEpisode ? "&e=" + title.parsedEpisode : ""));
           entry.segments = (skip.segments || []).concat((skip.scenes || []) || []);
+          persistEntry();
         } catch (e) { /* segments optional */ }
       }
 
       var res = await fetch(url);
       if (!res.ok) throw new Error("download failed (HTTP " + res.status + ")");
       var total = Number(res.headers.get("content-length")) || entry.sizeBytes;
-      var reader = res.body.getReader();
-      var chunks = [];
       var received = 0;
-      for (;;) {
-        var step = await reader.read();
-        if (step.done) break;
-        chunks.push(step.value);
-        received += step.value.length;
-        entry.progress = total ? received / total : 0;
-        saveDownloadsStore(downloadsStore());
-      }
+      // Stream straight into the Cache API — the whole file must never sit in
+      // RAM; progress rides on Content-Length + a reader over a tee'd clone.
       if ("caches" in window) {
         var cache = await caches.open("niva-media-v1");
-        await cache.put(entry.cacheUrl, new Response(new Blob(chunks), { headers: res.headers }));
+        if (res.body && typeof res.body.getReader === "function") {
+          var reader = res.clone().body.getReader();
+          var put = cache.put(entry.cacheUrl, res);
+          for (;;) {
+            var step = await reader.read();
+            if (step.done) break;
+            received += step.value.length;
+            entry.progress = total ? received / total : 0;
+            persistEntry();
+          }
+          await put;
+        } else {
+          await cache.put(entry.cacheUrl, res); // no stream API: indeterminate progress
+        }
+      } else if (res.body && typeof res.body.getReader === "function") {
+        // No Cache API: still stream (never buffer), progress where we can.
+        var drain = res.body.getReader();
+        for (;;) {
+          var s = await drain.read();
+          if (s.done) break;
+          received += s.value.length;
+          entry.progress = total ? received / total : 0;
+          persistEntry();
+        }
       }
       entry.status = "done";
       entry.progress = 1;
-      entry.sizeBytes = received;
-      saveDownloadsStore(downloadsStore());
+      if (received) entry.sizeBytes = received;
+      persistEntry();
       toast("Downloaded: " + entry.name, "ok");
-      // Kick the next queued download.
-      var next = downloadsStore().find(function (d) { return d.status === "queued"; });
+      // Kick the next queued download: re-resolve ITS title (the completed
+      // item's title must not leak into the token request) and adopt its row.
+      var fresh = downloadsStore();
+      var next = null;
+      for (var n = 0; n < fresh.length; n++) {
+        if (fresh[n].status === "queued") { next = fresh[n]; break; }
+      }
       if (next) {
-        next.status = "downloading";
-        saveDownloadsStore(downloadsStore());
-        startPwaDownload(title, next.file, null);
+        var nextTitle = await resolveDownloadTitle(next.titleId);
+        if (nextTitle) {
+          startPwaDownload(nextTitle, next.file, null, next);
+        } else {
+          next.status = "failed";
+          next.error = "Title not found for queued download";
+          saveDownloadsStore(fresh);
+          toast("Download failed: " + next.error, "error");
+        }
       }
     } catch (err) {
       entry.status = "failed";
       entry.error = err.message;
-      saveDownloadsStore(downloadsStore());
+      persistEntry();
       toast("Download failed: " + err.message, "error");
     }
   }
@@ -3085,7 +3509,10 @@
     var content = h("div", null, h("p", { class: "muted" }, "Loading…"));
     shell(content, "library");
     try {
-      var res = await fetch("/u/" + encodeURIComponent(username));
+      // Native: public profile through the core.
+      var res = TAURI
+        ? await rest("/u/" + encodeURIComponent(username))
+        : await fetch("/u/" + encodeURIComponent(username));
       if (!res.ok) throw new Error("Profile not found");
       var p = await res.json();
       if (seq !== state.routeSeq) return;
@@ -4005,15 +4432,26 @@
   async function boot() {
     applyTheme(localStorage.getItem(THEME_KEY) || "midnight");
     app.replaceChildren(h("div", { class: "splash" }, "Loading Niva…"));
+    // Native shell: without a backend address there is nothing to load —
+    // connect.html (kept next to index.html in the mobile bundle) collects
+    // it and comes right back.
+    if (TAURI && !state.server) {
+      location.href = "./connect.html";
+      return;
+    }
     await loadI18n();
     var session = await loadSession();
     if (session && session.session_id) localStorage.setItem("niva.session_id", session.session_id);
     if (session && session.access_token) {
       try {
-        var refresh = await fetch("/api/refresh", { method: "POST" });
-        if (refresh.ok) {
-          var r = await refresh.json();
-          if (r.session_id) localStorage.setItem("niva.session_id", r.session_id);
+        if (TAURI) {
+          await tryRefresh(); // header-based rotation via the core
+        } else {
+          var refresh = await fetch("/api/refresh", { method: "POST" });
+          if (refresh.ok) {
+            var r = await refresh.json();
+            if (r.session_id) localStorage.setItem("niva.session_id", r.session_id);
+          }
         }
       } catch (e) { /* offline */ }
     }
@@ -4022,7 +4460,8 @@
     flushWatchQueue();
     if (session) checkDrive();
     maybeShowInstallChip();
-    if ("serviceWorker" in navigator) {
+    // Service workers do not exist inside the Tauri webview — skip.
+    if (!HAS_TAURI && "serviceWorker" in navigator) {
       navigator.serviceWorker.register("/sw.js").catch(function () { /* SW optional */ });
     }
   }

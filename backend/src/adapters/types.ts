@@ -19,15 +19,26 @@ export interface NormalizedResult {
   seeders: number;
   leechers: number;
   infoHash: string;
-  source: string; // "knaben" | "yts" | "torrentgalaxy" | "1337x" | "newznab"
+  source: string; // "knaben" | "yts" | ... | "torlock" | "blackholebay" (see adapters/index.ts)
   magnetOrUrl: string;
   retentionDays?: number; // newznab only
+  category?: string;       // display-only source category (nyaa)
 }
 
 export interface SearchOpts {
   season?: number;
   episode?: number;
   year?: number;
+  /** Clean show/movie title (no S/E tokens) — structured tvsearch endpoints
+   *  (torlock, newznab, torrentio) query with this instead of the raw query. */
+  title?: string;
+  /** tt… id when the caller knows it — torrentio requires one. */
+  imdbId?: string;
+  /** Episode airdate "YYYY-MM-DD" — daily-show (date-based) matching. */
+  airDate?: string;
+  /** Anime flat episode number, when the client can compute it from the
+   *  season lengths (matches "[Group] Show - 12" style releases). */
+  absolute?: number;
 }
 
 export interface SourceAdapter {

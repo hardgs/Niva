@@ -13,8 +13,6 @@
 //   size <= 8 GiB    0.15  (everything larger is filtered out entirely)
 //   Top 10 by score.
 
-import { ConnectError } from "../http";
-
 export interface CandidateRelease {
   releaseName: string;
   source: string;
@@ -67,6 +65,9 @@ interface KnabenHit {
   tracker?: string;
 }
 
+// Fail-soft: a Knaben outage must degrade to "no candidates", never throw —
+// both callers (the knaben adapter and the SearchTitles fallback) treat [] as
+// "this source is dead" and the rest of the pipeline keeps working.
 export async function searchReleases(query: string): Promise<CandidateRelease[]> {
   let payload: { hits?: KnabenHit[] };
   try {
@@ -90,10 +91,10 @@ export async function searchReleases(query: string): Promise<CandidateRelease[]>
     if (!res.ok) throw new Error(`knaben HTTP ${res.status}`);
     payload = (await res.json()) as { hits?: KnabenHit[] };
   } catch (err) {
-    throw new ConnectError(
-      "unavailable",
-      `release search failed: ${err instanceof Error ? err.message : "unknown error"}`,
+    console.log(
+      JSON.stringify({ level: "warn", source: "knaben", msg: "release search failed", error: err instanceof Error ? err.message : "unknown" }),
     );
+    return [];
   }
 
   const seen = new Set<string>();

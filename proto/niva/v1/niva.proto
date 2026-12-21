@@ -2,18 +2,32 @@ syntax = "proto3";
 
 // Niva API contract — niva.v1
 //
-// Transport: Connect protocol (https://connectrpc.com).
-// The Worker implements every unary RPC in Connect-JSON mode:
-//   POST /niva.v1.Api/<MethodName>
-//   Headers: content-type: application/json, connect-protocol-version: 1
-//            authorization: Bearer <access token>
-//   Body:    JSON-encoded request message
-//   Errors:  {"code": "not_found", "message": "..."} with the matching
-//            Connect HTTP status mapping.
+// Transport: Connect protocol (https://connectrpc.com). The Worker accepts
+// BOTH wire modes on every unary RPC — this file is the protobuf contract
+// (field names/numbers/types); proto/niva/v1/wire.json is the machine-readable
+// mirror that the hand-rolled codecs (backend/src/rpc/proto.ts and
+// core/src/proto.rs) are driven by. KEEP THE TWO IN LOCKSTEP.
 //
-// WatchJob is declared as a server-streaming RPC and is delivered over
-// WebSocket frames (JSON-encoded JobProgress) at /ws/jobs — same message
-// schema, different transport, so mobile/desktop clients can consume it.
+//   1. Binary protobuf (native clients — the Rust core speaks this):
+//        POST /niva.v1.Api/<MethodName>
+//        Headers: content-type: application/proto, connect-protocol-version: 1
+//                 authorization: Bearer <access token>
+//        Body:    binary-encoded request message
+//        Answer:  binary-encoded response message (content-type application/proto)
+//
+//   2. Connect-JSON (browser PWA):
+//        POST /niva.v1.Api/<MethodName>
+//        Headers: content-type: application/json, connect-protocol-version: 1
+//        Body:    JSON-encoded request message (camelCase keys)
+//
+//   Errors are ALWAYS JSON {"code": "not_found", "message": "..."} with the
+//   matching Connect HTTP status mapping, in both modes.
+//
+// `WatchJob` is declared as a server-streaming RPC; it is NOT a unary POST.
+// It is delivered over WebSocket frames at /ws/jobs as
+//   {"type": "hello"} | {"type": "jobs", "jobs": [<full Job objects>], "t": <ms>}
+// (the hub pushes whole Job snapshots, not JobProgress deltas — clients diff
+// server-side). All other 52 RPCs are unary.
 
 package niva.v1;
 
@@ -58,6 +72,7 @@ message User {
   string avatar_url = 4;
   string provider = 5; // "google" | "github"
   int64 created_at = 6;
+  bool is_admin = 7;   // library-admin flag (isDriveAdmin)
 }
 
 message Profile {
@@ -67,11 +82,29 @@ message Profile {
   string avatar = 4;
   bool is_kid = 5;
   int64 created_at = 6;
+  string kind = 7;              // "standard" | "kids" | "moral" (v12 profile classes)
+  string timezone = 8;
+  bool pin_locked = 9;
+  string visibility = 10;       // "private" | "public"
+  string public_username = 11;
+}
+
+message Track {
+  string kind = 1;      // "video" | "audio" | "subtitle"
+  int32 index = 2;
+  int32 ordinal = 3;
+  string codec = 4;
+  string language = 5;
+  string title = 6;
+  string file = 7;
+  int64 size = 8;
+  bool web = 9;         // web-playable (mp4/h264/aac) — no transcode needed
+  string note = 10;
 }
 
 message Release {
   string release_name = 1;  // full scene/release name
-  string source = 2;        // "knaben" | ...
+  string source = 2;        // "knaben" | "yts" | "nyaa" | "archiveorg" | ...
   int64 size_bytes = 3;
   int32 seeders = 4;
   string magnet = 5;
@@ -80,6 +113,11 @@ message Release {
   repeated string reasons = 8;
   string file = 9;          // Drive file name, set once FINALIZE completed
   bool has_subtitle = 10;   // .srt/.vtt mirrored alongside the media
+  int32 runtime_minutes = 11;
+  repeated Track tracks = 12;
+  int32 season = 13;        // episode mode: parsed season of this release
+  int32 episode = 14;       // episode mode: parsed episode
+  string match = 15;         // episode mode: "exact" | "range" | "absolute" | "date" | "special" | "season" | "pack"
 }
 
 message Title {
@@ -89,10 +127,25 @@ message Title {
   string kind = 4;          // "movie" | "series"
   repeated Release releases = 5;
   int64 created_at = 6;
+  string poster_url = 7;
+  string imdb_id = 8;
+  string mpaa = 9;
+  int32 runtime_minutes = 10;
+  repeated string aliases = 11;
+  bool followed = 12;
+  int64 leaving_soon_at = 13;
+  int32 parsed_season = 14;
+  int32 parsed_episode = 15;
+  string episode_numbering = 16;
+  bytes chapters = 17;      // UTF-8 JSON document (dynamic chapter list)
+  string hdr_format = 18;
+  string source_health = 19;
+  int64 last_source_check_at = 20;
 }
 
 message ReleaseList {
-  repeated Release releases = 1;  // scored candidates (top 10)
+  repeated Release releases = 1;  // scored candidates (top 25 in episode mode)
+  repeated Release packs = 2;    // episode mode: season packs that contain the episode
 }
 
 message Job {
@@ -120,7 +173,7 @@ message JobProgress {
 }
 
 message StreamToken {
-  string url = 1;           // /stream/{title_id}/{file}
+  string url = 1;           // /stream/{title_id}/{file} (absolute in Connect answers)
   string token = 2;         // HMAC-SHA256 signed, append as ?t=
   StreamMode mode = 3;
   int64 expires_at = 4;
@@ -133,12 +186,29 @@ message CreateProfileRequest {
   string name = 1;
   string avatar = 2;
   bool is_kid = 3;
+  string kind = 4;          // "standard" | "kids" | "moral" (empty = standard)
 }
 message DeleteProfileRequest { string id = 1; }
 
 message ListTitlesRequest { int32 limit = 1; }
 message GetTitleRequest { string id = 1; }
-message SearchTitlesRequest { string query = 1; }
+// Smart episode search (v14): season+episode switch on the episode filter —
+// every release name is parsed (SxxEyy, 1x05, Season/Episode words, multi-
+// episode ranges, packs, anime absolute numbering, daily-show dates) and only
+// releases that actually contain the episode are returned in `releases`;
+// season packs that contain it land in ReleaseList.packs. Clients that only
+// send a query string get the same filter for tokens found IN the query
+// ("Show s01e02"), so plain search boxes benefit too.
+message SearchTitlesRequest {
+  string query = 1;    // full query as typed (may carry SxxEyy tokens)
+  int32 season = 2;    // >0: smart episode mode — filter to this season
+  int32 episode = 3;   // >0: filter to this episode (used with season)
+  string title = 4;    // clean show/movie title when the caller knows it
+  int32 year = 5;      // release year when known
+  string imdb_id = 6;  // tt… when known (unlocks the torrentio adapter)
+  string air_date = 7; // episode airdate YYYY-MM-DD (daily-show date matching)
+  int32 absolute = 8;  // anime flat episode number when the client can compute it
+}
 
 message StartJobRequest {
   string kind = 1;              // "acquire" | "subtitle"
@@ -148,6 +218,7 @@ message StartJobRequest {
   int32 year = 5;
   bool make_subtitle = 6;       // acquire + full subtitle pipeline
   string title_id = 7;          // required for kind = subtitle (re-run)
+  string source = 8;            // "torrent" (default) | "newznab"
 }
 message GetJobRequest { string id = 1; }
 message ListJobsRequest { int32 limit = 1; }
@@ -186,11 +257,16 @@ message UpdateWatchPositionRequest {
   string event_id = 8;           // idempotency key (offline queue retries)
   string device_id = 9;
   int64 since_event_at = 10;     // "what did I miss?" watermark
+  // Offline flush: native clients may batch a whole queue in one POST.
+  // When batch is non-empty the other fields are ignored and one
+  // WatchPositionResult per element is returned in result.batch.
+  repeated UpdateWatchPositionRequest batch = 11;
 }
 message WatchPositionResult {
   WatchRow row = 1;
   repeated WatchEvent missed_events = 2;
   bool deduplicated = 3;
+  repeated WatchPositionResult batch = 4;  // answers a batched request (1:1 with the queue)
 }
 message WatchRow {
   string title_id = 1;
@@ -214,6 +290,8 @@ message WatchEvent {
 }
 
 message SetWatchlistRequest { string title_id = 1; string profile_id = 2; bool on = 3; }
+message SetWatchlistResult { bool on = 1; }
+message ListWatchlistRequest { string profile_id = 1; }
 message WatchlistList { repeated WatchlistItem items = 1; }
 message WatchlistItem {
   string title_id = 1;
@@ -225,17 +303,38 @@ message WatchlistItem {
 }
 
 message SwitchProfileRequest { string id = 1; string pin = 2; }  // PIN checked server-side (PBKDF2)
+message SwitchProfileResult {
+  string id = 1;
+  string name = 2;
+  string kind = 3;
+  string timezone = 4;
+  int64 switched_at = 5;
+}
 message SetProfilePinRequest { string id = 1; string pin = 2; string current_pin = 3; }
+message SetProfilePinResult { bool ok = 1; }
 message SetProfileVisibilityRequest { string id = 1; string visibility = 2; string public_username = 3; }
+message SetProfileVisibilityResult { string visibility = 1; string public_username = 2; }
 
 message CreatePlaylistRequest { string name = 1; string description = 2; string visibility = 3; string profile_id = 4; }
 message UpdatePlaylistRequest { string id = 1; string name = 2; string description = 3; string visibility = 4; }
+message CreatePlaylistResult {
+  string id = 1;
+  string name = 2;
+  string visibility = 3;
+  string share_token = 4;
+}
 message DeletePlaylistRequest { string id = 1; }
 message ListPlaylistsRequest { string profile_id = 1; }
 message AddToPlaylistRequest { string playlist_id = 1; string title_id = 2; int32 season = 3; int32 episode = 4; }
+message AddToPlaylistResult { double position = 1; }
 message RemoveFromPlaylistRequest { string playlist_id = 1; string title_id = 2; }
 message ReorderPlaylistItemRequest { string playlist_id = 1; string title_id = 2; string direction = 3; }
 message GetSharedPlaylistRequest { string share_token = 1; }
+message SharedPlaylist {
+  string name = 1;
+  string description = 2;
+  repeated PlaylistItem items = 3;
+}
 message PlaylistList {
   message PlaylistItem {
     string title_id = 1;
@@ -259,6 +358,7 @@ message PlaylistList {
 }
 
 message SetTitleRatingRequest { string title_id = 1; int32 rating = 2; string profile_id = 3; string source = 4; }
+message SetTitleRatingResult { int32 rating = 1; }
 message RecommendMoreRequest { string title_id = 1; string profile_id = 2; }
 message SimilarList {
   message Similar { string title_id = 1; string name = 2; int32 year = 3; double similarity = 4; string reason = 5; }
@@ -267,10 +367,27 @@ message SimilarList {
 message NeverShowAgainRequest { string title_id = 1; string profile_id = 2; }
 
 message SeedProfileRequest { string profile_id = 1; repeated string picks = 2; }
+message SeedProfileResult { int32 seeded = 1; }
 message SuggestTitlesRequest { string query = 1; }
 message SuggestTitlesResponse {
-  message Suggestion { string imdb_id = 1; string title = 2; int32 year = 3; string kind = 4; repeated string aliases = 5; }
-  message LocalHit { string title_id = 1; string name = 2; int32 year = 3; string kind = 4; double score = 5; repeated string reasons = 6; }
+  message Suggestion {
+    string imdb_id = 1;
+    string title = 2;
+    int32 year = 3;
+    string kind = 4;
+    repeated string aliases = 5;
+    string image = 6;
+    int32 rank = 7;
+    string stars = 8;
+  }
+  message LocalHit {
+    string title_id = 1;
+    string name = 2;
+    int32 year = 3;
+    string kind = 4;
+    double score = 5;
+    repeated string reasons = 6;
+  }
   repeated Suggestion suggestions = 1;   // IMDb Suggestion (canonical tt ids)
   repeated LocalHit local = 2;           // local library fuzzy hits (with match reasons)
 }
@@ -293,13 +410,31 @@ message RowCard {
   int64 updated_at = 10;
   int32 watch_count = 11;
 }
-message MarkWatchedRequest { string title_id = 1; string profile_id = 2; bool watched = 3; bool clear = 4; }
+message MarkWatchedRequest {
+  string title_id = 1;
+  string profile_id = 2;
+  bool watched = 3;
+  bool clear = 4;
+  int32 season = 5;   // with season/episode: mark a single episode
+  int32 episode = 6;
+}
 
 message ImportLetterboxdRequest { string csv = 1; string profile_id = 2; }
 message ImportResult { int32 imported = 1; int32 rated = 2; int32 wanted = 3; }
 message ImportTraktRequest { string profile_id = 1; }
 message TraktSyncResult { int32 pushed = 1; int32 pulled = 2; }
 message ExportProfileRequest { string profile_id = 1; }
+message ExportBundle {
+  string schema = 1;
+  int64 exported_at = 2;
+  string profile_id = 3;
+  bytes watch_history = 4;  // UTF-8 JSON documents (dynamic export payloads)
+  bytes title_ratings = 5;
+  bytes watchlist = 6;
+  bytes favorites = 7;
+  bytes playlists = 8;
+  bytes badges = 9;
+}
 
 message CreateHandoffRequest {
   string title_id = 1;
@@ -320,8 +455,13 @@ message ClaimHandoffRequest { string code = 1; string device_id = 2; }
 message HandoffClaimed { string title_id = 1; HandoffState state = 2; }
 
 message GetPlayerSettingsRequest { string profile_id = 1; }
-message SetPlayerSettingsRequest { string profile_id = 1; map<string, string> settings = 2; }
-message PlayerSettingsResult { map<string, string> settings = 1; }
+message SetPlayerSettingsRequest {
+  string profile_id = 1;
+  bytes settings = 2;  // UTF-8 JSON document (arbitrary player settings map)
+}
+message PlayerSettingsResult {
+  bytes settings = 1;  // UTF-8 JSON document (arbitrary player settings map)
+}
 
 message ListPendingDownloadsRequest { string profile_id = 1; }
 message PendingDownloadList {
@@ -330,7 +470,14 @@ message PendingDownloadList {
 }
 message ListNotificationsRequest { string profile_id = 1; }
 message NotificationList {
-  message Item { string id = 1; string kind = 2; string title_id = 3; int64 created_at = 4; bool read = 5; }
+  message Item {
+    string id = 1;
+    string kind = 2;
+    string title_id = 3;
+    int64 created_at = 4;
+    bool read = 5;
+    bytes payload = 6;  // UTF-8 JSON document (notification payload)
+  }
   repeated Item notifications = 1;
 }
 message DecideForMeRequest { string profile_id = 1; }
@@ -360,6 +507,11 @@ message HistoryList {
     int64 updated_at = 5;
     string name = 6;
     int32 year = 7;
+    int32 season = 8;
+    int32 episode = 9;
+    double progress_fraction = 10;
+    int32 watch_count = 11;
+    int64 completed_at = 12;
   }
   repeated HistoryItem items = 1;
 }
@@ -367,58 +519,60 @@ message HistoryList {
 // ---------------------------------------------------------------- service
 
 service Api {
-  // --- account / profiles (5)
+  // --- account / profiles
   rpc GetMe(Empty) returns (User);
   rpc ListProfiles(ListProfilesRequest) returns (ProfileList);
   rpc CreateProfile(CreateProfileRequest) returns (Profile);
   rpc DeleteProfile(DeleteProfileRequest) returns (Empty);
   rpc GetStreamToken(GetStreamTokenRequest) returns (StreamToken);
 
-  // --- library (3)
+  // --- library
   rpc ListTitles(ListTitlesRequest) returns (TitleList);
   rpc GetTitle(GetTitleRequest) returns (Title);
   rpc SearchTitles(SearchTitlesRequest) returns (ReleaseList);
 
-  // --- jobs (5)
+  // --- jobs
   rpc StartJob(StartJobRequest) returns (Job);
   rpc GetJob(GetJobRequest) returns (Job);
   rpc ListJobs(ListJobsRequest) returns (JobList);
   rpc CancelJob(CancelJobRequest) returns (Job);
+  // Server-streaming on paper; delivered over WebSocket /ws/jobs as
+  // {"type":"jobs","jobs":[<Job>...]} snapshots (see the header comment).
   rpc WatchJob(WatchJobRequest) returns (stream JobProgress);
 
-  // --- favorites + history (4... total unary = 17)
+  // --- favorites + history (unary total = 17)
   rpc AddFavorite(AddFavoriteRequest) returns (Empty);
   rpc RemoveFavorite(RemoveFavoriteRequest) returns (Empty);
   rpc ListFavorites(ListFavoritesRequest) returns (FavoriteList);
   rpc UpsertHistory(UpsertHistoryRequest) returns (Empty);
   rpc ListHistory(ListHistoryRequest) returns (HistoryList);
 
-  // --- UPDATE 1-13 additions (unary, same Connect-JSON transport)
+  // --- UPDATE 1-13 additions (unary, same binary/JSON transports)
   rpc UpdateWatchPosition(UpdateWatchPositionRequest) returns (WatchPositionResult);
-  rpc SetWatchlist(SetWatchlistRequest) returns (SetWatchlistRequest);   // echoes {on}
-  rpc ListWatchlist(ListPlaylistsRequest) returns (WatchlistList);
-  rpc SwitchProfile(SwitchProfileRequest) returns (Profile);
-  rpc SetProfilePin(SetProfilePinRequest) returns (Empty);
-  rpc SetProfileVisibility(SetProfileVisibilityRequest) returns (Empty);
-  rpc CreatePlaylist(CreatePlaylistRequest) returns (Empty);
-  rpc UpdatePlaylist(UpdatePlaylistRequest) returns (Empty);
+  rpc SetWatchlist(SetWatchlistRequest) returns (SetWatchlistResult);
+  rpc ListWatchlist(ListWatchlistRequest) returns (WatchlistList);
+  rpc SwitchProfile(SwitchProfileRequest) returns (SwitchProfileResult);
+  rpc SetProfilePin(SetProfilePinRequest) returns (SetProfilePinResult);
+  rpc SetProfileVisibility(SetProfileVisibilityRequest) returns (SetProfileVisibilityResult);
+  rpc CreatePlaylist(CreatePlaylistRequest) returns (CreatePlaylistResult);
+  rpc UpdatePlaylist(UpdatePlaylistRequest) returns (CreatePlaylistResult);
   rpc DeletePlaylist(DeletePlaylistRequest) returns (Empty);
   rpc ListPlaylists(ListPlaylistsRequest) returns (PlaylistList);
-  rpc AddToPlaylist(AddToPlaylistRequest) returns (Empty);
+  rpc AddToPlaylist(AddToPlaylistRequest) returns (AddToPlaylistResult);
   rpc RemoveFromPlaylist(RemoveFromPlaylistRequest) returns (Empty);
   rpc ReorderPlaylistItem(ReorderPlaylistItemRequest) returns (Empty);
-  rpc GetSharedPlaylist(GetSharedPlaylistRequest) returns (PlaylistList.Playlist);
-  rpc SetTitleRating(SetTitleRatingRequest) returns (Empty);
+  rpc GetSharedPlaylist(GetSharedPlaylistRequest) returns (SharedPlaylist);
+  rpc SetTitleRating(SetTitleRatingRequest) returns (SetTitleRatingResult);
   rpc RecommendMore(RecommendMoreRequest) returns (SimilarList);
   rpc NeverShowAgain(NeverShowAgainRequest) returns (Empty);
   rpc ImportLetterboxd(ImportLetterboxdRequest) returns (ImportResult);
   rpc ImportTrakt(ImportTraktRequest) returns (TraktSyncResult);
-  rpc ExportProfile(ExportProfileRequest) returns (Empty);   // full JSON bundle
+  rpc ExportProfile(ExportProfileRequest) returns (ExportBundle);
   rpc CreateHandoff(CreateHandoffRequest) returns (HandoffCreated);
   rpc ClaimHandoff(ClaimHandoffRequest) returns (HandoffClaimed);
   rpc GetPlayerSettings(GetPlayerSettingsRequest) returns (PlayerSettingsResult);
   rpc SetPlayerSettings(SetPlayerSettingsRequest) returns (PlayerSettingsResult);
-  rpc SeedProfile(SeedProfileRequest) returns (Empty);
+  rpc SeedProfile(SeedProfileRequest) returns (SeedProfileResult);
   rpc SuggestTitles(SuggestTitlesRequest) returns (SuggestTitlesResponse);
   rpc ListHomeRows(ListHomeRowsRequest) returns (HomeRows);
   rpc MarkWatched(MarkWatchedRequest) returns (Empty);
@@ -426,7 +580,7 @@ service Api {
   rpc ListNotifications(ListNotificationsRequest) returns (NotificationList);
   rpc DecideForMe(DecideForMeRequest) returns (DecideResult);
 
-  // --- v10: IMDb-driven catalog (the library is the whole IMDb universe) ---
+  // --- v10: IMDb-driven catalog (the library is the whole IMDb universe)
   rpc BrowseCatalog(BrowseCatalogRequest) returns (CatalogRows);
   rpc GetCatalogTitle(GetCatalogTitleRequest) returns (CatalogDetails);
   rpc SetWanted(SetWantedRequest) returns (SetWantedResult);
@@ -436,16 +590,16 @@ service Api {
 // ---- v10 catalog messages (Connect-JSON shapes) ----
 
 message BrowseCatalogRequest {
-  string profileId = 1;   // optional — personalizes "Recommended for you"
+  string profile_id = 1;  // optional — personalizes "Recommended for you"
 }
 
 message CatalogItem {
-  string imdbId = 1;
+  string imdb_id = 1;
   string title = 2;
   int32 year = 3;
   string kind = 4;        // movie | series | other
   string poster = 5;      // 420px render
-  string posterFull = 6;  // original IMDb image
+  string poster_full = 6; // original IMDb image
   string stars = 7;
   int32 rank = 8;         // IMDb popularity rank
 }
@@ -461,18 +615,21 @@ message CatalogRows {
 }
 
 message GetCatalogTitleRequest {
-  string imdbId = 1;
+  string imdb_id = 1;
+  string id = 2;          // local title id — bypasses IMDb entirely when set
 }
 
 message CatalogEpisode {
   int32 episode = 1;
   string name = 2;
   string airdate = 3;
-  int32 runtimeMinutes = 4;
+  int32 runtime_minutes = 4;
   double rating = 5;
-  string image = 6;
+  string image = 6;        // TVMaze medium still (~210px) — compact rows
   string summary = 7;
   int32 season = 8;
+  string image_full = 9;    // v15: TVMaze original still (~680px) — the
+                             // srcset upgrade for hi-DPI episode thumbs
 }
 
 message CatalogSeason {
@@ -481,38 +638,41 @@ message CatalogSeason {
 }
 
 message CatalogDetails {
-  string imdbId = 1;
+  string imdb_id = 1;
   string title = 2;
   int32 year = 3;
   string kind = 4;
   string poster = 5;
-  string posterFull = 6;
+  string poster_full = 6;
   string stars = 7;
   int32 rank = 8;
   string plot = 9;             // OMDb (when OMDB_API_KEY is set)
   repeated string genres = 10;
-  int32 runtimeMinutes = 11;
+  int32 runtime_minutes = 11;
   string mpaa = 12;
-  double imdbRating = 13;
+  double imdb_rating = 13;
   string director = 14;
   repeated string cast = 15;
-  int32 totalSeasons = 16;     // TVMaze (series only)
+  int32 total_seasons = 16;    // TVMaze (series only)
   repeated CatalogSeason seasons = 17;
   // Local library presence: a downloaded release may already exist.
   LocalLibrary local = 18;
+  // v15: YouTube trailer video id (keyless resolution, D1-cached). The UI
+  // hides the Trailer button when empty.
+  string trailer_id = 19;
 }
 
 message LocalLibrary {
-  string titleId = 1;
+  string title_id = 1;
   string name = 2;
   int32 year = 3;
   string kind = 4;
-  string readyFile = 5;   // non-empty when a release is streamable
-  int32 releaseCount = 6;
+  string ready_file = 5;   // non-empty when a release is streamable
+  int32 release_count = 6;
 }
 
 message SetWantedRequest {
-  string imdbId = 1;
+  string imdb_id = 1;
   bool on = 2;
   string title = 3;   // required when on
   int32 year = 4;
@@ -523,10 +683,13 @@ message SetWantedResult {
 }
 
 message WantedItem {
-  string imdbId = 1;
+  string imdb_id = 1;
   string title = 2;
   int32 year = 3;
-  int64 addedAt = 4;
+  int64 added_at = 4;
+  string poster = 5;        // v15: seed poster (420px render) so "My list"
+                            // tiles show artwork instead of initials
+  string kind = 6;          // v15: movie | series
 }
 
 message WantedList {

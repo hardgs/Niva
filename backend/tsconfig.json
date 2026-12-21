@@ -1,7 +1,9 @@
 {
   "compilerOptions": {
     "target": "ES2022",
-    "module": "ES2022",
+    // ESNext (not ES2022): proto.ts's JSON import attribute
+    // (`with { type: "json" }`) requires module esnext/preserve.
+    "module": "ESNext",
     "moduleResolution": "Bundler",
     "lib": ["ES2022"],
     "types": ["@cloudflare/workers-types"],
@@ -9,7 +11,8 @@
     "noEmit": true,
     "skipLibCheck": true,
     "forceConsistentCasingInFileNames": true,
-    "allowJs": false
+    "allowJs": false,
+    "resolveJsonModule": true
   },
   "include": ["src/**/*.ts", "tests/**/*.ts"]
 }

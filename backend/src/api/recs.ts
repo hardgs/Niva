@@ -76,11 +76,10 @@ export async function seedMoodsIfAbsent(env: Env): Promise<void> {
 
 // ------------------------------------------------------------------ POST /api/decide
 
-export async function handleDecide(req: Request, env: Env): Promise<Response> {
-  if (req.method !== "POST") return json({ code: "unimplemented", message: "POST only" }, 405);
-  const { user } = await requireUser(env, req);
-  const body = (await req.json().catch(() => ({}))) as { profileId?: string };
-  const profileId = await ownProfile(env, user, String(body.profileId ?? ""));
+/** Shared decide-for-me core (used by the REST route and the DecideForMe
+ *  RPC — v12 fix: the RPC previously re-entered via a synthetic Request and
+ *  lost cookie sessions / double-counted the rate limit). */
+export async function decideForProfile(env: Env, user: UserRow, profileId: string, _authorization: string): Promise<{ titleId: string; reason: string }> {
   await enforceRateLimit(env, "/api/decide", `${user.id}:${profileId}`);
 
   const profile = await profileOf(env, user.id, profileId);
@@ -109,29 +108,31 @@ export async function handleDecide(req: Request, env: Env): Promise<Response> {
       const fp = await getFingerprint(env, s);
       if (fp) seedFps.push(fp);
     }
-    const center = centroid(seedFps) as Fingerprint;
-    const scored: { id: string; score: number; name: string }[] = [];
-    for (const t of titles) {
-      if (seedIds.has(t.id)) continue;
-      const fp = await getFingerprint(env, t);
-      if (!fp) continue;
-      scored.push({ id: t.id, score: similarity(center, fp), name: t.name });
-    }
-    // Weighted random by similarity over the top-20 — never a plain random.
-    scored.sort((a, b) => b.score - a.score);
-    const top = scored.filter((s) => s.score > 0).slice(0, 20);
-    if (top.length > 0) {
-      const total = top.reduce((acc, s) => acc + s.score, 0);
-      let dart = Math.random() * total;
-      let chosen = top[0];
-      for (const s of top) {
-        dart -= s.score;
-        if (dart <= 0) {
-          chosen = s;
-          break;
-        }
+    if (seedFps.length > 0) {
+      const center = centroid(seedFps) as Fingerprint;
+      const scored: { id: string; score: number; name: string }[] = [];
+      for (const t of titles) {
+        if (seedIds.has(t.id)) continue;
+        const fp = await getFingerprint(env, t);
+        if (!fp) continue;
+        scored.push({ id: t.id, score: similarity(center, fp), name: t.name });
       }
-      picks.push({ titleId: chosen.id, reason: "Matches what you have been watching" });
+      // Weighted random by similarity over the top-20 — never a plain random.
+      scored.sort((a, b) => b.score - a.score);
+      const top = scored.filter((s) => s.score > 0).slice(0, 20);
+      if (top.length > 0) {
+        const total = top.reduce((acc, s) => acc + s.score, 0);
+        let dart = Math.random() * total;
+        let chosen = top[0];
+        for (const s of top) {
+          dart -= s.score;
+          if (dart <= 0) {
+            chosen = s;
+            break;
+          }
+        }
+        picks.push({ titleId: chosen.id, reason: "Matches what you have been watching" });
+      }
     }
   }
 
@@ -147,16 +148,24 @@ export async function handleDecide(req: Request, env: Env): Promise<Response> {
 
   if (picks.length === 0) {
     // Kids/Moral with nothing passing — friendly empty state, never random.
-    return json({ titleId: "", reason: "Not enough titles yet — add some favorites first." });
+    return { titleId: "", reason: "Not enough titles yet — add some favorites first." };
   }
 
   // Profile gate before answering (fail closed).
   const chosen = titles.find((t) => t.id === picks[0].titleId);
   if (chosen && (chosen.kind === "movie" || chosen.kind === "series")) {
     const allowed = await gateTitle(env, profile, { imdbId: chosen.imdb_id, mpaa: null });
-    if (!allowed) return json({ titleId: "", reason: "Not enough titles yet — add some favorites first." });
+    if (!allowed) return { titleId: "", reason: "Not enough titles yet — add some favorites first." };
   }
-  return json({ titleId: picks[0].titleId, reason: picks[0].reason });
+  return { titleId: picks[0].titleId, reason: picks[0].reason };
+}
+
+export async function handleDecide(req: Request, env: Env): Promise<Response> {
+  if (req.method !== "POST") return json({ code: "unimplemented", message: "POST only" }, 405);
+  const { user } = await requireUser(env, req);
+  const body = (await req.json().catch(() => ({}))) as { profileId?: string };
+  const profileId = await ownProfile(env, user, String(body.profileId ?? ""));
+  return json(await decideForProfile(env, user, profileId, req.headers.get("authorization") ?? ""));
 }
 
 // ------------------------------------------------------------------ GET /api/discover

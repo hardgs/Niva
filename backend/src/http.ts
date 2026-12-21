@@ -37,6 +37,11 @@ const HTTP_STATUS: Record<ConnectCode, number> = {
   unauthenticated: 401,
 };
 
+/** The HTTP status a ConnectCode maps to (connectErrorResponse + logging). */
+export function connectHttpStatus(code: ConnectCode): number {
+  return HTTP_STATUS[code];
+}
+
 export function json(data: unknown, status = 200, headers: HeadersInit = {}): Response {
   return new Response(JSON.stringify(data), {
     status,
@@ -71,7 +76,8 @@ export function preflight(): Response {
     status: 204,
     headers: {
       "access-control-allow-origin": "*",
-      "access-control-allow-methods": "GET, POST, OPTIONS",
+      // PUT is the documented native offline flush (PUT /api/watch-progress).
+      "access-control-allow-methods": "GET, POST, PUT, OPTIONS",
       "access-control-allow-headers":
         "authorization, content-type, connect-protocol-version, x-niva-signature, x-niva-client, x-niva-refresh, x-niva-admin",
       "access-control-max-age": "86400",

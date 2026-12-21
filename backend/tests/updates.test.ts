@@ -98,7 +98,7 @@ describe("kids / moral gates (UPDATE 3f)", () => {
 describe("PIN lock (PBKDF2, zero deps)", () => {
   it("hashes and verifies a PIN with the stored format", async () => {
     const stored = await hashPin("1234");
-    expect(stored.startsWith("pbkdf2$600000$")).toBe(true);
+    expect(stored.startsWith("pbkdf2$100000$")).toBe(true);
     expect(await verifyPin("1234", stored)).toBe(true);
     expect(await verifyPin("9999", stored)).toBe(false);
   });

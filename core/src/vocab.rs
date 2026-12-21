@@ -28,12 +28,20 @@ pub fn porter_stem(word: &str) -> String {
         out.pop();
     }
     if out.ends_with("eed") {
-        out = format!("{}ee", &out[..out.len() - 3]);
+        // Use strip_suffix (char-safe): byte slicing &out[..len-3] panics when
+        // a multi-byte char sits inside the cut (non-English subtitle words).
+        if let Some(stripped) = out.strip_suffix("eed") {
+            out = format!("{stripped}ee");
+        }
     } else if out.ends_with("ed") || out.ends_with("ing") {
-        let stem = if out.ends_with("ed") { &out[..out.len() - 2] } else { &out[..out.len() - 3] };
+        let stem = if out.ends_with("ed") {
+            out.strip_suffix("ed").unwrap_or(&out).to_string()
+        } else {
+            out.strip_suffix("ing").unwrap_or(&out).to_string()
+        };
         let has_vowel = stem.chars().any(|c| matches!(c, 'a' | 'e' | 'i' | 'o' | 'u'));
-        if stem.len() >= 3 && has_vowel {
-            let mut s = stem.to_string();
+        if stem.chars().count() >= 3 && has_vowel {
+            let mut s = stem;
             if s.ends_with("at") || s.ends_with("bl") || s.ends_with("iz") {
                 s.push('e');
             } else {

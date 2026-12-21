@@ -23,8 +23,17 @@ export function parseTorrentGalaxy(html: string, sourceName = "torrentgalaxy"): 
     const releaseName = nameMatch ? nameMatch[1].trim() : "";
     if (!releaseName) continue;
     const sizeMatch = /([\d.]+\s*(?:KB|MB|GB|TB))/i.exec(row);
-    const seedMatch = />([\d,]+)<\/(?:span|font|b)>\s*<[^>]*>(?:seeds?|up)/i.exec(row);
-    const leechMatch = />([\d,]+)<\/(?:span|font|b)>\s*<[^>]*>(?:leechs?|leech)/i.exec(row);
+    // Seeders/leechers — PRIMARY: the table cell classes and the textgreen/
+    // textred badges used by the current layout; the old shape-free regexes
+    // stay as fallbacks for older mirrors.
+    const seedMatch =
+      /class="[^"]*tgx-table-seeds[^"]*"[^>]*>(?:\s*<[^>]+>)*\s*([\d,]+)/i.exec(row) ||
+      /<span class="textgreen"[^>]*>([\d,]+)</i.exec(row) ||
+      />([\d,]+)<\/(?:span|font|b)>\s*<[^>]*>(?:seeds?|up)/i.exec(row);
+    const leechMatch =
+      /class="[^"]*tgx-table-leeches[^"]*"[^>]*>(?:\s*<[^>]+>)*\s*([\d,]+)/i.exec(row) ||
+      /<span class="textred"[^>]*>([\d,]+)</i.exec(row) ||
+      />([\d,]+)<\/(?:span|font|b)>\s*<[^>]*>(?:leechs?|leech)/i.exec(row);
     const seeds = seedMatch ? Number(seedMatch[1].replace(/,/g, "")) : /(\d+)\s*seed/i.test(row) ? Number(/(\d+)\s*seed/i.exec(row)![1]) : 0;
     out.push({
       releaseName,

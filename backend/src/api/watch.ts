@@ -98,13 +98,15 @@ export async function applyWatchProgress(env: Env, user: UserRow, input: WatchEv
         await env.DB.prepare(
           `UPDATE watch_history SET position_seconds = ?, duration_seconds = ?, progress_fraction = ?, updated_at = ?, last_watched_at = ?, watch_count = ?, completed_at = ? WHERE profile_id = ? AND title_id = ? AND season_key = ? AND episode_key = ?`,
         )
-          .bind(position, duration || null, fraction, eventAt, bumped.last_watched_at, bumped.watch_count, bumped.completed_at, profileId, titleId, sk, ek)
+          // v12 fix: duration_seconds is REAL NOT NULL — binding `duration || null`
+          // failed the constraint on every ping that carried duration 0.
+          .bind(position, duration, fraction, eventAt, bumped.last_watched_at, bumped.watch_count, bumped.completed_at, profileId, titleId, sk, ek)
           .run();
       } else {
         await env.DB.prepare(
           `UPDATE watch_history SET position_seconds = ?, duration_seconds = ?, progress_fraction = ?, updated_at = ?, last_watched_at = ?, completed_at = COALESCE(completed_at, ?) WHERE profile_id = ? AND title_id = ? AND season_key = ? AND episode_key = ?`,
         )
-          .bind(position, duration || null, fraction, eventAt, eventAt, fraction >= WATCHED_FRACTION ? eventAt : null, profileId, titleId, sk, ek)
+          .bind(position, duration, fraction, eventAt, eventAt, fraction >= WATCHED_FRACTION ? eventAt : null, profileId, titleId, sk, ek)
           .run();
       }
     }
@@ -125,6 +127,35 @@ export async function applyWatchProgress(env: Env, user: UserRow, input: WatchEv
     .all();
 
   return { row: (row ?? null) as Record<string, unknown> | null, missedEvents: (missed.results ?? []) as Record<string, unknown>[], deduplicated };
+}
+
+/** Canonical WatchRow in the proto/camelCase shape (niva.v1.WatchRow). */
+export function toWatchRowJSON(r: Record<string, unknown> | null): Record<string, unknown> | null {
+  if (!r) return null;
+  return {
+    titleId: String(r.title_id ?? ""),
+    season: r.season === null || r.season === undefined ? 0 : Number(r.season),
+    episode: r.episode === null || r.episode === undefined ? 0 : Number(r.episode),
+    positionSeconds: Number(r.position_seconds ?? 0),
+    durationSeconds: Number(r.duration_seconds ?? 0),
+    progressFraction: Number(r.progress_fraction ?? 0),
+    updatedAt: Number(r.updated_at ?? 0),
+    completedAt: r.completed_at === null || r.completed_at === undefined ? 0 : Number(r.completed_at),
+    lastWatchedAt: Number(r.last_watched_at ?? 0),
+    watchCount: Number(r.watch_count ?? 0),
+    manualMarkWatched: Number(r.manual_mark_watched ?? 0) === 1,
+  };
+}
+
+/** Canonical WatchEvent in the proto/camelCase shape (niva.v1.WatchEvent). */
+export function toWatchEventJSON(r: Record<string, unknown>): Record<string, unknown> {
+  return {
+    eventId: String(r.event_id ?? ""),
+    positionSeconds: Number(r.position_seconds ?? 0),
+    progressFraction: Number(r.progress_fraction ?? 0),
+    eventAt: Number(r.event_at ?? 0),
+    deviceId: String(r.device_id ?? ""),
+  };
 }
 
 // PUT /watch-progress

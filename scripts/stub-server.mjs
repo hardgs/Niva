@@ -414,7 +414,7 @@ export function rpcReplies(fix) {
         seedRow("best_animation", "Best animation"),
       ],
     },
-    ListWanted: { items: [{ imdbId: "tt0903747", title: "Breaking Bad", year: 2008, addedAt: 1 }] },
+    ListWanted: { items: [{ imdbId: "tt0903747", title: "Breaking Bad", year: 2008, addedAt: 1, poster: SEED.titles.find((t) => t.imdbId === "tt0903747")?.poster || "", kind: "series" }] },
     SearchTitles: { releases: [] },
     RecommendMore: { similar: [] },
   };
@@ -567,19 +567,28 @@ export async function startStubServer({ session = true } = {}) {
         try { id = String(JSON.parse(body).imdbId || ""); } catch {}
         const hit = SEED.titles.find((t) => t.imdbId === id);
         if (!hit) return send({ code: "not_found", message: "unknown IMDb title" }, 404);
+        // v15 stub: 30-episode season 1 (exercises the progressive list),
+        // real TVMaze-style stills (image + imageFull srcset), a future
+        // airdate (the "Upcoming" chip) and a trailer id (the Trailer button).
         const seasons = id === "tt0903747"
           ? [1, 2].map((sn) => ({
               season: sn,
-              episodes: [1, 2, 3].map((en) => ({
-                episode: en,
-                name: sn === 1 && en === 1 ? "Pilot" : `Episode ${en}`,
-                airdate: `2008-0${sn}-1${en}`,
-                runtimeMinutes: 50,
-                rating: 8.5,
-                image: "",
-                summary: "A chemistry teacher turns to cooking crystal meth.",
-                season: sn,
-              })),
+              episodes: Array.from({ length: sn === 1 ? 30 : 3 }, (_, i) => {
+                const en = i + 1;
+                const withStill = sn === 1 && en <= 2;
+                const d = new Date(2008, sn - 1, Math.min(en * 3, 28));
+                return {
+                  episode: en,
+                  name: sn === 1 && en === 1 ? "Pilot" : `Episode ${en}`,
+                  airdate: sn === 1 && en === 3 ? "2027-05-01" : d.toISOString().slice(0, 10),
+                  runtimeMinutes: 50,
+                  rating: 8.5,
+                  image: withStill ? "https://static.tvmaze.com/uploads/images/medium_landscape/405/1012681.jpg" : "",
+                  imageFull: withStill ? "https://static.tvmaze.com/uploads/images/original_untouched/405/1012681.jpg" : "",
+                  summary: "A chemistry teacher turns to cooking crystal meth.",
+                  season: sn,
+                };
+              }),
             }))
           : [];
         return send({
@@ -600,6 +609,7 @@ export async function startStubServer({ session = true } = {}) {
           cast: ["Bryan Cranston", "Aaron Paul", "Anna Gunn"],
           totalSeasons: seasons.length,
           seasons,
+          trailerId: "HhesaQXLuRY",
           local: null,
         });
       }

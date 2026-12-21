@@ -1,0 +1,2608 @@
+{
+  "package": "niva.v1",
+  "service": "Api",
+  "comment": "Niva wire schema v2 \u2014 single source of truth for the Connect unary protobuf transport. Field keys are the camelCase JSON names used by handlers and clients. Types: string, bool, int32, int64, uint32, double, float, bytes, enum:<Name>, msg:<Name>, repeated:<T>, map<string,string>, json (arbitrary JSON carried as a length-delimited UTF-8 JSON document \u2014 used only for genuinely dynamic payloads: player-settings maps, notification payloads, export rows, chapter lists). Transport: POST /niva.v1.Api/<Method> with content-type application/proto (binary protobuf) or application/json (Connect-JSON). Errors are always JSON {code, message} with the Connect HTTP mapping. UpdateWatchPositionRequest.batch (field 11) flushes a whole offline queue in one POST; WatchPositionResult.batch (field 4) answers it 1:1. WatchJob streams over WebSocket /ws/jobs instead.",
+  "enums": {
+    "JobStatus": {
+      "JOB_STATUS_UNSPECIFIED": 0,
+      "JOB_STATUS_QUEUED": 1,
+      "JOB_STATUS_RUNNING": 2,
+      "JOB_STATUS_DONE": 3,
+      "JOB_STATUS_FAILED": 4,
+      "JOB_STATUS_CANCELLED": 5
+    },
+    "JobStage": {
+      "JOB_STAGE_UNSPECIFIED": 0,
+      "JOB_STAGE_SEARCH": 1,
+      "JOB_STAGE_ACQUIRE": 2,
+      "JOB_STAGE_TRANSCRIBE": 3,
+      "JOB_STAGE_TRANSLATE": 4,
+      "JOB_STAGE_SYNC": 5,
+      "JOB_STAGE_MIRROR": 6,
+      "JOB_STAGE_FINALIZE": 7
+    },
+    "StreamMode": {
+      "STREAM_MODE_UNSPECIFIED": 0,
+      "STREAM_MODE_DIRECT": 1,
+      "STREAM_MODE_PROXY": 2
+    }
+  },
+  "messages": {
+    "Empty": [],
+    "User": [
+      {
+        "n": 1,
+        "k": "id",
+        "t": "string"
+      },
+      {
+        "n": 2,
+        "k": "email",
+        "t": "string"
+      },
+      {
+        "n": 3,
+        "k": "name",
+        "t": "string"
+      },
+      {
+        "n": 4,
+        "k": "avatarUrl",
+        "t": "string"
+      },
+      {
+        "n": 5,
+        "k": "provider",
+        "t": "string"
+      },
+      {
+        "n": 6,
+        "k": "createdAt",
+        "t": "int64"
+      },
+      {
+        "n": 7,
+        "k": "isAdmin",
+        "t": "bool"
+      }
+    ],
+    "Profile": [
+      {
+        "n": 1,
+        "k": "id",
+        "t": "string"
+      },
+      {
+        "n": 2,
+        "k": "userId",
+        "t": "string"
+      },
+      {
+        "n": 3,
+        "k": "name",
+        "t": "string"
+      },
+      {
+        "n": 4,
+        "k": "avatar",
+        "t": "string"
+      },
+      {
+        "n": 5,
+        "k": "isKid",
+        "t": "bool"
+      },
+      {
+        "n": 6,
+        "k": "createdAt",
+        "t": "int64"
+      },
+      {
+        "n": 7,
+        "k": "kind",
+        "t": "string"
+      },
+      {
+        "n": 8,
+        "k": "timezone",
+        "t": "string"
+      },
+      {
+        "n": 9,
+        "k": "pinLocked",
+        "t": "bool"
+      },
+      {
+        "n": 10,
+        "k": "visibility",
+        "t": "string"
+      },
+      {
+        "n": 11,
+        "k": "publicUsername",
+        "t": "string"
+      }
+    ],
+    "ProfileList": [
+      {
+        "n": 1,
+        "k": "profiles",
+        "t": "repeated:msg:Profile"
+      }
+    ],
+    "Track": [
+      {
+        "n": 1,
+        "k": "kind",
+        "t": "string"
+      },
+      {
+        "n": 2,
+        "k": "index",
+        "t": "int32"
+      },
+      {
+        "n": 3,
+        "k": "ordinal",
+        "t": "int32"
+      },
+      {
+        "n": 4,
+        "k": "codec",
+        "t": "string"
+      },
+      {
+        "n": 5,
+        "k": "language",
+        "t": "string"
+      },
+      {
+        "n": 6,
+        "k": "title",
+        "t": "string"
+      },
+      {
+        "n": 7,
+        "k": "file",
+        "t": "string"
+      },
+      {
+        "n": 8,
+        "k": "size",
+        "t": "int64"
+      },
+      {
+        "n": 9,
+        "k": "web",
+        "t": "bool"
+      },
+      {
+        "n": 10,
+        "k": "note",
+        "t": "string"
+      }
+    ],
+    "Release": [
+      {
+        "n": 1,
+        "k": "releaseName",
+        "t": "string"
+      },
+      {
+        "n": 2,
+        "k": "source",
+        "t": "string"
+      },
+      {
+        "n": 3,
+        "k": "sizeBytes",
+        "t": "int64"
+      },
+      {
+        "n": 4,
+        "k": "seeders",
+        "t": "int32"
+      },
+      {
+        "n": 5,
+        "k": "magnet",
+        "t": "string"
+      },
+      {
+        "n": 6,
+        "k": "infohash",
+        "t": "string"
+      },
+      {
+        "n": 7,
+        "k": "score",
+        "t": "double"
+      },
+      {
+        "n": 8,
+        "k": "reasons",
+        "t": "repeated:string"
+      },
+      {
+        "n": 9,
+        "k": "file",
+        "t": "string"
+      },
+      {
+        "n": 10,
+        "k": "hasSubtitle",
+        "t": "bool"
+      },
+      {
+        "n": 11,
+        "k": "runtimeMinutes",
+        "t": "int32"
+      },
+      {
+        "n": 12,
+        "k": "tracks",
+        "t": "repeated:msg:Track"
+      },
+      {
+        "n": 13,
+        "k": "season",
+        "t": "int32"
+      },
+      {
+        "n": 14,
+        "k": "episode",
+        "t": "int32"
+      },
+      {
+        "n": 15,
+        "k": "match",
+        "t": "string"
+      }
+    ],
+    "Title": [
+      {
+        "n": 1,
+        "k": "id",
+        "t": "string"
+      },
+      {
+        "n": 2,
+        "k": "name",
+        "t": "string"
+      },
+      {
+        "n": 3,
+        "k": "year",
+        "t": "int32"
+      },
+      {
+        "n": 4,
+        "k": "kind",
+        "t": "string"
+      },
+      {
+        "n": 5,
+        "k": "releases",
+        "t": "repeated:msg:Release"
+      },
+      {
+        "n": 6,
+        "k": "createdAt",
+        "t": "int64"
+      },
+      {
+        "n": 7,
+        "k": "posterUrl",
+        "t": "string"
+      },
+      {
+        "n": 8,
+        "k": "imdbId",
+        "t": "string"
+      },
+      {
+        "n": 9,
+        "k": "mpaa",
+        "t": "string"
+      },
+      {
+        "n": 10,
+        "k": "runtimeMinutes",
+        "t": "int32"
+      },
+      {
+        "n": 11,
+        "k": "aliases",
+        "t": "repeated:string"
+      },
+      {
+        "n": 12,
+        "k": "followed",
+        "t": "bool"
+      },
+      {
+        "n": 13,
+        "k": "leavingSoonAt",
+        "t": "int64"
+      },
+      {
+        "n": 14,
+        "k": "parsedSeason",
+        "t": "int32"
+      },
+      {
+        "n": 15,
+        "k": "parsedEpisode",
+        "t": "int32"
+      },
+      {
+        "n": 16,
+        "k": "episodeNumbering",
+        "t": "string"
+      },
+      {
+        "n": 17,
+        "k": "chapters",
+        "t": "json"
+      },
+      {
+        "n": 18,
+        "k": "hdrFormat",
+        "t": "string"
+      },
+      {
+        "n": 19,
+        "k": "sourceHealth",
+        "t": "string"
+      },
+      {
+        "n": 20,
+        "k": "lastSourceCheckAt",
+        "t": "int64"
+      }
+    ],
+    "TitleList": [
+      {
+        "n": 1,
+        "k": "titles",
+        "t": "repeated:msg:Title"
+      }
+    ],
+    "ReleaseList": [
+      {
+        "n": 1,
+        "k": "releases",
+        "t": "repeated:msg:Release"
+      },
+      {
+        "n": 2,
+        "k": "packs",
+        "t": "repeated:msg:Release"
+      }
+    ],
+    "Job": [
+      {
+        "n": 1,
+        "k": "id",
+        "t": "string"
+      },
+      {
+        "n": 2,
+        "k": "userId",
+        "t": "string"
+      },
+      {
+        "n": 3,
+        "k": "kind",
+        "t": "string"
+      },
+      {
+        "n": 4,
+        "k": "status",
+        "t": "enum:JobStatus"
+      },
+      {
+        "n": 5,
+        "k": "stage",
+        "t": "enum:JobStage"
+      },
+      {
+        "n": 6,
+        "k": "progress",
+        "t": "double"
+      },
+      {
+        "n": 7,
+        "k": "detail",
+        "t": "string"
+      },
+      {
+        "n": 8,
+        "k": "error",
+        "t": "string"
+      },
+      {
+        "n": 9,
+        "k": "titleId",
+        "t": "string"
+      },
+      {
+        "n": 10,
+        "k": "releaseName",
+        "t": "string"
+      },
+      {
+        "n": 11,
+        "k": "createdAt",
+        "t": "int64"
+      },
+      {
+        "n": 12,
+        "k": "updatedAt",
+        "t": "int64"
+      }
+    ],
+    "JobList": [
+      {
+        "n": 1,
+        "k": "jobs",
+        "t": "repeated:msg:Job"
+      }
+    ],
+    "JobProgress": [
+      {
+        "n": 1,
+        "k": "jobId",
+        "t": "string"
+      },
+      {
+        "n": 2,
+        "k": "status",
+        "t": "enum:JobStatus"
+      },
+      {
+        "n": 3,
+        "k": "stage",
+        "t": "enum:JobStage"
+      },
+      {
+        "n": 4,
+        "k": "progress",
+        "t": "double"
+      },
+      {
+        "n": 5,
+        "k": "detail",
+        "t": "string"
+      },
+      {
+        "n": 6,
+        "k": "updatedAt",
+        "t": "int64"
+      }
+    ],
+    "StreamToken": [
+      {
+        "n": 1,
+        "k": "url",
+        "t": "string"
+      },
+      {
+        "n": 2,
+        "k": "token",
+        "t": "string"
+      },
+      {
+        "n": 3,
+        "k": "mode",
+        "t": "enum:StreamMode"
+      },
+      {
+        "n": 4,
+        "k": "expiresAt",
+        "t": "int64"
+      }
+    ],
+    "Favorite": [
+      {
+        "n": 1,
+        "k": "titleId",
+        "t": "string"
+      },
+      {
+        "n": 2,
+        "k": "addedAt",
+        "t": "int64"
+      },
+      {
+        "n": 3,
+        "k": "name",
+        "t": "string"
+      },
+      {
+        "n": 4,
+        "k": "year",
+        "t": "int32"
+      },
+      {
+        "n": 5,
+        "k": "kind",
+        "t": "string"
+      }
+    ],
+    "FavoriteList": [
+      {
+        "n": 1,
+        "k": "favorites",
+        "t": "repeated:msg:Favorite"
+      }
+    ],
+    "HistoryItem": [
+      {
+        "n": 1,
+        "k": "titleId",
+        "t": "string"
+      },
+      {
+        "n": 2,
+        "k": "file",
+        "t": "string"
+      },
+      {
+        "n": 3,
+        "k": "positionSeconds",
+        "t": "double"
+      },
+      {
+        "n": 4,
+        "k": "durationSeconds",
+        "t": "double"
+      },
+      {
+        "n": 5,
+        "k": "updatedAt",
+        "t": "int64"
+      },
+      {
+        "n": 6,
+        "k": "name",
+        "t": "string"
+      },
+      {
+        "n": 7,
+        "k": "year",
+        "t": "int32"
+      },
+      {
+        "n": 8,
+        "k": "season",
+        "t": "int32"
+      },
+      {
+        "n": 9,
+        "k": "episode",
+        "t": "int32"
+      },
+      {
+        "n": 10,
+        "k": "progressFraction",
+        "t": "double"
+      },
+      {
+        "n": 11,
+        "k": "watchCount",
+        "t": "int32"
+      },
+      {
+        "n": 12,
+        "k": "completedAt",
+        "t": "int64"
+      }
+    ],
+    "HistoryList": [
+      {
+        "n": 1,
+        "k": "items",
+        "t": "repeated:msg:HistoryItem"
+      }
+    ],
+    "WatchRow": [
+      {
+        "n": 1,
+        "k": "titleId",
+        "t": "string"
+      },
+      {
+        "n": 2,
+        "k": "season",
+        "t": "int32"
+      },
+      {
+        "n": 3,
+        "k": "episode",
+        "t": "int32"
+      },
+      {
+        "n": 4,
+        "k": "positionSeconds",
+        "t": "double"
+      },
+      {
+        "n": 5,
+        "k": "durationSeconds",
+        "t": "double"
+      },
+      {
+        "n": 6,
+        "k": "progressFraction",
+        "t": "double"
+      },
+      {
+        "n": 7,
+        "k": "updatedAt",
+        "t": "int64"
+      },
+      {
+        "n": 8,
+        "k": "completedAt",
+        "t": "int64"
+      },
+      {
+        "n": 9,
+        "k": "lastWatchedAt",
+        "t": "int64"
+      },
+      {
+        "n": 10,
+        "k": "watchCount",
+        "t": "int32"
+      },
+      {
+        "n": 11,
+        "k": "manualMarkWatched",
+        "t": "bool"
+      }
+    ],
+    "WatchEvent": [
+      {
+        "n": 1,
+        "k": "eventId",
+        "t": "string"
+      },
+      {
+        "n": 2,
+        "k": "positionSeconds",
+        "t": "double"
+      },
+      {
+        "n": 3,
+        "k": "progressFraction",
+        "t": "double"
+      },
+      {
+        "n": 4,
+        "k": "eventAt",
+        "t": "int64"
+      },
+      {
+        "n": 5,
+        "k": "deviceId",
+        "t": "string"
+      }
+    ],
+    "WatchPositionResult": [
+      {
+        "n": 1,
+        "k": "row",
+        "t": "msg:WatchRow"
+      },
+      {
+        "n": 2,
+        "k": "missedEvents",
+        "t": "repeated:msg:WatchEvent"
+      },
+      {
+        "n": 3,
+        "k": "deduplicated",
+        "t": "bool"
+      },
+      {
+        "n": 4,
+        "k": "batch",
+        "t": "repeated:msg:WatchPositionResult"
+      }
+    ],
+    "SetWatchlistResult": [
+      {
+        "n": 1,
+        "k": "on",
+        "t": "bool"
+      }
+    ],
+    "WatchlistItem": [
+      {
+        "n": 1,
+        "k": "titleId",
+        "t": "string"
+      },
+      {
+        "n": 2,
+        "k": "addedAt",
+        "t": "int64"
+      },
+      {
+        "n": 3,
+        "k": "name",
+        "t": "string"
+      },
+      {
+        "n": 4,
+        "k": "year",
+        "t": "int32"
+      },
+      {
+        "n": 5,
+        "k": "kind",
+        "t": "string"
+      },
+      {
+        "n": 6,
+        "k": "leavingSoonAt",
+        "t": "int64"
+      }
+    ],
+    "WatchlistList": [
+      {
+        "n": 1,
+        "k": "items",
+        "t": "repeated:msg:WatchlistItem"
+      }
+    ],
+    "PlaylistItem": [
+      {
+        "n": 1,
+        "k": "titleId",
+        "t": "string"
+      },
+      {
+        "n": 2,
+        "k": "name",
+        "t": "string"
+      },
+      {
+        "n": 3,
+        "k": "year",
+        "t": "int32"
+      },
+      {
+        "n": 4,
+        "k": "kind",
+        "t": "string"
+      },
+      {
+        "n": 5,
+        "k": "season",
+        "t": "int32"
+      },
+      {
+        "n": 6,
+        "k": "episode",
+        "t": "int32"
+      }
+    ],
+    "Playlist": [
+      {
+        "n": 1,
+        "k": "id",
+        "t": "string"
+      },
+      {
+        "n": 2,
+        "k": "name",
+        "t": "string"
+      },
+      {
+        "n": 3,
+        "k": "description",
+        "t": "string"
+      },
+      {
+        "n": 4,
+        "k": "visibility",
+        "t": "string"
+      },
+      {
+        "n": 5,
+        "k": "shareToken",
+        "t": "string"
+      },
+      {
+        "n": 6,
+        "k": "smart",
+        "t": "bool"
+      },
+      {
+        "n": 7,
+        "k": "items",
+        "t": "repeated:msg:PlaylistItem"
+      },
+      {
+        "n": 8,
+        "k": "updatedAt",
+        "t": "int64"
+      }
+    ],
+    "PlaylistList": [
+      {
+        "n": 1,
+        "k": "playlists",
+        "t": "repeated:msg:Playlist"
+      }
+    ],
+    "SharedPlaylist": [
+      {
+        "n": 1,
+        "k": "name",
+        "t": "string"
+      },
+      {
+        "n": 2,
+        "k": "description",
+        "t": "string"
+      },
+      {
+        "n": 3,
+        "k": "items",
+        "t": "repeated:msg:PlaylistItem"
+      }
+    ],
+    "Similar": [
+      {
+        "n": 1,
+        "k": "titleId",
+        "t": "string"
+      },
+      {
+        "n": 2,
+        "k": "name",
+        "t": "string"
+      },
+      {
+        "n": 3,
+        "k": "year",
+        "t": "int32"
+      },
+      {
+        "n": 4,
+        "k": "similarity",
+        "t": "double"
+      },
+      {
+        "n": 5,
+        "k": "reason",
+        "t": "string"
+      }
+    ],
+    "SimilarList": [
+      {
+        "n": 1,
+        "k": "similar",
+        "t": "repeated:msg:Similar"
+      }
+    ],
+    "ImportResult": [
+      {
+        "n": 1,
+        "k": "imported",
+        "t": "int32"
+      },
+      {
+        "n": 2,
+        "k": "rated",
+        "t": "int32"
+      },
+      {
+        "n": 3,
+        "k": "wanted",
+        "t": "int32"
+      }
+    ],
+    "TraktSyncResult": [
+      {
+        "n": 1,
+        "k": "pushed",
+        "t": "int32"
+      },
+      {
+        "n": 2,
+        "k": "pulled",
+        "t": "int32"
+      }
+    ],
+    "ExportBundle": [
+      {
+        "n": 1,
+        "k": "schema",
+        "t": "string"
+      },
+      {
+        "n": 2,
+        "k": "exportedAt",
+        "t": "int64"
+      },
+      {
+        "n": 3,
+        "k": "profileId",
+        "t": "string"
+      },
+      {
+        "n": 4,
+        "k": "watchHistory",
+        "t": "json"
+      },
+      {
+        "n": 5,
+        "k": "titleRatings",
+        "t": "json"
+      },
+      {
+        "n": 6,
+        "k": "watchlist",
+        "t": "json"
+      },
+      {
+        "n": 7,
+        "k": "favorites",
+        "t": "json"
+      },
+      {
+        "n": 8,
+        "k": "playlists",
+        "t": "json"
+      },
+      {
+        "n": 9,
+        "k": "badges",
+        "t": "json"
+      }
+    ],
+    "HandoffState": [
+      {
+        "n": 1,
+        "k": "positionSeconds",
+        "t": "double"
+      },
+      {
+        "n": 2,
+        "k": "audioTrack",
+        "t": "string"
+      },
+      {
+        "n": 3,
+        "k": "subtitleTrack",
+        "t": "string"
+      },
+      {
+        "n": 4,
+        "k": "speed",
+        "t": "double"
+      },
+      {
+        "n": 5,
+        "k": "qualityCeiling",
+        "t": "string"
+      },
+      {
+        "n": 6,
+        "k": "chaptersVisible",
+        "t": "bool"
+      }
+    ],
+    "HandoffCreated": [
+      {
+        "n": 1,
+        "k": "code",
+        "t": "string"
+      },
+      {
+        "n": 2,
+        "k": "qrPayload",
+        "t": "string"
+      },
+      {
+        "n": 3,
+        "k": "expiresAt",
+        "t": "int64"
+      }
+    ],
+    "HandoffClaimed": [
+      {
+        "n": 1,
+        "k": "titleId",
+        "t": "string"
+      },
+      {
+        "n": 2,
+        "k": "state",
+        "t": "msg:HandoffState"
+      }
+    ],
+    "PlayerSettingsResult": [
+      {
+        "n": 1,
+        "k": "settings",
+        "t": "json"
+      }
+    ],
+    "PendingDownloadItem": [
+      {
+        "n": 1,
+        "k": "id",
+        "t": "string"
+      },
+      {
+        "n": 2,
+        "k": "titleId",
+        "t": "string"
+      },
+      {
+        "n": 3,
+        "k": "name",
+        "t": "string"
+      },
+      {
+        "n": 4,
+        "k": "reason",
+        "t": "string"
+      },
+      {
+        "n": 5,
+        "k": "createdAt",
+        "t": "int64"
+      }
+    ],
+    "PendingDownloadList": [
+      {
+        "n": 1,
+        "k": "items",
+        "t": "repeated:msg:PendingDownloadItem"
+      }
+    ],
+    "NotificationItem": [
+      {
+        "n": 1,
+        "k": "id",
+        "t": "string"
+      },
+      {
+        "n": 2,
+        "k": "kind",
+        "t": "string"
+      },
+      {
+        "n": 3,
+        "k": "titleId",
+        "t": "string"
+      },
+      {
+        "n": 4,
+        "k": "createdAt",
+        "t": "int64"
+      },
+      {
+        "n": 5,
+        "k": "read",
+        "t": "bool"
+      },
+      {
+        "n": 6,
+        "k": "payload",
+        "t": "json"
+      }
+    ],
+    "NotificationList": [
+      {
+        "n": 1,
+        "k": "notifications",
+        "t": "repeated:msg:NotificationItem"
+      }
+    ],
+    "DecideResult": [
+      {
+        "n": 1,
+        "k": "titleId",
+        "t": "string"
+      },
+      {
+        "n": 2,
+        "k": "reason",
+        "t": "string"
+      }
+    ],
+    "Suggestion": [
+      {
+        "n": 1,
+        "k": "imdbId",
+        "t": "string"
+      },
+      {
+        "n": 2,
+        "k": "title",
+        "t": "string"
+      },
+      {
+        "n": 3,
+        "k": "year",
+        "t": "int32"
+      },
+      {
+        "n": 4,
+        "k": "kind",
+        "t": "string"
+      },
+      {
+        "n": 5,
+        "k": "aliases",
+        "t": "repeated:string"
+      },
+      {
+        "n": 6,
+        "k": "image",
+        "t": "string"
+      },
+      {
+        "n": 7,
+        "k": "rank",
+        "t": "int32"
+      },
+      {
+        "n": 8,
+        "k": "stars",
+        "t": "string"
+      }
+    ],
+    "LocalHit": [
+      {
+        "n": 1,
+        "k": "titleId",
+        "t": "string"
+      },
+      {
+        "n": 2,
+        "k": "name",
+        "t": "string"
+      },
+      {
+        "n": 3,
+        "k": "year",
+        "t": "int32"
+      },
+      {
+        "n": 4,
+        "k": "kind",
+        "t": "string"
+      },
+      {
+        "n": 5,
+        "k": "score",
+        "t": "double"
+      },
+      {
+        "n": 6,
+        "k": "reasons",
+        "t": "repeated:string"
+      }
+    ],
+    "SuggestTitlesResponse": [
+      {
+        "n": 1,
+        "k": "suggestions",
+        "t": "repeated:msg:Suggestion"
+      },
+      {
+        "n": 2,
+        "k": "local",
+        "t": "repeated:msg:LocalHit"
+      }
+    ],
+    "RowCard": [
+      {
+        "n": 1,
+        "k": "titleId",
+        "t": "string"
+      },
+      {
+        "n": 2,
+        "k": "name",
+        "t": "string"
+      },
+      {
+        "n": 3,
+        "k": "year",
+        "t": "int32"
+      },
+      {
+        "n": 4,
+        "k": "kind",
+        "t": "string"
+      },
+      {
+        "n": 5,
+        "k": "season",
+        "t": "int32"
+      },
+      {
+        "n": 6,
+        "k": "episode",
+        "t": "int32"
+      },
+      {
+        "n": 7,
+        "k": "progressFraction",
+        "t": "double"
+      },
+      {
+        "n": 8,
+        "k": "positionSeconds",
+        "t": "double"
+      },
+      {
+        "n": 9,
+        "k": "durationSeconds",
+        "t": "double"
+      },
+      {
+        "n": 10,
+        "k": "updatedAt",
+        "t": "int64"
+      },
+      {
+        "n": 11,
+        "k": "watchCount",
+        "t": "int32"
+      }
+    ],
+    "HomeRows": [
+      {
+        "n": 1,
+        "k": "continueWatching",
+        "t": "repeated:msg:RowCard"
+      },
+      {
+        "n": 2,
+        "k": "watchNext",
+        "t": "repeated:msg:RowCard"
+      },
+      {
+        "n": 3,
+        "k": "recentlyWatched",
+        "t": "repeated:msg:RowCard"
+      }
+    ],
+    "CatalogItem": [
+      {
+        "n": 1,
+        "k": "imdbId",
+        "t": "string"
+      },
+      {
+        "n": 2,
+        "k": "title",
+        "t": "string"
+      },
+      {
+        "n": 3,
+        "k": "year",
+        "t": "int32"
+      },
+      {
+        "n": 4,
+        "k": "kind",
+        "t": "string"
+      },
+      {
+        "n": 5,
+        "k": "poster",
+        "t": "string"
+      },
+      {
+        "n": 6,
+        "k": "posterFull",
+        "t": "string"
+      },
+      {
+        "n": 7,
+        "k": "stars",
+        "t": "string"
+      },
+      {
+        "n": 8,
+        "k": "rank",
+        "t": "int32"
+      }
+    ],
+    "CatalogRow": [
+      {
+        "n": 1,
+        "k": "id",
+        "t": "string"
+      },
+      {
+        "n": 2,
+        "k": "title",
+        "t": "string"
+      },
+      {
+        "n": 3,
+        "k": "items",
+        "t": "repeated:msg:CatalogItem"
+      }
+    ],
+    "CatalogRows": [
+      {
+        "n": 1,
+        "k": "rows",
+        "t": "repeated:msg:CatalogRow"
+      }
+    ],
+    "CatalogEpisode": [
+      {
+        "n": 1,
+        "k": "episode",
+        "t": "int32"
+      },
+      {
+        "n": 2,
+        "k": "name",
+        "t": "string"
+      },
+      {
+        "n": 3,
+        "k": "airdate",
+        "t": "string"
+      },
+      {
+        "n": 4,
+        "k": "runtimeMinutes",
+        "t": "int32"
+      },
+      {
+        "n": 5,
+        "k": "rating",
+        "t": "double"
+      },
+      {
+        "n": 6,
+        "k": "image",
+        "t": "string"
+      },
+      {
+        "n": 7,
+        "k": "summary",
+        "t": "string"
+      },
+      {
+        "n": 8,
+        "k": "season",
+        "t": "int32"
+      },
+      {
+        "n": 9,
+        "k": "imageFull",
+        "t": "string"
+      }
+    ],
+    "CatalogSeason": [
+      {
+        "n": 1,
+        "k": "season",
+        "t": "int32"
+      },
+      {
+        "n": 2,
+        "k": "episodes",
+        "t": "repeated:msg:CatalogEpisode"
+      }
+    ],
+    "LocalLibrary": [
+      {
+        "n": 1,
+        "k": "titleId",
+        "t": "string"
+      },
+      {
+        "n": 2,
+        "k": "name",
+        "t": "string"
+      },
+      {
+        "n": 3,
+        "k": "year",
+        "t": "int32"
+      },
+      {
+        "n": 4,
+        "k": "kind",
+        "t": "string"
+      },
+      {
+        "n": 5,
+        "k": "readyFile",
+        "t": "string"
+      },
+      {
+        "n": 6,
+        "k": "releaseCount",
+        "t": "int32"
+      }
+    ],
+    "CatalogDetails": [
+      {
+        "n": 1,
+        "k": "imdbId",
+        "t": "string"
+      },
+      {
+        "n": 2,
+        "k": "title",
+        "t": "string"
+      },
+      {
+        "n": 3,
+        "k": "year",
+        "t": "int32"
+      },
+      {
+        "n": 4,
+        "k": "kind",
+        "t": "string"
+      },
+      {
+        "n": 5,
+        "k": "poster",
+        "t": "string"
+      },
+      {
+        "n": 6,
+        "k": "posterFull",
+        "t": "string"
+      },
+      {
+        "n": 7,
+        "k": "stars",
+        "t": "string"
+      },
+      {
+        "n": 8,
+        "k": "rank",
+        "t": "int32"
+      },
+      {
+        "n": 9,
+        "k": "plot",
+        "t": "string"
+      },
+      {
+        "n": 10,
+        "k": "genres",
+        "t": "repeated:string"
+      },
+      {
+        "n": 11,
+        "k": "runtimeMinutes",
+        "t": "int32"
+      },
+      {
+        "n": 12,
+        "k": "mpaa",
+        "t": "string"
+      },
+      {
+        "n": 13,
+        "k": "imdbRating",
+        "t": "double"
+      },
+      {
+        "n": 14,
+        "k": "director",
+        "t": "string"
+      },
+      {
+        "n": 15,
+        "k": "cast",
+        "t": "repeated:string"
+      },
+      {
+        "n": 16,
+        "k": "totalSeasons",
+        "t": "int32"
+      },
+      {
+        "n": 17,
+        "k": "seasons",
+        "t": "repeated:msg:CatalogSeason"
+      },
+      {
+        "n": 18,
+        "k": "local",
+        "t": "msg:LocalLibrary"
+      },
+      {
+        "n": 19,
+        "k": "trailerId",
+        "t": "string"
+      }
+    ],
+    "SetWantedResult": [
+      {
+        "n": 1,
+        "k": "on",
+        "t": "bool"
+      }
+    ],
+    "WantedItem": [
+      {
+        "n": 1,
+        "k": "imdbId",
+        "t": "string"
+      },
+      {
+        "n": 2,
+        "k": "title",
+        "t": "string"
+      },
+      {
+        "n": 3,
+        "k": "year",
+        "t": "int32"
+      },
+      {
+        "n": 4,
+        "k": "addedAt",
+        "t": "int64"
+      },
+      {
+        "n": 5,
+        "k": "poster",
+        "t": "string"
+      },
+      {
+        "n": 6,
+        "k": "kind",
+        "t": "string"
+      }
+    ],
+    "WantedList": [
+      {
+        "n": 1,
+        "k": "items",
+        "t": "repeated:msg:WantedItem"
+      }
+    ],
+    "SwitchProfileResult": [
+      {
+        "n": 1,
+        "k": "id",
+        "t": "string"
+      },
+      {
+        "n": 2,
+        "k": "name",
+        "t": "string"
+      },
+      {
+        "n": 3,
+        "k": "kind",
+        "t": "string"
+      },
+      {
+        "n": 4,
+        "k": "timezone",
+        "t": "string"
+      },
+      {
+        "n": 5,
+        "k": "switchedAt",
+        "t": "int64"
+      }
+    ],
+    "SetProfilePinResult": [
+      {
+        "n": 1,
+        "k": "ok",
+        "t": "bool"
+      }
+    ],
+    "SetProfileVisibilityResult": [
+      {
+        "n": 1,
+        "k": "visibility",
+        "t": "string"
+      },
+      {
+        "n": 2,
+        "k": "publicUsername",
+        "t": "string"
+      }
+    ],
+    "CreatePlaylistResult": [
+      {
+        "n": 1,
+        "k": "id",
+        "t": "string"
+      },
+      {
+        "n": 2,
+        "k": "name",
+        "t": "string"
+      },
+      {
+        "n": 3,
+        "k": "visibility",
+        "t": "string"
+      },
+      {
+        "n": 4,
+        "k": "shareToken",
+        "t": "string"
+      }
+    ],
+    "SetTitleRatingResult": [
+      {
+        "n": 1,
+        "k": "rating",
+        "t": "int32"
+      }
+    ],
+    "AddToPlaylistResult": [
+      {
+        "n": 1,
+        "k": "position",
+        "t": "double"
+      }
+    ],
+    "SeedProfileResult": [
+      {
+        "n": 1,
+        "k": "seeded",
+        "t": "int32"
+      }
+    ],
+    "ListProfilesRequest": [],
+    "CreateProfileRequest": [
+      {
+        "n": 1,
+        "k": "name",
+        "t": "string"
+      },
+      {
+        "n": 2,
+        "k": "avatar",
+        "t": "string"
+      },
+      {
+        "n": 3,
+        "k": "isKid",
+        "t": "bool"
+      },
+      {
+        "n": 4,
+        "k": "kind",
+        "t": "string"
+      }
+    ],
+    "DeleteProfileRequest": [
+      {
+        "n": 1,
+        "k": "id",
+        "t": "string"
+      }
+    ],
+    "GetStreamTokenRequest": [
+      {
+        "n": 1,
+        "k": "titleId",
+        "t": "string"
+      },
+      {
+        "n": 2,
+        "k": "file",
+        "t": "string"
+      }
+    ],
+    "ListTitlesRequest": [
+      {
+        "n": 1,
+        "k": "limit",
+        "t": "int32"
+      }
+    ],
+    "GetTitleRequest": [
+      {
+        "n": 1,
+        "k": "id",
+        "t": "string"
+      }
+    ],
+    "SearchTitlesRequest": [
+      {
+        "n": 1,
+        "k": "query",
+        "t": "string"
+      },
+      {
+        "n": 2,
+        "k": "season",
+        "t": "int32"
+      },
+      {
+        "n": 3,
+        "k": "episode",
+        "t": "int32"
+      },
+      {
+        "n": 4,
+        "k": "title",
+        "t": "string"
+      },
+      {
+        "n": 5,
+        "k": "year",
+        "t": "int32"
+      },
+      {
+        "n": 6,
+        "k": "imdbId",
+        "t": "string"
+      },
+      {
+        "n": 7,
+        "k": "airDate",
+        "t": "string"
+      },
+      {
+        "n": 8,
+        "k": "absolute",
+        "t": "int32"
+      }
+    ],
+    "StartJobRequest": [
+      {
+        "n": 1,
+        "k": "kind",
+        "t": "string"
+      },
+      {
+        "n": 2,
+        "k": "magnet",
+        "t": "string"
+      },
+      {
+        "n": 3,
+        "k": "releaseName",
+        "t": "string"
+      },
+      {
+        "n": 4,
+        "k": "titleName",
+        "t": "string"
+      },
+      {
+        "n": 5,
+        "k": "year",
+        "t": "int32"
+      },
+      {
+        "n": 6,
+        "k": "makeSubtitle",
+        "t": "bool"
+      },
+      {
+        "n": 7,
+        "k": "titleId",
+        "t": "string"
+      },
+      {
+        "n": 8,
+        "k": "source",
+        "t": "string"
+      }
+    ],
+    "GetJobRequest": [
+      {
+        "n": 1,
+        "k": "id",
+        "t": "string"
+      }
+    ],
+    "ListJobsRequest": [
+      {
+        "n": 1,
+        "k": "limit",
+        "t": "int32"
+      }
+    ],
+    "CancelJobRequest": [
+      {
+        "n": 1,
+        "k": "id",
+        "t": "string"
+      }
+    ],
+    "WatchJobRequest": [
+      {
+        "n": 1,
+        "k": "jobId",
+        "t": "string"
+      }
+    ],
+    "AddFavoriteRequest": [
+      {
+        "n": 1,
+        "k": "titleId",
+        "t": "string"
+      },
+      {
+        "n": 2,
+        "k": "profileId",
+        "t": "string"
+      }
+    ],
+    "RemoveFavoriteRequest": [
+      {
+        "n": 1,
+        "k": "titleId",
+        "t": "string"
+      },
+      {
+        "n": 2,
+        "k": "profileId",
+        "t": "string"
+      }
+    ],
+    "ListFavoritesRequest": [
+      {
+        "n": 1,
+        "k": "profileId",
+        "t": "string"
+      }
+    ],
+    "UpsertHistoryRequest": [
+      {
+        "n": 1,
+        "k": "titleId",
+        "t": "string"
+      },
+      {
+        "n": 2,
+        "k": "file",
+        "t": "string"
+      },
+      {
+        "n": 3,
+        "k": "positionSeconds",
+        "t": "double"
+      },
+      {
+        "n": 4,
+        "k": "durationSeconds",
+        "t": "double"
+      },
+      {
+        "n": 5,
+        "k": "profileId",
+        "t": "string"
+      }
+    ],
+    "ListHistoryRequest": [
+      {
+        "n": 1,
+        "k": "profileId",
+        "t": "string"
+      },
+      {
+        "n": 2,
+        "k": "limit",
+        "t": "int32"
+      }
+    ],
+    "UpdateWatchPositionRequest": [
+      {
+        "n": 1,
+        "k": "profileId",
+        "t": "string"
+      },
+      {
+        "n": 2,
+        "k": "titleId",
+        "t": "string"
+      },
+      {
+        "n": 3,
+        "k": "season",
+        "t": "int32"
+      },
+      {
+        "n": 4,
+        "k": "episode",
+        "t": "int32"
+      },
+      {
+        "n": 5,
+        "k": "positionSeconds",
+        "t": "double"
+      },
+      {
+        "n": 6,
+        "k": "durationSeconds",
+        "t": "double"
+      },
+      {
+        "n": 7,
+        "k": "eventAt",
+        "t": "int64"
+      },
+      {
+        "n": 8,
+        "k": "eventId",
+        "t": "string"
+      },
+      {
+        "n": 9,
+        "k": "deviceId",
+        "t": "string"
+      },
+      {
+        "n": 10,
+        "k": "sinceEventAt",
+        "t": "int64"
+      },
+      {
+        "n": 11,
+        "k": "batch",
+        "t": "repeated:msg:UpdateWatchPositionRequest"
+      }
+    ],
+    "SetWatchlistRequest": [
+      {
+        "n": 1,
+        "k": "titleId",
+        "t": "string"
+      },
+      {
+        "n": 2,
+        "k": "profileId",
+        "t": "string"
+      },
+      {
+        "n": 3,
+        "k": "on",
+        "t": "bool"
+      }
+    ],
+    "ListWatchlistRequest": [
+      {
+        "n": 1,
+        "k": "profileId",
+        "t": "string"
+      }
+    ],
+    "SwitchProfileRequest": [
+      {
+        "n": 1,
+        "k": "id",
+        "t": "string"
+      },
+      {
+        "n": 2,
+        "k": "pin",
+        "t": "string"
+      }
+    ],
+    "SetProfilePinRequest": [
+      {
+        "n": 1,
+        "k": "id",
+        "t": "string"
+      },
+      {
+        "n": 2,
+        "k": "pin",
+        "t": "string"
+      },
+      {
+        "n": 3,
+        "k": "currentPin",
+        "t": "string"
+      }
+    ],
+    "SetProfileVisibilityRequest": [
+      {
+        "n": 1,
+        "k": "id",
+        "t": "string"
+      },
+      {
+        "n": 2,
+        "k": "visibility",
+        "t": "string"
+      },
+      {
+        "n": 3,
+        "k": "publicUsername",
+        "t": "string"
+      }
+    ],
+    "CreatePlaylistRequest": [
+      {
+        "n": 1,
+        "k": "name",
+        "t": "string"
+      },
+      {
+        "n": 2,
+        "k": "description",
+        "t": "string"
+      },
+      {
+        "n": 3,
+        "k": "visibility",
+        "t": "string"
+      },
+      {
+        "n": 4,
+        "k": "profileId",
+        "t": "string"
+      }
+    ],
+    "UpdatePlaylistRequest": [
+      {
+        "n": 1,
+        "k": "id",
+        "t": "string"
+      },
+      {
+        "n": 2,
+        "k": "name",
+        "t": "string"
+      },
+      {
+        "n": 3,
+        "k": "description",
+        "t": "string"
+      },
+      {
+        "n": 4,
+        "k": "visibility",
+        "t": "string"
+      }
+    ],
+    "DeletePlaylistRequest": [
+      {
+        "n": 1,
+        "k": "id",
+        "t": "string"
+      }
+    ],
+    "ListPlaylistsRequest": [
+      {
+        "n": 1,
+        "k": "profileId",
+        "t": "string"
+      }
+    ],
+    "AddToPlaylistRequest": [
+      {
+        "n": 1,
+        "k": "playlistId",
+        "t": "string"
+      },
+      {
+        "n": 2,
+        "k": "titleId",
+        "t": "string"
+      },
+      {
+        "n": 3,
+        "k": "season",
+        "t": "int32"
+      },
+      {
+        "n": 4,
+        "k": "episode",
+        "t": "int32"
+      }
+    ],
+    "RemoveFromPlaylistRequest": [
+      {
+        "n": 1,
+        "k": "playlistId",
+        "t": "string"
+      },
+      {
+        "n": 2,
+        "k": "titleId",
+        "t": "string"
+      }
+    ],
+    "ReorderPlaylistItemRequest": [
+      {
+        "n": 1,
+        "k": "playlistId",
+        "t": "string"
+      },
+      {
+        "n": 2,
+        "k": "titleId",
+        "t": "string"
+      },
+      {
+        "n": 3,
+        "k": "direction",
+        "t": "string"
+      }
+    ],
+    "GetSharedPlaylistRequest": [
+      {
+        "n": 1,
+        "k": "shareToken",
+        "t": "string"
+      }
+    ],
+    "SetTitleRatingRequest": [
+      {
+        "n": 1,
+        "k": "titleId",
+        "t": "string"
+      },
+      {
+        "n": 2,
+        "k": "rating",
+        "t": "int32"
+      },
+      {
+        "n": 3,
+        "k": "profileId",
+        "t": "string"
+      },
+      {
+        "n": 4,
+        "k": "source",
+        "t": "string"
+      }
+    ],
+    "RecommendMoreRequest": [
+      {
+        "n": 1,
+        "k": "titleId",
+        "t": "string"
+      },
+      {
+        "n": 2,
+        "k": "profileId",
+        "t": "string"
+      }
+    ],
+    "NeverShowAgainRequest": [
+      {
+        "n": 1,
+        "k": "titleId",
+        "t": "string"
+      },
+      {
+        "n": 2,
+        "k": "profileId",
+        "t": "string"
+      }
+    ],
+    "SeedProfileRequest": [
+      {
+        "n": 1,
+        "k": "profileId",
+        "t": "string"
+      },
+      {
+        "n": 2,
+        "k": "picks",
+        "t": "repeated:string"
+      }
+    ],
+    "SuggestTitlesRequest": [
+      {
+        "n": 1,
+        "k": "query",
+        "t": "string"
+      }
+    ],
+    "ListHomeRowsRequest": [
+      {
+        "n": 1,
+        "k": "profileId",
+        "t": "string"
+      }
+    ],
+    "MarkWatchedRequest": [
+      {
+        "n": 1,
+        "k": "titleId",
+        "t": "string"
+      },
+      {
+        "n": 2,
+        "k": "profileId",
+        "t": "string"
+      },
+      {
+        "n": 3,
+        "k": "watched",
+        "t": "bool"
+      },
+      {
+        "n": 4,
+        "k": "clear",
+        "t": "bool"
+      },
+      {
+        "n": 5,
+        "k": "season",
+        "t": "int32"
+      },
+      {
+        "n": 6,
+        "k": "episode",
+        "t": "int32"
+      }
+    ],
+    "ImportLetterboxdRequest": [
+      {
+        "n": 1,
+        "k": "csv",
+        "t": "string"
+      },
+      {
+        "n": 2,
+        "k": "profileId",
+        "t": "string"
+      }
+    ],
+    "ImportTraktRequest": [
+      {
+        "n": 1,
+        "k": "profileId",
+        "t": "string"
+      }
+    ],
+    "ExportProfileRequest": [
+      {
+        "n": 1,
+        "k": "profileId",
+        "t": "string"
+      }
+    ],
+    "CreateHandoffRequest": [
+      {
+        "n": 1,
+        "k": "titleId",
+        "t": "string"
+      },
+      {
+        "n": 2,
+        "k": "profileId",
+        "t": "string"
+      },
+      {
+        "n": 3,
+        "k": "deviceId",
+        "t": "string"
+      },
+      {
+        "n": 4,
+        "k": "state",
+        "t": "msg:HandoffState"
+      }
+    ],
+    "ClaimHandoffRequest": [
+      {
+        "n": 1,
+        "k": "code",
+        "t": "string"
+      },
+      {
+        "n": 2,
+        "k": "deviceId",
+        "t": "string"
+      }
+    ],
+    "GetPlayerSettingsRequest": [
+      {
+        "n": 1,
+        "k": "profileId",
+        "t": "string"
+      }
+    ],
+    "SetPlayerSettingsRequest": [
+      {
+        "n": 1,
+        "k": "profileId",
+        "t": "string"
+      },
+      {
+        "n": 2,
+        "k": "settings",
+        "t": "json"
+      }
+    ],
+    "ListPendingDownloadsRequest": [
+      {
+        "n": 1,
+        "k": "profileId",
+        "t": "string"
+      }
+    ],
+    "ListNotificationsRequest": [
+      {
+        "n": 1,
+        "k": "profileId",
+        "t": "string"
+      }
+    ],
+    "DecideForMeRequest": [
+      {
+        "n": 1,
+        "k": "profileId",
+        "t": "string"
+      }
+    ],
+    "BrowseCatalogRequest": [
+      {
+        "n": 1,
+        "k": "profileId",
+        "t": "string"
+      }
+    ],
+    "GetCatalogTitleRequest": [
+      {
+        "n": 1,
+        "k": "imdbId",
+        "t": "string"
+      },
+      {
+        "n": 2,
+        "k": "id",
+        "t": "string"
+      }
+    ],
+    "SetWantedRequest": [
+      {
+        "n": 1,
+        "k": "imdbId",
+        "t": "string"
+      },
+      {
+        "n": 2,
+        "k": "on",
+        "t": "bool"
+      },
+      {
+        "n": 3,
+        "k": "title",
+        "t": "string"
+      },
+      {
+        "n": 4,
+        "k": "year",
+        "t": "int32"
+      }
+    ]
+  },
+  "methods": {
+    "GetMe": [
+      "Empty",
+      "User"
+    ],
+    "ListProfiles": [
+      "ListProfilesRequest",
+      "ProfileList"
+    ],
+    "CreateProfile": [
+      "CreateProfileRequest",
+      "Profile"
+    ],
+    "DeleteProfile": [
+      "DeleteProfileRequest",
+      "Empty"
+    ],
+    "GetStreamToken": [
+      "GetStreamTokenRequest",
+      "StreamToken"
+    ],
+    "ListTitles": [
+      "ListTitlesRequest",
+      "TitleList"
+    ],
+    "GetTitle": [
+      "GetTitleRequest",
+      "Title"
+    ],
+    "SearchTitles": [
+      "SearchTitlesRequest",
+      "ReleaseList"
+    ],
+    "StartJob": [
+      "StartJobRequest",
+      "Job"
+    ],
+    "GetJob": [
+      "GetJobRequest",
+      "Job"
+    ],
+    "ListJobs": [
+      "ListJobsRequest",
+      "JobList"
+    ],
+    "CancelJob": [
+      "CancelJobRequest",
+      "Job"
+    ],
+    "AddFavorite": [
+      "AddFavoriteRequest",
+      "Empty"
+    ],
+    "RemoveFavorite": [
+      "RemoveFavoriteRequest",
+      "Empty"
+    ],
+    "ListFavorites": [
+      "ListFavoritesRequest",
+      "FavoriteList"
+    ],
+    "UpsertHistory": [
+      "UpsertHistoryRequest",
+      "Empty"
+    ],
+    "ListHistory": [
+      "ListHistoryRequest",
+      "HistoryList"
+    ],
+    "UpdateWatchPosition": [
+      "UpdateWatchPositionRequest",
+      "WatchPositionResult"
+    ],
+    "SetWatchlist": [
+      "SetWatchlistRequest",
+      "SetWatchlistResult"
+    ],
+    "ListWatchlist": [
+      "ListWatchlistRequest",
+      "WatchlistList"
+    ],
+    "SwitchProfile": [
+      "SwitchProfileRequest",
+      "SwitchProfileResult"
+    ],
+    "SetProfilePin": [
+      "SetProfilePinRequest",
+      "SetProfilePinResult"
+    ],
+    "SetProfileVisibility": [
+      "SetProfileVisibilityRequest",
+      "SetProfileVisibilityResult"
+    ],
+    "CreatePlaylist": [
+      "CreatePlaylistRequest",
+      "CreatePlaylistResult"
+    ],
+    "UpdatePlaylist": [
+      "UpdatePlaylistRequest",
+      "CreatePlaylistResult"
+    ],
+    "DeletePlaylist": [
+      "DeletePlaylistRequest",
+      "Empty"
+    ],
+    "ListPlaylists": [
+      "ListPlaylistsRequest",
+      "PlaylistList"
+    ],
+    "AddToPlaylist": [
+      "AddToPlaylistRequest",
+      "AddToPlaylistResult"
+    ],
+    "RemoveFromPlaylist": [
+      "RemoveFromPlaylistRequest",
+      "Empty"
+    ],
+    "ReorderPlaylistItem": [
+      "ReorderPlaylistItemRequest",
+      "Empty"
+    ],
+    "GetSharedPlaylist": [
+      "GetSharedPlaylistRequest",
+      "SharedPlaylist"
+    ],
+    "SetTitleRating": [
+      "SetTitleRatingRequest",
+      "SetTitleRatingResult"
+    ],
+    "RecommendMore": [
+      "RecommendMoreRequest",
+      "SimilarList"
+    ],
+    "NeverShowAgain": [
+      "NeverShowAgainRequest",
+      "Empty"
+    ],
+    "ImportLetterboxd": [
+      "ImportLetterboxdRequest",
+      "ImportResult"
+    ],
+    "ImportTrakt": [
+      "ImportTraktRequest",
+      "TraktSyncResult"
+    ],
+    "ExportProfile": [
+      "ExportProfileRequest",
+      "ExportBundle"
+    ],
+    "CreateHandoff": [
+      "CreateHandoffRequest",
+      "HandoffCreated"
+    ],
+    "ClaimHandoff": [
+      "ClaimHandoffRequest",
+      "HandoffClaimed"
+    ],
+    "GetPlayerSettings": [
+      "GetPlayerSettingsRequest",
+      "PlayerSettingsResult"
+    ],
+    "SetPlayerSettings": [
+      "SetPlayerSettingsRequest",
+      "PlayerSettingsResult"
+    ],
+    "SeedProfile": [
+      "SeedProfileRequest",
+      "SeedProfileResult"
+    ],
+    "SuggestTitles": [
+      "SuggestTitlesRequest",
+      "SuggestTitlesResponse"
+    ],
+    "ListHomeRows": [
+      "ListHomeRowsRequest",
+      "HomeRows"
+    ],
+    "MarkWatched": [
+      "MarkWatchedRequest",
+      "Empty"
+    ],
+    "ListPendingDownloads": [
+      "ListPendingDownloadsRequest",
+      "PendingDownloadList"
+    ],
+    "ListNotifications": [
+      "ListNotificationsRequest",
+      "NotificationList"
+    ],
+    "DecideForMe": [
+      "DecideForMeRequest",
+      "DecideResult"
+    ],
+    "BrowseCatalog": [
+      "BrowseCatalogRequest",
+      "CatalogRows"
+    ],
+    "GetCatalogTitle": [
+      "GetCatalogTitleRequest",
+      "CatalogDetails"
+    ],
+    "SetWanted": [
+      "SetWantedRequest",
+      "SetWantedResult"
+    ],
+    "ListWanted": [
+      "Empty",
+      "WantedList"
+    ]
+  }
+}

@@ -13,6 +13,7 @@ import type { Env } from "../env";
 import { json } from "../http";
 import { verifyJwt } from "../auth/jwt";
 import { sleep } from "../util";
+import { jobRowToProtoJSON } from "../rpc/api";
 
 const POLL_INTERVAL_MS = 2000;
 const MAX_LIFETIME_MS = 3600_000; // recycle the connection after 1h
@@ -65,11 +66,17 @@ export async function handleJobsWs(req: Request, env: Env, execCtx: ExecutionCon
         )
           .bind(payload.sub)
           .all();
-        const jobs = res.results ?? [];
-        const snapshot = JSON.stringify({ type: "jobs", jobs, t: Date.now() });
+        // v12: emit the SAME camelCase shape as the ListJobs RPC — raw D1
+        // rows broke the PWA jobs page (cancellable/releaseName/updatedAt).
+        const jobs = (res.results ?? []).map((r) => jobRowToProtoJSON(r as Record<string, unknown>));
+        // v12 fix: compare the STABLE part only — stamping t: Date.now() into
+        // the compared snapshot made every poll "changed" and defeated the
+        // suppression entirely. Serialize {type:"jobs", jobs} for comparison,
+        // stamp t only when actually sending.
+        const snapshot = JSON.stringify({ type: "jobs", jobs });
         if (snapshot !== lastSnapshot) {
           lastSnapshot = snapshot;
-          server.send(snapshot);
+          server.send(JSON.stringify({ type: "jobs", jobs, t: Date.now() }));
         }
         await sleep(POLL_INTERVAL_MS);
       }

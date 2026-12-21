@@ -9,12 +9,12 @@ import { hashPin, verifyPin } from "../lib/gate";
 import { isContinueWatching, isWatchedItem, nextUnwatchedEpisode } from "../lib/watch";
 import { kvGet, kvPut } from "../lib/kv";
 import { enforceRateLimit } from "../lib/ratelimit";
-import { applyWatchProgress, ownProfile } from "../api/watch";
+import { applyWatchProgress, ownProfile, toWatchEventJSON, toWatchRowJSON } from "../api/watch";
 import { parseCsv, traktSyncProfile } from "../api/import";
 import { imdbSuggest } from "../lib/meta";
 import { searchLocalTitles } from "../search/local";
 import { similarTitles } from "../recs/fingerprint";
-import { handleDecide } from "../api/recs";
+import { decideForProfile } from "../api/recs";
 
 // ------------------------------------------------------------------ helpers
 
@@ -73,7 +73,13 @@ unary("UpdateWatchPosition", async (c) => {
       deviceId: getStr(evt, "deviceId", "device_id"),
       sinceEventAt: getNum(evt, "sinceEventAt", 0),
     });
-    results.push(result);
+    // v12 fix: return the canonical proto shape (camelCase WatchRow /
+    // WatchEvent) instead of raw snake_case D1 rows.
+    results.push({
+      row: toWatchRowJSON(result.row as Record<string, unknown> | null),
+      missedEvents: (result.missedEvents as Record<string, unknown>[]).map(toWatchEventJSON),
+      deduplicated: result.deduplicated,
+    });
   }
   return batch.length === 1 ? results[0] : { batch: results };
 });
@@ -166,8 +172,11 @@ unary("SetProfilePin", async (c) => {
 unary("SetProfileVisibility", async (c) => {
   const id = getStr(c.body, "id");
   const visibility = getStr(c.body, "visibility");
+  // v12 fix: a missing/empty visibility used to fall through into the
+  // "go private" branch and silently un-publish profiles. Require it.
+  if (!visibility) throw new ConnectError("invalid_argument", "visibility required");
   const username = getStr(c.body, "publicUsername", "public_username");
-  if (visibility && !["private", "public"].includes(visibility)) {
+  if (!["private", "public"].includes(visibility)) {
     throw new ConnectError("invalid_argument", "visibility must be private|public");
   }
   if (visibility === "public") {
@@ -339,9 +348,14 @@ unary("ReorderPlaylistItem", async (c) => {
   if (swapWith < 0 || swapWith >= ordered.length) return {};
   const a = ordered[idx];
   const b = ordered[swapWith];
+  // v12 fix: (playlist_id, position) is the PRIMARY KEY — two plain UPDATEs
+  // collide on the first statement. Park item A on an unused negative
+  // position first, then move B, then settle A.
+  const parkPos = Math.min(...ordered.map((o) => o.position)) - 1;
   await c.env.DB.batch([
-    c.env.DB.prepare("UPDATE playlist_items SET position = ? WHERE playlist_id = ? AND title_id = ?").bind(b.position, playlistId, a.title_id),
-    c.env.DB.prepare("UPDATE playlist_items SET position = ? WHERE playlist_id = ? AND title_id = ?").bind(a.position, playlistId, b.title_id),
+    c.env.DB.prepare("UPDATE playlist_items SET position = ? WHERE playlist_id = ? AND title_id = ?").bind(parkPos, playlistId, a.title_id),
+    c.env.DB.prepare("UPDATE playlist_items SET position = ? WHERE playlist_id = ? AND title_id = ?").bind(b.position, playlistId, b.title_id),
+    c.env.DB.prepare("UPDATE playlist_items SET position = ? WHERE playlist_id = ? AND title_id = ?").bind(a.position, playlistId, a.title_id),
   ]);
   return {};
 });
@@ -662,7 +676,9 @@ unary("ClaimHandoff", async (c) => {
 unary("GetPlayerSettings", async (c) => {
   const { getPlayerSettings } = await import("../lib/settings");
   const profileId = await ownProfile(c.env, c.user, getStr(c.body, "profileId", "profile_id"));
-  return (await getPlayerSettings(c.env, profileId)) as Record<string, unknown>;
+  // v12 fix: PlayerSettingsResult { settings } is the declared proto shape
+  // and what the clients read — the bare object broke both.
+  return { settings: (await getPlayerSettings(c.env, profileId)) as Record<string, unknown> };
 });
 
 unary("SetPlayerSettings", async (c) => {
@@ -670,10 +686,12 @@ unary("SetPlayerSettings", async (c) => {
   const profileId = await ownProfile(c.env, c.user, getStr(c.body, "profileId", "profile_id"));
   const patch = (c.body.settings && typeof c.body.settings === "object" ? c.body.settings : c.body) as Record<string, unknown>;
   const clean: Record<string, unknown> = {};
-  const allowed = ["default_speed", "auto_skip_intro", "skip_silence", "loudness_normalize", "audio_preference", "smart_speed_rewatch", "skip_watched_scenes", "max_bandwidth_kbps", "auto_subtitle_update", "dim_known_words", "replay_behavior", "subtitle_style", "subtitle_style_custom"];
+  // v12 fix: subtitle_offset is persisted (player.js sends it on every sync
+  // nudge; the pre-v12 allowlist silently dropped it).
+  const allowed = ["default_speed", "auto_skip_intro", "skip_silence", "loudness_normalize", "audio_preference", "smart_speed_rewatch", "skip_watched_scenes", "max_bandwidth_kbps", "auto_subtitle_update", "dim_known_words", "replay_behavior", "subtitle_style", "subtitle_style_custom", "subtitle_offset"];
   for (const k of allowed) if (k in patch) clean[k] = patch[k];
   const updated = await patchPlayerSettings(c.env, profileId, clean as never);
-  return updated as Record<string, unknown>;
+  return { settings: updated as Record<string, unknown> };
 });
 
 // ------------------------------------------------------------------ pending downloads + notifications (UPDATE 3h / 6n)
@@ -719,7 +737,8 @@ unary("ListNotifications", async (c) => {
 
 unary("DecideForMe", async (c) => {
   const profileId = await ownProfile(c.env, c.user, getStr(c.body, "profileId", "profile_id"));
-  await enforceRateLimit(c.env, "/api/decide", `${c.user.id}:${profileId}`);
-  const response = await handleDecide(new Request("https://rpc/decide", { method: "POST", headers: { authorization: c.req.headers.get("authorization") ?? "" }, body: JSON.stringify({ profileId }) }), c.env);
-  return (await response.json()) as Record<string, unknown>;
+  // v12 fix: call the shared core directly. The old path synthesized a fake
+  // Request with only the authorization header — cookie sessions were lost
+  // (401) and the /api/decide rate limit counted twice.
+  return decideForProfile(c.env, c.user, profileId, c.req.headers.get("authorization") ?? "");
 });

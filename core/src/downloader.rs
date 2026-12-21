@@ -60,6 +60,12 @@ fn download_part(url: &str, state: PartState) -> Result<(), DownloadError> {
     if start + have > end + 1 {
         return err("part file larger than its range");
     }
+    // Resume of an already-complete part: a Range like `bytes={end+1}-{end}`
+    // is invalid (RFC 9110 — servers answer 200/416, which aborts the whole
+    // download). The part is done — nothing to fetch.
+    if start + have == end + 1 {
+        return Ok(());
+    }
     let range = format!("bytes={}-{}", start + have, end);
     let resp = ureq::get(url)
         .timeout(Duration::from_secs(600))

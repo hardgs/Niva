@@ -5,12 +5,15 @@
 //  - OMDb (Worker secret OMDB_API_KEY) — MPAA rating, genres, director, cast,
 //    runtime. Powers fingerprints (UPDATE 5) and the MPAA hard gate.
 //  - IMDb Parents Guide via imdbapi.dev (keyless) — hard gate for Kids/Moral.
+//    v12: the upstream no longer resolves (see lib/catalog.ts) — successes
+//    cache 24 h, failures now negative-cache only 1 h (see fetchParentsGuide).
 //  - Screenwise (keyless) — safe / wholesome / recommendedAge scores.
 //
 // Failures return null (never throw past the caller) so gates can fail closed.
 
 import type { Env } from "../env";
 import { getOrFetch } from "./cache";
+import { kvGet, kvPut } from "./kv";
 
 const IMDB_SUGGESTION = "https://v3.sg.media-imdb.com/suggestion/x";
 const OMDB = "https://www.omdbapi.com";
@@ -163,26 +166,45 @@ export function parseParentsGuide(data: unknown): ParentsGuide {
   return out;
 }
 
+async function fetchParentsUpstream(imdbId: string): Promise<ParentsGuide | null> {
+  try {
+    const res = await fetch(`${PARENTS}/${encodeURIComponent(imdbId)}/parentsGuide`, {
+      signal: AbortSignal.timeout(8000),
+      headers: { accept: "application/json" },
+    });
+    if (!res.ok) return null;
+    return parseParentsGuide(await res.json());
+  } catch {
+    return null;
+  }
+}
+
 export async function fetchParentsGuide(env: Env, imdbId: string, execCtx?: ExecutionContext): Promise<ParentsGuide | null> {
   if (!/^tt\d+$/.test(imdbId)) return null;
-  return getOrFetch(
+  // v12 fix: the PARENTS upstream (imdbapi.dev — documented dead in
+  // lib/catalog.ts) failed for every title, and getOrFetch negative-cached
+  // each null under the same 24 h TTL as successes — one dead domain pinned
+  // every title's gate shut for a day. Successes still cache 24 h; failures
+  // now get a dedicated 1 h negative-cache key, so the upstream is re-probed
+  // hourly (gate.ts fails OPEN on missing parents data for standard profiles).
+  const miss = await kvGet<boolean>(env, `v1:parents-miss:${imdbId}`);
+  if (miss === true) return null;
+  return getOrFetch<ParentsGuide | null>(
     env,
     `v1:parents:${imdbId}`,
     86400,
     async () => {
-      try {
-        const res = await fetch(`${PARENTS}/${encodeURIComponent(imdbId)}/parentsGuide`, {
-          signal: AbortSignal.timeout(8000),
-          headers: { accept: "application/json" },
-        });
-        if (!res.ok) return null;
-        return parseParentsGuide(await res.json());
-      } catch {
-        return null;
+      const guide = await fetchParentsUpstream(imdbId);
+      if (guide === null) {
+        // Mark the failure for 1 h. Throwing keeps this 24 h key EMPTY —
+        // caching the null here would re-pin the failure for a full day.
+        await kvPut(env, `v1:parents-miss:${imdbId}`, true, { ttlSeconds: 3600 }).catch(() => {});
+        throw new Error("parents-guide upstream failed");
       }
+      return guide;
     },
     { swr: true, waitUntil: execCtx ? (p) => execCtx.waitUntil(p) : undefined },
-  );
+  ).catch(() => null);
 }
 
 // ------------------------------------------------------------------ Screenwise

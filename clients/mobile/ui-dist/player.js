@@ -10,6 +10,8 @@
 
   var videoSingleton = null; // keep one element alive for the mini-player
   var currentPlayback = null; // { titleId, file, title, stop() }
+  var playbackAC = null; // aborts the previous playback session's listeners
+  var positionTimer = null; // 60 s savePosition interval of the current session
 
   // ------------------------------------------------------------------ utils
 
@@ -110,6 +112,19 @@
     var deepSkip = query.get("skip") || "";
     var deepMute = query.get("mute") === "1";
 
+    // v15: the desktop client hands playback to local mpv (HEVC 10-bit,
+    // loudness, dual subs) — the same device id keeps the watch position.
+    var deviceId = localStorage.getItem("niva.device") || (function () {
+      var id = "web-" + Math.random().toString(36).slice(2, 10);
+      localStorage.setItem("niva.device", id);
+      return id;
+    })();
+    var isDesktopTauri = false;
+    try {
+      isDesktopTauri = !!(window.__TAURI__ && window.__TAURI__.core && window.__TAURI__.core.invoke && !window.NivaAndroid);
+    } catch (e) { /* PWA */ }
+    var forcedWebviewPlayback = sessionStorage.getItem("niva.mpv.webview") === "1";
+
     // --- video ---
     var video = videoSingleton || h("video", { controls: true, playsinline: true, preload: "metadata" });
     videoSingleton = video;
@@ -143,6 +158,58 @@
 
     try {
       var src = await resolveSource();
+      // Desktop native client (Tauri, no NivaAndroid bridge — v15): hand the
+      // signed URL to the local mpv via play_with_options. mpv decodes what
+      // webkitgtk cannot (HEVC 10-bit, odd MKVs), takes the resume position,
+      // and a background IPC thread in the shell keeps the watch position in
+      // sync. "Play in this window" sets niva.mpv.webview and re-renders so
+      // the webview <video> path takes over; a missing mpv falls back there
+      // automatically too.
+      if (isDesktopTauri && !offline && !forcedWebviewPlayback) {
+        var mpvOk = false;
+        var mpvErr = "";
+        try {
+          var resume = 0;
+          try {
+            var hist = await rpc("ListHistory", { profileId: state.activeProfile, limit: 100 });
+            var hit = (hist.items || []).filter(function (x) { return x.titleId === titleId; })[0];
+            if (hit && hit.positionSeconds > 5 && hit.positionSeconds < (hit.durationSeconds || 1e9) - 10) resume = hit.positionSeconds;
+          } catch (e) { /* resume is best-effort */ }
+          await window.__TAURI__.core.invoke("play_with_options", {
+            url: src.src,
+            title: title.name || "Niva",
+            options: {
+              resumeSeconds: resume > 0 ? resume : undefined,
+              track: {
+                server: state.server,
+                titleId: titleId,
+                access: state.token || null,
+                deviceId: deviceId,
+              },
+            },
+          });
+          mpvOk = true;
+        } catch (e) {
+          mpvErr = String((e && e.message) || e);
+        }
+        if (mpvOk) {
+          var webviewBtn = btn("Play in this window instead", "play", {
+            class: "btn btn-ghost",
+            onclick: function () {
+              sessionStorage.setItem("niva.mpv.webview", "1");
+              renderWatch(r, state.routeSeq);
+            },
+          });
+          content.replaceChildren(
+            h("div", { class: "card", style: "max-width:480px;margin:2rem auto;text-align:center" },
+              h("h2", null, "Playing in mpv"),
+              h("p", { class: "muted" }, (title.name || "This title") + " — close the player window to come back."),
+              h("div", { style: "margin-top:1rem;display:flex;gap:.6rem;justify-content:center;flex-wrap:wrap" }, webviewBtn)));
+          return;
+        }
+        // mpv missing → tell the user once, then stream in the webview.
+        toast("mpv not found (" + mpvErr.slice(0, 80) + ") — playing in the app window instead", "error");
+      }
       // Android native client (Tauri + ExoPlayer): hand the signed stream URL
       // to the Media3 PlayerActivity via the NivaAndroid bridge — hardware
       // codecs handle HEVC/MKV mixes the PWA <video> tag cannot decode. The
@@ -161,6 +228,14 @@
         );
         return;
       }
+      // New playback session on the reused <video> singleton: drop the
+      // previous session's listeners + save interval before this one attaches,
+      // else N stale savePosition closures fire per event and corrupt the
+      // watch history across titles.
+      if (playbackAC) playbackAC.abort();
+      playbackAC = new AbortController();
+      if (positionTimer !== null) clearInterval(positionTimer);
+      positionTimer = null;
       video.src = src.src;
       if (src.note) subNote.textContent = src.note;
     } catch (err) {
@@ -201,11 +276,6 @@
 
     // --- watch position + events (UPDATE 3a) ---
     var lastSave = 0;
-    var deviceId = localStorage.getItem("niva.device") || (function () {
-      var id = "web-" + Math.random().toString(36).slice(2, 10);
-      localStorage.setItem("niva.device", id);
-      return id;
-    })();
 
     function savePosition(final) {
       if (!video.duration || !video.currentTime) return;
@@ -255,7 +325,7 @@
       }
       if (deepMute) video.muted = true;
       if (deepSkip) autoSkipCategory(deepSkip, true);
-    });
+    }, { signal: playbackAC.signal });
     video.addEventListener("timeupdate", function () {
       var now = Date.now();
       if (now - lastSave < 15000) return;
@@ -263,17 +333,17 @@
       savePosition(false);
       updateSkipButton();
       updateRewatchMarkers();
-    });
-    video.addEventListener("pause", function () { savePosition(false); });
-    setInterval(function () {
+    }, { signal: playbackAC.signal });
+    video.addEventListener("pause", function () { savePosition(false); }, { signal: playbackAC.signal });
+    positionTimer = setInterval(function () {
       if (!video.paused && !video.ended) savePosition(false);
     }, 60000);
-    window.addEventListener("beforeunload", function () { savePosition(true); });
+    window.addEventListener("beforeunload", function () { savePosition(true); }, { signal: playbackAC.signal });
 
     // Dropped connection or expired stream link: get a new one and resume.
     var played = false, retries = 0, lastTime = 0, retryTimer = null;
-    video.addEventListener("playing", function () { played = true; retries = 0; });
-    video.addEventListener("timeupdate", function () { if (video.currentTime > 0) lastTime = video.currentTime; });
+    video.addEventListener("playing", function () { played = true; retries = 0; }, { signal: playbackAC.signal });
+    video.addEventListener("timeupdate", function () { if (video.currentTime > 0) lastTime = video.currentTime; }, { signal: playbackAC.signal });
     function recover() {
       if (!video.isConnected) return;
       if (retries >= 6) { subNote.textContent = "Connection lost. Reload the page to try again."; return; }
@@ -287,7 +357,7 @@
             video.currentTime = at;
             video.play().catch(function () { /* user can press play */ });
             subNote.textContent = "";
-          }, { once: true });
+          }, { once: true, signal: playbackAC.signal });
           video.src = next.src;
         } catch (e) { recover(); }
       }, Math.min(1000 * Math.pow(2, retries++), 15000));
@@ -296,7 +366,7 @@
       var code = video.error && video.error.code;
       if (played || code === 2) recover();
       else subNote.textContent = "Could not load this video. Check your connection; some MKV files also don't play in browsers.";
-    });
+    }, { signal: playbackAC.signal });
 
     // --- subtitles (translated + original + dual mode UPDATE 12a) ---
     var subtitleOffset = 0; // seconds
@@ -493,17 +563,17 @@
     }
 
     // keep <audio> glued to the <video> (drift > 300 ms → resync)
-    video.addEventListener("play", function () { if (extAudio) extAudio.play().catch(function () {}); });
-    video.addEventListener("pause", function () { if (extAudio) extAudio.pause(); });
-    video.addEventListener("seeking", function () { if (extAudio) { try { extAudio.currentTime = video.currentTime; } catch (e) { /* not loaded yet */ } } });
-    video.addEventListener("ratechange", function () { if (extAudio) extAudio.playbackRate = video.playbackRate; });
+    video.addEventListener("play", function () { if (extAudio) extAudio.play().catch(function () {}); }, { signal: playbackAC.signal });
+    video.addEventListener("pause", function () { if (extAudio) extAudio.pause(); }, { signal: playbackAC.signal });
+    video.addEventListener("seeking", function () { if (extAudio) { try { extAudio.currentTime = video.currentTime; } catch (e) { /* not loaded yet */ } } }, { signal: playbackAC.signal });
+    video.addEventListener("ratechange", function () { if (extAudio) extAudio.playbackRate = video.playbackRate; }, { signal: playbackAC.signal });
     video.addEventListener("timeupdate", function () {
       if (!extAudio) return;
       if (Math.abs(extAudio.currentTime - video.currentTime) > 0.3) {
         try { extAudio.currentTime = video.currentTime; } catch (e) { /* pending */ }
       }
-    });
-    video.addEventListener("ended", function () { if (extAudio) extAudio.pause(); });
+    }, { signal: playbackAC.signal });
+    video.addEventListener("ended", function () { if (extAudio) extAudio.pause(); }, { signal: playbackAC.signal });
 
     var audioSelect = h("select", { class: "input", "aria-label": t("audio_track", "Audio track"), style: "max-width:180px" });
     audioSelect.append(h("option", { value: "original" }, "Original"));
@@ -744,7 +814,7 @@
           video.removeEventListener("timeupdate", watch);
         }
       };
-      video.addEventListener("timeupdate", watch);
+      video.addEventListener("timeupdate", watch, { signal: playbackAC.signal });
     }
 
     // --- gestures (UPDATE 1a) ---
@@ -811,7 +881,7 @@
         default: return;
       }
     }
-    document.addEventListener("keydown", keyHandler);
+    document.addEventListener("keydown", keyHandler, { signal: playbackAC.signal });
 
     var helpOverlay = h("div", { class: "help-overlay card", role: "dialog", "aria-label": t("help_shortcuts") },
       h("h3", null, t("help_shortcuts")),
@@ -1037,7 +1107,7 @@
       },
     });
     // The player element is reused, so apply the saved choice once playback starts.
-    video.addEventListener("playing", function () { if (nightOn || video._audio) setNight(video, nightOn); }, { once: true });
+    video.addEventListener("playing", function () { if (nightOn || video._audio) setNight(video, nightOn); }, { once: true, signal: playbackAC.signal });
 
     // --- assemble: grouped control clusters ---
     var controls = h("div", { class: "player-controls" },

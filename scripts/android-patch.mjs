@@ -5,10 +5,47 @@
 //   3. PlayerActivity.kt (Media3/ExoPlayer full-screen playback)
 //   4. app/build.gradle.kts += androidx.media3 dependencies
 //   5. AndroidManifest.xml += PlayerActivity (black fullscreen, sensor landscape)
+//   6. gradle.properties — AGP 9 deprecation hygiene (see below)
+//   7. app/build.gradle.kts — migrate the deprecated `android { }` accessor to
+//      `configure<ApplicationExtension> { }` (AGP 9 new DSL). This kills the
+//      `'fun Project.android(configure: Action<BaseAppModuleExtension>)' is
+//      deprecated` warning in OUR app module (the one the CI log points at,
+//      line 17 of the generated template) while `android.newDsl=false` stays
+//      in gradle.properties for the upstream tauri/opener modules.
 //
 // `tauri android init` owns the generated project — this script only patches
 // it, so the flow is: `tauri android init` → `node scripts/android-patch.mjs`
 // → `tauri android build`. Zero dependencies.
+//
+// AGP 9 note (v12): `tauri android init` writes three deprecated flags into
+// gradle.properties:
+//   android.proguard.failOnMissingFiles=false   ← removed here (tauri-cli
+//     ≥2.0 ships consumer-rules.pro with the `tauri` Gradle module, so the
+//     fail-on-missing default (true) is safe for fresh projects; we also
+//     create the file defensively).
+//   android.builtInKotlin=false                 ← KEPT: every generated
+//     module (app, tauri lib, tauri plugins) still applies
+//     org.jetbrains.kotlin.android; flipping to AGP's built-in Kotlin breaks
+//     the build until Tauri migrates (their own TODO says "Remove this in v3").
+//   android.newDsl=false                        ← KEPT: the buildSrc RustPlugin
+//     already uses ApplicationExtension, but the upstream tauri/opener Gradle
+//     modules still rely on the legacy extension; flipping breaks them.
+//     Keeping it means the generated `android {}` accessor in THOSE modules
+//     resolves to the legacy BaseAppModuleExtension and AGP prints one
+//     deprecation warning per module — upstream noise, NOT a build failure,
+//     and gone with Tauri v3. OUR app module is migrated off the deprecated
+//     accessor in step 7 below, so its warning disappears today.
+//
+// Step 7 note (v14): `configure<ApplicationExtension> { … }` resolves the
+// extension BY TYPE from the ExtensionContainer — the registered AGP object
+// implements both the legacy and the new DSL interfaces — so it works
+// regardless of android.newDsl and never calls the deprecated Kotlin
+// accessor function. The tauri-cli 2.13 template's `android { }` block only
+// uses members that exist on the new interface (compileSdk, namespace,
+// defaultConfig, buildTypes incl. `optimization`, compileOptions,
+// buildFeatures) and already places `kotlin { compilerOptions { } }` at the
+// top level, so the swap is safe there; templates that still embed
+// `kotlinOptions` inside the android block are left untouched (guarded).
 import { cpSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 
 const mobileRoot = new URL("../clients/mobile/", import.meta.url);
@@ -61,4 +98,79 @@ if (!manifest.includes("PlayerActivity")) {
   writeFileSync(manifestPath, manifest);
 }
 
-console.log("android patch applied: NivaAndroid JS bridge + ExoPlayer PlayerActivity + media3 deps");
+// 6. AGP 9 deprecation hygiene in gradle.properties (see the header comment).
+const propsPath = new URL("gradle.properties", new URL("src-tauri/gen/android/", mobileRoot));
+if (existsSync(propsPath)) {
+  let props = readFileSync(propsPath, "utf8");
+  // 6a. Drop the deprecated failOnMissingFiles override — fresh tauri-cli
+  //     projects ship consumer-rules.pro, and we create it defensively below.
+  props = props.replace(
+    /\n# Our old plugin template had a bug that caused missing `consumer-rules\.pro` files\n# so we have to disable it for now\.\n# See https:\/\/github\.com\/tauri-apps\/tauri\/pull\/15828#issuecomment-\d+\nandroid\.proguard\.failOnMissingFiles=false\n?/g,
+    "\n",
+  );
+  props = props.replace(/^android\.proguard\.failOnMissingFiles=false\n?/gm, "");
+  // 6b. Annotate the two flags that must stay until Tauri v3.
+  props = props.replace(
+    /# Keeping Gradle 9 compatible with current plugins\n# TODO: Remove this in v3\n(?=android\.(?:builtInKotlin|newDsl)=false)/,
+    "# REQUIRED by the generated toolchain — do NOT remove until Tauri v3\n# migrates the Kotlin modules off org.jetbrains.kotlin.android / the legacy\n# android extension. Removing either one fails the build under AGP 9; keeping\n# them only emits benign AGP deprecation warnings.\n",
+  );
+  writeFileSync(propsPath, props);
+}
+
+// 6c. Defensive consumer-rules.pro (also satisfies `failOnMissingFiles=true`,
+//     the AGP 9 default, for any module that references it without shipping it).
+for (const rel of ["tauri/consumer-rules.pro", "app/consumer-rules.pro"]) {
+  const p = new URL(`src-tauri/gen/android/${rel}`, mobileRoot);
+  if (!existsSync(p)) writeFileSync(p, "# created by scripts/android-patch.mjs\n");
+}
+
+// 7. app/build.gradle.kts — AGP 9 DSL migration for the app module. The
+//    generated file calls the deprecated `fun Project.android(configure:
+//    Action<BaseAppModuleExtension>)` Kotlin accessor (the CI warning quotes
+//    this exact file, line 17). Rewriting ONLY the block opener to the
+//    type-based `configure<ApplicationExtension> { }` keeps the body intact.
+{
+  const APP_GRADLE_MARKER = "configure<com.android.build.api.dsl.ApplicationExtension>";
+  let appGradle = readFileSync(gradlePath, "utf8");
+  if (appGradle.includes(APP_GRADLE_MARKER)) {
+    console.log("gradle DSL: app module already on configure<ApplicationExtension> — skip");
+  } else {
+    const opener = /^[ \t]*android\s*\{[ \t]*$/m;
+    const m = opener.exec(appGradle);
+    if (!m) {
+      console.warn("gradle DSL: no `android {` opener found — leaving the generated file untouched");
+    } else {
+      const bodyStart = m.index + m[0].length;
+      // Brace-walk to the matching close (the generated template keeps no
+      // unbalanced braces in strings/comments inside this block).
+      let depth = 1;
+      let i = bodyStart;
+      while (i < appGradle.length && depth > 0) {
+        const ch = appGradle[i];
+        if (ch === "{") depth++;
+        else if (ch === "}") depth--;
+        i++;
+      }
+      const block = appGradle.slice(bodyStart, i);
+      if (/kotlinOptions/.test(block)) {
+        // Old template shape: `kotlinOptions` lives INSIDE the android block
+        // and does not exist on the new interface — keep the legacy accessor
+        // (one benign warning) rather than break the build.
+        console.warn("gradle DSL: `kotlinOptions` inside android{} (old tauri template) — skipping migration");
+      } else {
+        const replacement = m[0].replace(/android/, APP_GRADLE_MARKER);
+        appGradle =
+          "import com.android.build.api.dsl.ApplicationExtension\n" +
+          appGradle.slice(0, m.index) +
+          replacement +
+          appGradle.slice(bodyStart);
+        writeFileSync(gradlePath, appGradle);
+        console.log("gradle DSL: app module migrated to configure<ApplicationExtension> (AGP 9 new DSL)");
+      }
+    }
+  }
+}
+
+console.log(
+  "android patch applied: NivaAndroid JS bridge + ExoPlayer PlayerActivity + media3 deps + AGP 9 hygiene + app-module DSL migration",
+);

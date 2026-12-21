@@ -7,13 +7,15 @@ import { requireUser } from "../auth/session";
 import { getDriveAccessToken, getDriveUsage, isDriveAdmin } from "../drive";
 import { computeOpsMetrics } from "../lib/ops";
 import { getAdminSettings, getStatusMap, putAdminSettings, revokeAllSessions, setUserStatus } from "../lib/admin-settings";
+import { timingSafeEq } from "../util";
 import { insertPasswordUser, setUserPassword } from "./credentials";
 
 const NO_STORE = { "cache-control": "no-store" };
 
 /** True for the operator token OR a signed-in library admin. */
 export async function adminAccess(req: Request, env: Env): Promise<boolean> {
-  if (env.ADMIN_TOKEN && req.headers.get("x-niva-admin") === env.ADMIN_TOKEN) return true;
+  // Timing-safe compare (v12 fix) — same semantics as ===, incl. empty token.
+  if (env.ADMIN_TOKEN && timingSafeEq(req.headers.get("x-niva-admin") ?? "", env.ADMIN_TOKEN)) return true;
   try {
     const { user } = await requireUser(env, req);
     return await isDriveAdmin(env, user);

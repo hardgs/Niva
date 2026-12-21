@@ -16,7 +16,8 @@
 
 import { ConnectError } from "../http";
 import { bool as getBool, num as getNum, str as getStr, unary, type RpcContext } from "./connect";
-import { buildCatalogRows, getCatalogDetails, type CatalogDetails } from "../lib/catalog";
+import { buildCatalogRows, getCatalogDetails, seedByImdb, type CatalogDetails } from "../lib/catalog";
+import { resolveTrailerId } from "../lib/trailer";
 
 // ------------------------------------------------------------------ home rows
 
@@ -47,6 +48,15 @@ unary("GetCatalogTitle", async (c) => {
   const imdbId = getStr(c.body, "imdbId", "imdb_id") || getStr(c.body, "id");
   if (!imdbId) throw new ConnectError("invalid_argument", "missing required field (imdbId)");
   const details = await getCatalogDetails(c.env, imdbId, c.execCtx);
+  // v15: the trailer needs the resolved title/year/kind, so it resolves after
+  // the (24 h D1-cached) details — and carries its own 7-day KV cache, so a
+  // dead YouTube upstream never slows or fails the details and re-resolves
+  // at most once a week per title. Never throws; "" hides the button.
+  const trailerId = await resolveTrailerId(
+    c.env,
+    { imdbId, title: details.title, year: details.year, kind: details.kind },
+    c.execCtx,
+  ).catch(() => "");
 
   // Local library state: a downloaded release may already exist for this
   // title (matched by imdb_id, falling back to name+year for pre-catalog
@@ -79,7 +89,7 @@ unary("GetCatalogTitle", async (c) => {
     if (ready.length) break;
   }
 
-  return { ...details, local };
+  return { ...details, local, trailerId: trailerId || "" };
 });
 
 // ------------------------------------------------------------------ my list (catalog watchlist)
@@ -114,11 +124,17 @@ unary("ListWanted", async (c) => {
     .bind(c.user.id)
     .all<Record<string, unknown>>();
   return {
-    items: (rows.results ?? []).map((r) => ({
-      imdbId: String(r.imdb_id ?? ""),
-      title: String(r.title),
-      year: Number(r.year ?? 0),
-      addedAt: Number(r.created_at),
-    })),
+    items: (rows.results ?? []).map((r) => {
+      // v15: enrich from the verified seed so "My list" tiles carry artwork.
+      const seed = seedByImdb(String(r.imdb_id ?? ""));
+      return {
+        imdbId: String(r.imdb_id ?? ""),
+        title: String(r.title),
+        year: Number(r.year ?? 0),
+        addedAt: Number(r.created_at),
+        poster: seed?.poster ?? "",
+        kind: seed?.kind ?? "movie",
+      };
+    }),
   };
 });

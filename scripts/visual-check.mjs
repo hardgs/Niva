@@ -13,6 +13,9 @@ const CHECKS = [
   ["home catalog rows", "#/home", true, "Best animation"],
   ["catalog detail", "#/catalog/tt0903747", true, "Breaking Bad"],
   ["catalog episodes", "#/catalog/tt0903747", true, "Pilot"],
+  ["catalog trailer button", "#/catalog/tt0903747", true, "Trailer"],
+  ["catalog progressive episodes", "#/catalog/tt0903747", true, "Show all 30 Episodes"],
+  ["catalog upcoming chip", "#/catalog/tt0903747", true, "Upcoming"],
   ["library rows", "#/library", true, "Continue Watching"],
   ["library tile", "#/library", true, "Dune: Part Two"],
   ["player controls", "#/watch/t1?file=Dune.mp4", true, "Skip silence"],
@@ -30,6 +33,18 @@ const CHECKS = [
   ["settings", "#/settings", true, "Ava Watcher"],
   ["settings drive", "#/settings", true, "Google Drive storage"],
   ["shared playlist", "#/p/ABCDEFGHIJKLMNOPQRSTUVWXYZ234567", true, "shared with you"],
+];
+
+// v15 responsive audit: the same key routes at phone size (390x844, touch,
+// mobile UA) — catches mobile-only JS breakage and produces screenshots for
+// the layout review.
+const MOBILE_CHECKS = [
+  ["m home", "#/home", "Vitrin"],
+  ["m catalog detail", "#/catalog/tt0903747", "Breaking Bad"],
+  ["m catalog episodes", "#/catalog/tt0903747", "Show all 30 Episodes"],
+  ["m search", "#/search", "Catalog"],
+  ["m library", "#/library", "Dune: Part Two"],
+  ["m player", "#/watch/t1?file=Dune.mp4", "Skip silence"],
 ];
 
 async function main() {
@@ -71,6 +86,35 @@ async function main() {
 
   console.log(`${pass}/${CHECKS.length} route checks passed`);
   for (const f of fails) console.log("  FAIL " + f);
+
+  // ---- mobile viewport pass (v15) ----
+  await fetch(`${url}/__test/session?on=1`);
+  await context.close();
+  context = await browser.newContext({
+    viewport: { width: 390, height: 844 },
+    hasTouch: true,
+    isMobile: true,
+    userAgent: "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36",
+  });
+  page = await context.newPage();
+  page.on("pageerror", (e) => errors.push("mobile: " + e.message));
+  let mpass = 0;
+  const mfails = [];
+  for (const [name, hash, expect] of MOBILE_CHECKS) {
+    await page.goto(`${url}/?r=m${seq++}#/library`);
+    await page.evaluate((h) => { location.hash = h; }, hash);
+    await page.waitForTimeout(700);
+    const text = (await page.evaluate(() => document.body.innerText)).replace(/\s+/g, " ");
+    if (text.includes(expect)) mpass++;
+    else mfails.push(`${name}: expected "${expect}" — got: ${text.slice(0, 140)}`);
+    if (SHOTS) {
+      await page.screenshot({ path: `/tmp/render/niva-${name.replace(/\W+/g, "-")}.png`, fullPage: name.startsWith("m catalog") });
+    }
+  }
+  console.log(`${mpass}/${MOBILE_CHECKS.length} mobile checks passed (390x844)`);
+  for (const f of mfails) console.log("  FAIL " + f);
+  fails.push(...mfails);
+
   if (errors.length) {
     console.log("page errors:");
     for (const e of [...new Set(errors)]) console.log("  " + e);

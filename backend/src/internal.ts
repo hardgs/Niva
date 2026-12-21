@@ -56,33 +56,10 @@ async function upsertTitle(env: Env, title: NonNullable<InternalUpdate["title"]>
   const year = Math.trunc(title.year ?? 0);
   const kind = title.kind ?? "movie";
 
-  const existing = await env.DB.prepare("SELECT id, releases FROM titles WHERE name = ? AND year = ?")
-    .bind(name, year)
-    .first<{ id: string; releases: string }>();
-
-  let releases: ReleaseJSON[] = [];
-  try {
-    const parsed = JSON.parse(existing?.releases ?? "[]");
-    if (Array.isArray(parsed)) releases = parsed as ReleaseJSON[];
-  } catch {
-    releases = [];
-  }
-
-  for (const r of title.releases ?? []) {
-    if (!r.releaseName) continue;
-    const idx = releases.findIndex(
-      (x) => x.releaseName === r.releaseName && (x.infohash ?? "") === (r.infohash ?? ""),
-    );
-    if (idx === -1) releases.push(r);
-    else releases[idx] = { ...releases[idx], ...r }; // UPDATE 13: re-acquiring a
-    // release refreshes file / hasSubtitle / tracks instead of leaving the
-    // stale row behind (the old skip-if-dupe could never update a release).
-  }
-
   // Extra metadata the runner reports from ffprobe (UPDATE 6g/6o/3b): MKV
   // chapters, HDR format, season/episode parsed from the release name.
   // Built as {col, val} pairs with every value bound as a parameter, so the
-  // UPDATE and INSERT paths share one code path and the bind count always
+  // INSERT and DO UPDATE arms share one code path and the bind count always
   // matches the placeholder count (a literal like 'release_name' is a bound
   // value, never inlined SQL).
   const extra: { col: string; val: string | number | null }[] = [];
@@ -111,37 +88,55 @@ async function upsertTitle(env: Env, title: NonNullable<InternalUpdate["title"]>
     extra.push({ col: "hdr_format", val: title.hdrFormat });
   }
 
-  if (existing) {
-    if (extra.length === 0) {
-      await env.DB.prepare("UPDATE titles SET releases = ?, kind = ? WHERE id = ?")
-        .bind(JSON.stringify(releases), kind, existing.id)
-        .run();
-    } else {
-      await env.DB.prepare(
-        `UPDATE titles SET releases = ?, kind = ?, ${extra.map((e) => `${e.col} = ?`).join(", ")} WHERE id = ?`,
-      )
-        .bind(JSON.stringify(releases), kind, ...extra.map((e) => e.val), existing.id)
-        .run();
-    }
-    return existing.id;
+  // v12 fix: the old SELECT-then-INSERT raced between concurrent job runners —
+  // two runners could both see "no row" and both INSERT, one dying on the
+  // UNIQUE(name,year) constraint (the whole /internal/job-update call 500'd).
+  // One atomic INSERT … ON CONFLICT(name,year) DO UPDATE instead; the row id
+  // (fresh or existing) comes back via RETURNING. Releases are merged in a
+  // second step below — deliberately NOT inside the DO UPDATE, so a racing
+  // loser cannot clobber the winner's stored releases with its own empty read.
+  const id = crypto.randomUUID();
+  const cols = extra.map((e) => e.col);
+  const row = await env.DB.prepare(
+    `INSERT INTO titles (id, name, year, kind, releases, created_at${cols.length ? `, ${cols.join(", ")}` : ""})
+     VALUES (?, ?, ?, ?, ?, ?${", ?".repeat(cols.length)})
+     ON CONFLICT(name, year) DO UPDATE SET kind = excluded.kind${extra.length ? `, ${extra.map((e) => `${e.col} = excluded.${e.col}`).join(", ")}` : ""}
+     RETURNING id`,
+  )
+    .bind(id, name, year, kind, "[]", Date.now(), ...extra.map((e) => e.val))
+    .first<{ id: string }>();
+  const titleId = row?.id ?? "";
+  if (!titleId) return "";
+
+  // Merge this job's releases into the row that now certainly exists
+  // (read-merge-write — the same last-writer-wins semantics the old UPDATE
+  // path had, minus the UNIQUE(name,year) crash on the insert arm).
+  const stored = await env.DB.prepare("SELECT releases FROM titles WHERE id = ?")
+    .bind(titleId)
+    .first<{ releases: string }>();
+  let releases: ReleaseJSON[] = [];
+  try {
+    const parsed = JSON.parse(stored?.releases ?? "[]");
+    if (Array.isArray(parsed)) releases = parsed as ReleaseJSON[];
+  } catch {
+    releases = [];
   }
 
-  const id = crypto.randomUUID();
-  if (extra.length === 0) {
-    await env.DB.prepare(
-      "INSERT INTO titles (id, name, year, kind, releases, created_at) VALUES (?, ?, ?, ?, ?, ?)",
-    )
-      .bind(id, name, year, kind, JSON.stringify(releases), Date.now())
-      .run();
-  } else {
-    await env.DB.prepare(
-      `INSERT INTO titles (id, name, year, kind, releases, created_at, ${extra.map((e) => e.col).join(", ")})
-       VALUES (?, ?, ?, ?, ?, ?${", ?".repeat(extra.length)})`,
-    )
-      .bind(id, name, year, kind, JSON.stringify(releases), Date.now(), ...extra.map((e) => e.val))
-      .run();
+  for (const r of title.releases ?? []) {
+    if (!r.releaseName) continue;
+    const idx = releases.findIndex(
+      (x) => x.releaseName === r.releaseName && (x.infohash ?? "") === (r.infohash ?? ""),
+    );
+    if (idx === -1) releases.push(r);
+    else releases[idx] = { ...releases[idx], ...r }; // UPDATE 13: re-acquiring a
+    // release refreshes file / hasSubtitle / tracks instead of leaving the
+    // stale row behind (the old skip-if-dupe could never update a release).
   }
-  return id;
+
+  await env.DB.prepare("UPDATE titles SET releases = ? WHERE id = ?")
+    .bind(JSON.stringify(releases), titleId)
+    .run();
+  return titleId;
 }
 
 export async function handleInternalUpdate(req: Request, env: Env, execCtx?: ExecutionContext): Promise<Response> {

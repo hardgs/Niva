@@ -16,6 +16,250 @@ All notable changes to Niva are documented here. Format follows
 
 ## Unreleased
 
+### v15 — UI round: trailers, smart thumbnails, episodes UX, desktop client unification
+
+#### Trailer ("thriller") support — checked the API first, then built it
+- **No metadata upstream (IMDb suggestion, TVMaze, OMDb) exposes trailers
+  keylessly** — that is why the catalog never had the field. The keyless
+  path that works is YouTube's own results page: it embeds a full
+  `ytInitialData` JSON a plain fetch can read (live-verified this round,
+  `scripts/probe-trailer.mjs`: Breaking Bad / Shawshank / Dune all resolve
+  to real trailers; oEmbed title checks confirm the picks).
+- **`backend/src/lib/trailer.ts`** resolves `<title> <year> official
+  trailer` → a video id. Ranking prefers official trailers, demotes
+  spin-off MOVIE trailers on series pages (the live check once picked the
+  El Camino trailer for Breaking Bad) and season trailers on movie pages,
+  and never lets recaps/reviews/reactions/channel trailers win. Success
+  caches in D1 for 7 days; failures negative-cache 6 h; never throws.
+- **`CatalogDetails.trailer_id`** (wire field 19) carries it to every
+  client. The catalog page grows a **Trailer button** → an in-app modal
+  with the youtube-nocookie embed (16:9, `rel=0`, playsinline), ESC /
+  backdrop / ✕ close (closing kills the iframe, so playback stops), and
+  an "Open on YouTube" escape hatch. Both native CSPs now allow
+  `frame-src https://www.youtube-nocookie.com …`; the PWA serves no CSP.
+  Empty id ⇒ the button simply doesn't render (fail-soft everywhere).
+
+#### Good thumbnail choosing (responsive, per-slot, resilient)
+- **Posters**: poster tiles take IMDb's 420 px render with a
+  420/700/1280 `srcset` ladder + per-slot `sizes` — the browser downloads
+  exactly what the slot needs; heroes/backdrops take the 1280 px render so
+  wide crops never look soft. The old hero bug (it sent `posterUrl` that
+  `catalogArt` ignored and upscaled the 420 px tile art to full-bleed) is
+  gone.
+- **Episode stills**: `CatalogEpisode.image_full` (wire field 9) rides
+  along with TVMaze's original ~680 px still; rows load the 210 px medium
+  and let hi-DPI screens pick the original via `srcset`
+  (`210w/680w`, slot-sized).
+- **Resilience**: every artwork `<img>` (catalog, library, search,
+  episodes) fails soft — a dead IMDb/TVMaze link removes itself and the
+  gradient + initials placeholder stays the only layer. No broken-image
+  icons, ever.
+- **"My list" tiles finally show artwork**: `ListWanted` enriches items
+  from the verified seed (`poster`, `kind` — wire fields 5/6, zero extra
+  upstream calls), with the cached BrowseCatalog rows as client-side
+  fallback.
+
+#### Episodes + responsive/UX fixes (PWA and both native clients)
+- **Progressive episode list**: giant seasons render the first 24 rows +
+  a "Show all N Episodes" button — a 200-episode anime run no longer
+  paints 200 DOM rows in the Android WebView (verified: 24 → 30 live).
+- **Season tabs scroll, never wrap** — a 30-season show stays one
+  sideways-scrollable row instead of a wall of pills.
+- **Episode rows**: human air dates ("Jan 3, 2008"), an **Upcoming** chip
+  for unaired episodes, and the still itself is clickable/keyboardable →
+  opens the v14 smart release picker.
+- **Hero overlay** got a faint top scrim + dimmed placeholder initials —
+  bright artwork no longer fights the title or ghosts through the chips.
+- **Release picker**: sticky header — the close button no longer
+  disappears below the fold while scrolling long release lists on phones;
+  touch targets ≥36 px.
+- **Service worker** cache version bumped (v15) so installed PWAs pick
+  the new shell up.
+
+#### Desktop client unification (real bug found by the UI audit)
+- **The desktop app was serving a stale, diverged UI**: sync-ui.mjs wrote
+  `clients/desktop/ui-src` while `tauri.conf.json` served `ui-dist` — a
+  pre-catalog rewrite frozen at 2026-12-21, missing the v10 catalog, v14
+  smart episode search and every fix since. `frontendDist` now points at
+  the synced `ui-src`, the stale `ui-dist/` is deleted, and sync-ui.mjs
+  ships `connect.html` to BOTH native bundles (the shared app.js redirects
+  to it on boot when no backend address is stored).
+- **Desktop playback = mpv (with fallback)**: the shared player detects
+  the desktop shell (Tauri without the NivaAndroid bridge) and hands the
+  signed stream URL to `play_with_options` — resume position included,
+  and the Rust background IPC thread keeps the server-side watch position
+  in sync. mpv missing → toast + in-webview `<video>` fallback;
+  "Play in this window instead" pins the webview path for the session.
+- Cross-codec parity fixtures added for the new fields
+  (`scripts/proto-cross.mjs` ⇄ `core/src/proto.rs` `cross_worker_hex`) —
+  TS and Rust produce identical bytes for `trailerId`/`imageFull`/Wanted
+  posters.
+- Verified: backend vitest 171 tests (15 new trailer tests), `tsc
+  --noEmit` clean, `cargo test` 24 green, visual-check 25 desktop + 6 new
+  390×844 mobile route checks with zero page errors, trailer modal +
+  season tabs + Show-all interactions driven live with Playwright.
+
+### v14 — smart episode search + Torlock & The Black Hole Bay
+
+#### Smart searcher: click an episode, see only that episode
+- **`SearchTitles` grew an episode mode.** `season` + `episode` (plus
+  `title`, `year`, `imdbId`, `airDate`, `absolute`) switch it on; plain
+  clients that only send a query string get it too — `splitQueryEpisode`
+  pulls `s01e02` / `1x05` / trailing `s01` tokens out of the query itself,
+  so even the desktop search box is filtered.
+- **The pattern engine** (`backend/src/adapters/episodes.ts`) understands
+  the whole release-name vocabulary, not just `SxxEyy`: `S01.E05`/`S01 E05`
+  variants, multi-episode files (`S01E05-E08` → the clicked episode inside a
+  range), `1x05`, `Season 2 Episode 5` word forms, bare `E05`/`Episode 5`
+  markers, season packs (`S01`, `Season 3`, `Complete First Season`), whole-
+  series packs (`S01-S05`, `Complete Series`), date-based dailies
+  (`2026.12.21` / `12-21-2026`, matched against the episode airdate), anime
+  absolute numbering (`[Group] Show - 12v2 [1080p]`, `.-.12.`, `Show #12` —
+  matched against the client-computed absolute number) and specials
+  (`S00E05`, `OVA`, `Special 5`). Guarded against look-alikes: `1920x1080`,
+  `x264/x265`, `AAC2.0`, `.2013.` years, `S.W.A.T`, `Se7en`, `10bit`.
+- **Title safety**: the wanted show title must appear in the release's title
+  region (ordered token subsequence, diacritic-folded) — "The Bad Guys
+  *Breaking In* S01E02" can never match a "Breaking Bad" click.
+- **The response splits**: `ReleaseList.releases` = exact-episode files
+  (each stamped `season`/`episode`/`match` = exact|range|absolute|date|
+  special|season), `ReleaseList.packs` = season packs that CONTAIN the
+  episode (max 8, labeled). The picker (all three webview clients) shows
+  matches first, a "Season packs that include this episode" shelf, and —
+  when nothing matched — a one-tap "Search without the episode filter".
+  Subtitle-only torrents (.srt/.ass) are dropped from acquisition results.
+- **Verified live end-to-end** (`scripts/probe-episode.mjs`, the same fan-out
+  the RPC uses minus D1 caching): Breaking Bad S01E02 — 95 merged rows in,
+  21 exact releases out + 27 packs correctly split (wrong-show/wrong-episode
+  rows all dropped); Hotaru no Yomeiri S01E04 — mixed seasonal (S01E04) AND
+  absolute (`- 04`) fansub releases both matched and labeled.
+
+#### Two new indexers (both live-verified, parallel, fail-soft)
+- **Torlock** (`adapters/torlock.ts`) — the official Torznab API
+  (`torlock.com/torznab/api`, keyless; the HTML site and old JSON/feed hosts
+  are Cloudflare-walled but the Torznab path answers datacenter fetches).
+  Generic `t=search`, structured `t=tvsearch&q&season&ep&cat=5000`, up to 100
+  items with seeders/leechers/infohash attrs. 18 sources now, one response.
+- **The Black Hole Bay** (`adapters/blackholebay.ts`) — the
+  `theblackholebay.lol` public JSON aggregator (`/api/search`, category 200,
+  120 req/min): it fans out to live indexers + its local index + DHT and
+  returns hash/magnet/seeders/size directly. Season tokens (`S01`) narrow
+  upstream per its docs; our filter stays the authority.
+- `SearchOpts` grew `title` / `imdbId` / `airDate` / `absolute` (all optional,
+  hashed into the search cache key); structured endpoints (torlock tvsearch,
+  newznab season/ep, torrentio `tt:s:e`) consume them. 37 new vitest cases
+  (pattern fixtures, title safety, both new parsers); vitest now 156 green.
+
+#### Android — the `build.gradle.kts:17` deprecation is gone
+- `android-patch.mjs` step 7: the generated app module is migrated from the
+  deprecated `android { }` accessor (`fun Project.android(configure:
+  Action<BaseAppModuleExtension>)` — the exact CI warning) to the AGP 9 DSL
+  `configure<com.android.build.api.dsl.ApplicationExtension> { … }`. The
+  swap is type-based, so it works with `android.newDsl=false`, which MUST
+  stay for the upstream tauri/opener modules (their warnings are upstream
+  noise until Tauri v3). Guarded + idempotent; old templates that embed
+  `kotlinOptions` inside the android block are left untouched.
+
+#### Contract
+- `SearchTitlesRequest` +2..8, `Release` +13..15, `ReleaseList` +2
+  (`packs`) — additive, schema-driven from `wire.json`, so both codecs
+  (Worker TS, Rust core) and every older client keep working; `cross_worker_hex`
+  pins the new bytes on both sides.
+
+### v12 — protobuf transport, native-core routing, indexer fleet, correctness sweep
+
+#### Protobuf over HTTPS (the wire contract)
+- **The Rust core now speaks binary protobuf** (`core/src/proto.rs`, new):
+  a dependency-free proto3 codec driven by `proto/niva/v1/wire.json`, sharing
+  the Worker's codec contract (`backend/src/rpc/proto.ts`). Every
+  `niva.v1.Api` call from native clients goes out as
+  `content-type: application/proto` and is decoded from `application/proto`
+  answers. Byte-for-byte parity with the Worker codec is enforced by
+  `scripts/proto-cross.mjs` + the `cross_worker_hex` test (fixed hex fixtures).
+- **The webview never talks to the Worker directly anymore.** Both native
+  shells route ALL RPC/REST/auth through the local Rust core via Tauri IPC:
+  `niva_call` (protobuf RPC, auto-refresh on 401, returns the rotated token
+  pair), `niva_rest` (JSON REST passthrough incl. raw-text bodies like CSV
+  imports), `niva_refresh`. The shared UI gained a full Tauri transport
+  branch (`rpcViaCore`, REST shim, header-based refresh, RT storage); the
+  mobile app boots the real app from local assets and `connect.html` stays
+  local — `sync-ui.mjs` no longer replaces `index.html`.
+- **Contract sync**: `niva.proto` had drifted from `wire.json`/handlers in
+  ~30 places (11 wrong response types, 13 missing fields, `map` vs `json`,
+  SharedPlaylist collision). `niva.proto` now matches the wire schema
+  field-for-field (snake_case, numbers preserved); both sides gained
+  `UpdateWatchPositionRequest.batch = 11` and `WatchPositionResult.batch = 4`
+  so the offline queue flush works in binary mode; the `WatchJob` WebSocket
+  envelope is documented; docs corrected to 52 unary RPCs.
+- Worker codec fix: repeated strings now encode every element (empty strings
+  included) — the old behavior silently shrank lists.
+
+#### Backend correctness (17 confirmed bugs fixed)
+- **`POST /api/refresh` never delivered rotated cookies** (array spread into
+  headers → no `set-cookie`; web sessions died after ~15 min). Fixed by
+  appending each cookie.
+- **Second signup always 500'd**: `users.email` had a plain UNIQUE index but
+  password accounts all bind `email=''`. New migration
+  `0011_fix_email_unique.sql` (partial unique index on non-empty emails).
+- Profile reports stored the public *username* as `targetId`, so auto-hide
+  and admin resolve never matched — resolved server-side now.
+- `upsertTitle` SELECT-then-INSERT race → atomic `INSERT … ON CONFLICT …
+  RETURNING`; `SetProfileVisibility` requires `visibility`; admin token
+  compares are timing-safe; malformed JSON bodies no longer 500 on
+  `/api/cleanup` and the Trakt webhook; WS hub change-detection no longer
+  defeated by its own timestamp; CORS preflight allows PUT (offline flush);
+  connect-error logs carry the real HTTP status; expired `session_handoffs`
+  swept nightly; dead `/api/new-this-week` cache entry removed; the
+  parents-guide gate fails OPEN for standard profiles on unknown data (1 h
+  negative cache) while kids profiles still fail CLOSED (the old upstream,
+  imdbapi.dev, no longer resolves); `npm run typecheck` fixed (`module:
+  ESNext` + JSON import attribute + tuple cast); stale PIN-iteration test
+  assertion updated; Knaben-only search fallback can no longer fail the RPC.
+- **`/stream` with unknown size served 416 for every Range** — unknown-size
+  files now stream as full-body 200s instead of breaking playback/seek.
+
+#### Torrent indexers — more sources, parallel, verified
+- 12 existing adapters hardened (knaben no-throw, 1337x resolves real magnets
+  from detail pages and drops fake-hash rows, TorrentGalaxy seed classes,
+  LimeTorrents hash/mirror handling, SolidTorrents both API envelopes, nyaa
+  decimal sizes, archive.org exact `info` dict slicing for BTIH, knaben
+  quality detection, IMDb id year guard, sha-256 search-cache keys).
+- **4 new live-verified adapters**: Torrentio (Stremio addon JSON, movie +
+  series), Tokyo Tosho (RSS, base32 BTIH decoding), BitSearch, TheRARBG
+  (detail-page magnets). 12 more candidates were probed live and skipped
+  rather than shipped blind (CF walls / dead domains).
+- `scripts/test-indexers.mjs` (the harness the adapter comments referenced
+  but that never existed): parallel allSettled fan-out over every adapter
+  with per-adapter timeouts and a live probe table. 27 new parser tests;
+  vitest now 119 green.
+
+#### Native clients
+- **Desktop**: every long command (`watch_job`, downloads, RPC) is now async
+  + `spawn_blocking` — a 1 h job watch no longer freezes the whole window;
+  `open_in_browser` uses `tauri-plugin-opener` (the old `cmd /c start` was
+  command-injection-prone); `--bandwidth` (not an mpv option — it killed
+  playback) replaced with `--stream-lavf-o=limit_rate`; `watch_job` carries
+  the refresh token so hour-long watches survive access-token rotation.
+- **Desktop UI**: RPC/admin REST/login/health all route through the core;
+  GetStreamToken URLs are used as-is (the old double `state.server` prefix
+  broke inline playback AND every download); title dialog close stops audio.
+- **Android**: `android-patch.mjs` now also sanitizes the generated
+  `gradle.properties` (drops the deprecated `android.proguard.failOnMissingFiles`
+  override and documents why `android.builtInKotlin` / `android.newDsl` must
+  stay until Tauri v3 — the AGP 9 deprecation warnings in CI), creates the
+  defensive `consumer-rules.pro`, restores `enableEdgeToEdge`, and
+  PlayerActivity gained audio-focus, headphone-unplug handling and an error
+  toast instead of a silent black screen. `release.yml` builds the two ABIs
+  sequentially (the parallel builds stalled on cargo's file lock).
+- Both shells set a real CSP (previously `null`); the PWA download flow
+  persists progress/status correctly (it was a no-op save), streams into the
+  Cache API instead of buffering whole files in RAM, fixes the queued-title
+  mixup, and disables itself cleanly inside the ExoPlayer webview; player.js
+  listeners are aborted per playback session (no more cross-title history
+  corruption); media cache is wiped on sign-out; `sw.js` dead branch removed
+  with quota-safe `cache.put`; missing i18n keys added.
+
+
 ## v10 — the IMDb catalog IS the library (2026-12-21)
 
 ### Added — Netflix-style catalog on IMDb data (the product core)

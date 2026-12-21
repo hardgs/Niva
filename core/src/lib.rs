@@ -2,7 +2,8 @@
 //!
 //! Mirrors the Worker-side algorithms so every client computes identical
 //! results:
-//! - [`connect`]    Connect-JSON client for niva.v1.Api (+ token refresh)
+//! - [`proto`]      protobuf (proto3) wire codec driven by proto/niva/v1/wire.json
+//! - [`connect`]    protobuf-over-HTTPS Connect client for niva.v1.Api (+ token refresh)
 //! - [`downloader`] multi-connection Range downloader with `.part` resume
 //! - [`cache`]      SQLite cache index with LRU eviction
 //! - [`sync`]       last-write-wins merge for favorites / history
@@ -16,6 +17,7 @@ pub mod cache;
 pub mod connect;
 pub mod downloader;
 pub mod offline;
+pub mod proto;
 pub mod scoring;
 pub mod subtitle;
 pub mod sync;

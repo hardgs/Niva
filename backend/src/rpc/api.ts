@@ -14,6 +14,8 @@ import {
 } from "./connect";
 import { searchReleases, type CandidateRelease } from "../search/knaben";
 import { searchAllSources, type MergedResult } from "../adapters";
+import { filterEpisodeResults, splitQueryEpisode } from "../adapters/episodes";
+import type { SearchOpts } from "../adapters/types";
 import { dispatchJob } from "../jobs/pipeline";
 import { signStreamToken } from "../stream";
 import { isDriveAdmin } from "../drive";
@@ -75,6 +77,19 @@ function parseReleases(raw: unknown): ReleaseJSON[] {
   }
 }
 
+/** titles.aliases is a JSON array of STRINGS (alternate/localized titles).
+ *  v12 fix: it used to go through parseReleases (a Release-object parser)
+ *  with a double cast — misleading at best; now parsed as string[]. */
+function parseStringArray(raw: unknown): string[] {
+  if (typeof raw !== "string" || raw.length === 0) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.map((s) => String(s)) : [];
+  } catch {
+    return [];
+  }
+}
+
 export interface TrackJSON {
   /** UPDATE 13 — one extracted track file (stream copy, no transcode). */
   kind: "video" | "audio" | "subtitle";
@@ -127,7 +142,7 @@ function toTitleJSON(row: Record<string, unknown>) {
     imdbId: row.imdb_id ? String(row.imdb_id) : "",
     mpaa: String(row.mpaa ?? ""),
     runtimeMinutes: Number(row.runtime_minutes ?? 0),
-    aliases: parseReleases(row.aliases) as unknown as string[],
+    aliases: parseStringArray(row.aliases),
     followed: Number(row.followed ?? 0) === 1,
     leavingSoonAt: row.leaving_soon_at ? Number(row.leaving_soon_at) : null,
     parsedSeason: row.parsed_season ? Number(row.parsed_season) : null,
@@ -156,6 +171,13 @@ function toJobJSON(row: Record<string, unknown>) {
     createdAt: Number(row.created_at),
     updatedAt: Number(row.updated_at),
   };
+}
+
+// v12: exported so the WS hub and the /api/jobs fallback emit the SAME shape
+// as the ListJobs/GetJob RPCs (the pre-v12 raw rows broke the PWA jobs page:
+// cancellable / releaseName / updatedAt all read the wrong keys).
+export function jobRowToProtoJSON(row: Record<string, unknown>): Record<string, unknown> {
+  return toJobJSON(row);
 }
 
 function toReleaseJSON(r: CandidateRelease): ReleaseJSON {
@@ -318,27 +340,69 @@ function registerApiRoutes(): void {
 
   unary("SearchTitles", async (c) => {
     const query = requireStr(c.body, "query");
-    // Multi-indexer merge (UPDATE 9): knaben + yts + torrentgalaxy + 1337x
-    // (+ newznab when flag_usenet_enabled), deduped, scored with the source
-    // confirmation bonus. One dead indexer fails soft to [].
-    const merged: MergedResult[] = await searchAllSources(c.env, query, {}, c.execCtx).catch(() => []);
-    if (merged.length > 0) {
-      return {
-        releases: merged.map((m) => ({
-          releaseName: m.releaseName,
-          source: m.sources.join("+"),
-          sizeBytes: m.sizeBytes,
-          seeders: m.seeders,
-          magnet: m.magnetOrUrl,
-          infohash: m.infoHash,
-          score: m.score,
-          reasons: m.reasons,
-        })),
-      };
+    // Smart episode mode (v14): season+episode (explicit fields OR tokens
+    // found inside the query — "Show s01e02" — so plain search boxes get the
+    // same filter) turns on the episode filter: every release name is parsed
+    // and only releases that really contain the episode survive; season packs
+    // that contain it are returned separately in `packs`.
+    const qSplit = splitQueryEpisode(query);
+    const wantTitle = getStr(c.body, "title", "title_name") || qSplit.title || "";
+    let season = Math.trunc(getNum(c.body, "season", 0) || 0);
+    let episode = Math.trunc(getNum(c.body, "episode", 0) || 0);
+    if (!season && qSplit.season != null) season = qSplit.season;
+    if (!episode && qSplit.episode != null) episode = qSplit.episode;
+    const year = Math.trunc(getNum(c.body, "year", 0) || 0);
+    const imdbId = getStr(c.body, "imdbId", "imdb_id") || "";
+    const airDate = getStr(c.body, "airDate", "air_date") || "";
+    const absolute = Math.trunc(getNum(c.body, "absolute", 0) || 0);
+    const episodeMode = season > 0 || episode > 0;
+    const opts: SearchOpts = {
+      ...(episodeMode ? { season: season || undefined, episode: episode || undefined } : {}),
+      ...(wantTitle ? { title: wantTitle } : {}),
+      ...(year ? { year } : {}),
+      ...(imdbId ? { imdbId } : {}),
+      ...(airDate ? { airDate } : {}),
+      ...(absolute ? { absolute } : {}),
+    };
+
+    const merged: MergedResult[] = await searchAllSources(c.env, query, opts, c.execCtx).catch(() => []);
+    const toRelease = (m: MergedResult & { match?: string; label?: string }) => ({
+      releaseName: m.releaseName,
+      source: m.sources.join("+"),
+      sizeBytes: m.sizeBytes,
+      seeders: m.seeders,
+      magnet: m.magnetOrUrl,
+      infohash: m.infoHash,
+      score: m.score,
+      reasons: m.reasons,
+      ...(m.match ? { season: m.season ?? 0, episode: m.episode ?? 0, match: m.match } : {}),
+    });
+
+    if (merged.length === 0) {
+      if (episodeMode) return { releases: [], packs: [] };
+      // Fallback: the original Knaben-only path (also used by tests). Knaben
+      // already degrades to [] on failure; belt-and-braces so an outage here can
+      // never fail the whole RPC.
+      const candidates = await searchReleases(query).catch(() => []);
+      return { releases: candidates.map(toReleaseJSON) };
     }
-    // Fallback: the original Knaben-only path (also used by tests).
-    const candidates = await searchReleases(query);
-    return { releases: candidates.map(toReleaseJSON) };
+
+    if (!episodeMode) {
+      return { releases: merged.map((m) => toRelease(m)) };
+    }
+
+    // Episode mode: strict smart filter — title-safe, pattern-parsed.
+    const { releases, packs } = filterEpisodeResults(merged, {
+      title: wantTitle || query,
+      ...(season ? { season } : {}),
+      ...(episode ? { episode } : {}),
+      ...(airDate ? { airDate } : {}),
+      ...(absolute ? { absolute } : {}),
+    });
+    return {
+      releases: releases.slice(0, 25).map((r) => toRelease({ ...r.row, match: r.match })),
+      packs: packs.slice(0, 8).map((r) => toRelease({ ...r.row, match: "pack" })),
+    };
   });
 
   // ---- jobs ----------------------------------------------------------------

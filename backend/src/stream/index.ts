@@ -104,10 +104,15 @@ export async function handleStream(req: Request, env: Env, url: URL): Promise<Re
     .first<{ drive_id: string; size: number }>();
   if (!row) return connectErrorResponse("not_found", "file not found");
   const size = Number(row.size);
+  // Files whose size the runner never reported (drive_files.size defaults 0)
+  // cannot do range math — every Range header would parse as invalid against
+  // size 0 and answer 416, killing playback/seek for those files. Serve them
+  // as full-body 200 responses instead.
+  const knownSize = Number.isFinite(size) && size > 0;
 
   const rangeHeader = req.headers.get("range");
   let range: RangeSpec | null = null;
-  if (rangeHeader) {
+  if (knownSize && rangeHeader) {
     const parsed = parseRange(rangeHeader, size);
     if (parsed === "invalid") {
       return new Response(null, {
@@ -121,11 +126,15 @@ export async function handleStream(req: Request, env: Env, url: URL): Promise<Re
   const ext = file.split(".").pop()?.toLowerCase() ?? "";
   const headers = new Headers();
   headers.set("content-type", MIME[ext] ?? "application/octet-stream");
-  headers.set("accept-ranges", "bytes");
+  if (knownSize) headers.set("accept-ranges", "bytes");
   headers.set("etag", `"${row.drive_id}-${size}"`);
   headers.set("cache-control", "private, max-age=3600");
-  headers.set("content-length", String(range ? range.end - range.start + 1 : size));
-  if (range) headers.set("content-range", `bytes ${range.start}-${range.end}/${size}`);
+  if (range) {
+    headers.set("content-length", String(range.end - range.start + 1));
+    headers.set("content-range", `bytes ${range.start}-${range.end}/${size}`);
+  } else if (knownSize) {
+    headers.set("content-length", String(size));
+  }
   const status = range ? 206 : 200;
 
   if (req.method === "HEAD") return new Response(null, { status, headers });

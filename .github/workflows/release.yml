@@ -190,13 +190,20 @@ jobs:
       - name: Patch Android app (ExoPlayer bridge)
         run: node scripts/android-patch.mjs
 
-      - name: Build APKs (arm64 + armv7)
+      - name: Build APKs (arm64 + armv7, serial)
         run: |
           VER="${TAG#v}"
           # Tauri's CLI takes short ABI names (aarch64 | armv7 | i686 | x86_64),
           # NOT Rust triples. (v11 fix: "aarch64-linux-android" is rejected.)
+          # (v12 fix: build the two ABIs in SEPARATE, sequential invocations —
+          # one invocation with two targets used to run two Gradle builds in
+          # parallel, and both cargo processes stalled on
+          # "Blocking waiting for file lock on build directory".)
           npx --yes @tauri-apps/cli@^2 android build --apk \
-            --target aarch64 --target armv7 \
+            --target aarch64 \
+            --config "{\"version\":\"$VER\"}"
+          npx --yes @tauri-apps/cli@^2 android build --apk \
+            --target armv7 \
             --config "{\"version\":\"$VER\"}"
         working-directory: clients/mobile
 

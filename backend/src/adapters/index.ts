@@ -1,9 +1,24 @@
-// Multi-indexer merge (UPDATE 9a).
+// Multi-indexer merge (UPDATE 9a, extended in v12/v13/v14).
 //
-// Sources: knaben (primary, existing), yts, torrentgalaxy, 1337x + newznab
-// (flag-gated). Dedup: by info_hash first, then by
-// (imdb_id, season, episode, quality, codec). Seeders/leechers take the max
-// across sources; all sources are kept on the merged entry for health.
+// Sources — ALL searched in parallel (Promise.allSettled), every one fail-soft
+// (a dead/blocked indexer returns [] and never breaks the search):
+//   knaben (primary, JSON)      yts (JSON)          torrentgalaxy (HTML)
+//   1337x (HTML)               newznab (Usenet, flag-gated)
+//   nyaa (RSS, anime/media — live-verified 2026-12-22)
+//   archiveorg (Internet Archive torrents — advancedsearch + metadata,
+//              .torrent → SHA-1 BTIH fallback)
+//   thepiratebay (apibay.org JSON)   eztv (official JSON API)
+//   btdig (DHT search, HTML)         solidtorrents (JSON API)
+//   limetorrents (HTML)
+//   torrentio (Stremio addon JSON, IMDb-only — live-verified 2026-12-23)
+//   tokyotosho (RSS search, anime — live-verified 2026-12-23)
+//   bitsearch (HTML — live-verified 2026-12-23)
+//   therarbg (HTML + detail-page magnets — live-verified 2026-12-23)
+//   torlock (official Torznab API, tvsearch season/ep params — live-verified 2026-12-22)
+//   blackholebay (theblackholebay.lol public JSON aggregator — live-verified 2026-12-22)
+// Dedup: by info_hash first, then by (imdb_id, season, episode, quality,
+// codec). Seeders/leechers take the max across sources; all sources are kept
+// on the merged entry for health. 18 sources, one response, ~10s ceiling.
 //
 // Scoring extends the existing Niva formula (0.40 HEVC + 0.25 1080p +
 // 0.20 seeders + 0.15 size) with +0.05 per additional confirming source
@@ -14,11 +29,25 @@ import { scoreRelease, searchReleases } from "../search/knaben";
 import { imdbSuggest } from "../lib/meta";
 import { parseSeasonEpisode } from "../search/local";
 import { getOrFetch } from "../lib/cache";
+import { sha256Hex } from "../util";
 import { ytsAdapter } from "./yts";
 import { torrentGalaxyAdapter } from "./torrentgalaxy";
 import { leetAdapter } from "./1337x";
 import { makeNewznabAdapter } from "./newznab";
-import { b64u, enc } from "../util";
+import { nyaaAdapter } from "./nyaa";
+import { archiveOrgAdapter } from "./archiveorg";
+import { pirateBayAdapter } from "./piratebay";
+import { eztvAdapter } from "./eztv";
+import { btdigAdapter } from "./btdig";
+import { solidTorrentsAdapter } from "./solidtorrents";
+import { limeTorrentsAdapter } from "./limetorrents";
+import { torrentioAdapter } from "./torrentio";
+import { tokyoToshoAdapter } from "./tokyotosho";
+import { bitSearchAdapter } from "./bitsearch";
+import { rarbgAdapter } from "./therarbg";
+import { torlockAdapter } from "./torlock";
+import { blackHoleBayAdapter } from "./blackholebay";
+import { detectCodec, detectHdr, detectQuality } from "./types";
 import type { NormalizedResult, SearchOpts, SourceAdapter } from "./types";
 
 export interface MergedResult extends NormalizedResult {
@@ -84,9 +113,9 @@ function knabenAsAdapter(): SourceAdapter {
           season: opts.season ?? se.season,
           episode: opts.episode ?? se.episode,
           year: 0,
-          quality: /\b1080p\b/i.test(c.releaseName) ? "1080p" : "",
-          codec: /hevc|x\s?265/i.test(c.releaseName) ? "h265" : "",
-          hdr: /hdr|dolby\.?vision/i.test(c.releaseName),
+          quality: detectQuality(c.releaseName),
+          codec: detectCodec(c.releaseName),
+          hdr: detectHdr(c.releaseName),
           sizeBytes: c.sizeBytes,
           seeders: c.seeders,
           leechers: 0,
@@ -99,7 +128,10 @@ function knabenAsAdapter(): SourceAdapter {
   };
 }
 
-/** Resolve missing imdb ids via IMDb Suggestion (cached). */
+/** Resolve missing imdb ids via IMDb Suggestion (cached). A suggestion is
+ *  trusted only when its year matches the row's year within ±1 — or when the
+ *  row has no year at all (0). Assigning on a wild year mismatch mislabels
+ *  releases ("Movie 2018" → a 2004 re-release) and pollutes dedup keys. */
 async function resolveImdbIds(env: Env, results: MergedResult[], execCtx?: ExecutionContext): Promise<void> {
   const need = results.filter((r) => !r.imdbId).slice(0, 10);
   for (const r of need) {
@@ -107,9 +139,7 @@ async function resolveImdbIds(env: Env, results: MergedResult[], execCtx?: Execu
     if (!cleaned) continue;
     try {
       const suggestions = await imdbSuggest(env, cleaned, execCtx);
-      if (suggestions.length > 0 && Math.abs(suggestions[0].year - r.year) <= 1) {
-        r.imdbId = suggestions[0].imdbId;
-      } else if (suggestions.length > 0) {
+      if (suggestions.length > 0 && (r.year === 0 || Math.abs(suggestions[0].year - r.year) <= 1)) {
         r.imdbId = suggestions[0].imdbId;
       }
     } catch {
@@ -124,12 +154,46 @@ export async function searchAllSources(
   opts: SearchOpts = {},
   execCtx?: ExecutionContext,
 ): Promise<MergedResult[]> {
+  // Hash the query (b64u().slice(0,40) collided for long titles). The season/
+  // episode/year/imdb/airDate/absolute opts change the per-source fan-out, so
+  // every present option joins the key; absent ones stay "0" for stability.
+  const queryKey = (await sha256Hex(query)).slice(0, 32);
+  const optsKey = [
+    opts.season ?? 0,
+    opts.episode ?? 0,
+    opts.year ?? 0,
+    opts.title ? (await sha256Hex(opts.title)).slice(0, 8) : 0,
+    opts.imdbId || 0,
+    opts.airDate || 0,
+    opts.absolute ?? 0,
+  ].join(":");
   return getOrFetch(
     env,
-    `v1:search:${b64u(enc.encode(query)).slice(0, 40)}:${opts.season ?? 0}:${opts.episode ?? 0}`,
+    `v1:search:${queryKey}:${optsKey}`,
     3600,
     async () => {
-      const adapters: SourceAdapter[] = [knabenAsAdapter(), ytsAdapter, torrentGalaxyAdapter, leetAdapter, makeNewznabAdapter(env)];
+      // v14: eighteen sources, all in parallel — one dead indexer never
+      // breaks the search (allSettled + fail-soft adapters).
+      const adapters: SourceAdapter[] = [
+        knabenAsAdapter(),
+        ytsAdapter,
+        torrentGalaxyAdapter,
+        leetAdapter,
+        nyaaAdapter,
+        archiveOrgAdapter,
+        pirateBayAdapter,
+        eztvAdapter,
+        btdigAdapter,
+        solidTorrentsAdapter,
+        limeTorrentsAdapter,
+        torrentioAdapter,
+        tokyoToshoAdapter,
+        bitSearchAdapter,
+        rarbgAdapter,
+        torlockAdapter,
+        blackHoleBayAdapter,
+        makeNewznabAdapter(env),
+      ];
       const settled = await Promise.allSettled(adapters.map((a) => a.search(query, opts)));
       const all: NormalizedResult[] = [];
       for (const r of settled) {
@@ -138,7 +202,7 @@ export async function searchAllSources(
       const merged = mergeResults(all).map(scoreMerged);
       await resolveImdbIds(env, merged, execCtx);
       merged.sort((a, b) => b.score - a.score || b.seeders - a.seeders);
-      return merged.slice(0, 25);
+      return merged.slice(0, 30);
     },
     { swr: true, waitUntil: execCtx ? (p) => execCtx.waitUntil(p) : undefined, namespace: "v1:search" },
   );

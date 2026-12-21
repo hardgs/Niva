@@ -429,13 +429,18 @@ input[type="range"] { accent-color: var(--accent); }
   position: absolute; inset: 0; z-index: 2;
   display: flex; flex-direction: column; justify-content: flex-end;
   padding: clamp(1rem, 4cqw, 2.6rem);
-  background: linear-gradient(180deg, rgba(10, 14, 20, 0) 30%, rgba(10, 14, 20, .55) 62%, rgba(10, 14, 20, .94) 100%);
+  /* v15: a faint top scrim too — bright artwork (money piles, deserts) must
+   *  never fight the title; the bottom keeps the strongest darkening. */
+  background: linear-gradient(180deg, rgba(10, 14, 20, .10) 0%, rgba(10, 14, 20, 0) 28%, rgba(10, 14, 20, .55) 62%, rgba(10, 14, 20, .94) 100%);
   gap: .55rem;
 }
 .feature-hero .fh-title {
   font-size: clamp(1.5rem, 1rem + 2.6cqw, 2.7rem); font-weight: 800; letter-spacing: -0.02em;
   text-shadow: 0 2px 18px rgba(0, 0, 0, .55); margin: 0;
 }
+/* Placeholder initials on heroes sit BEHIND the overlay chips — dimmed so
+   they read as texture, not text fighting the metadata pills. */
+.feature-hero .art .art-initial { opacity: .5; }
 .feature-hero .fh-meta { display: flex; flex-wrap: wrap; gap: .45rem; align-items: center; }
 .feature-hero .fh-actions { display: flex; flex-wrap: wrap; gap: .6rem; margin-top: .5rem; }
 .feature-hero .fh-synopsis { color: #c9d4e4; max-width: 62ch; font-size: .95rem; margin: 0; }
@@ -1046,11 +1051,76 @@ a { transition: color var(--t-fast) var(--ease), opacity var(--t-fast) var(--eas
 }
 .ep-row { align-items: flex-start; }
 .ep-summary { max-width: 60ch; font-size: .85rem; }
+/* v15: the still is clickable (opens the release picker) — same affordance
+   as the Play button, with a keyboard-visible focus ring. */
+.ep-row .art-thumb:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.ep-row .btn { flex: none; }
+@media (max-width: 479px) { .ep-row .btn { align-self: stretch; display: inline-flex; } }
+
+/* Season tab strip: scroll, never wrap — a 30-season show stays one row. */
+.tabs-nowrap {
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  max-width: 100%;
+  scrollbar-width: thin;
+  scroll-snap-type: x proximity;
+  -webkit-overflow-scrolling: touch;
+}
+.tabs-nowrap .tab { flex: none; scroll-snap-align: start; }
+
+/* Progressive episode list: centered expand control under the first chunk. */
+.ep-more { display: flex; justify-content: center; padding: .6rem 0 .2rem; }
 
 /* Catalog tiles keep their shelves dense on small screens. */
 @media (max-width: 640px) {
   .art-thumb { width: 108px; }
   .ep-summary { display: none; }
+}
+
+/* ============================== v15 UI round ============================== */
+
+/* In-app trailer modal — the 16:9 iframe dies with the overlay (closing it
+   stops playback). youtube-nocookie keeps Google cookies out of the session. */
+.trailer-modal {
+  width: min(920px, 96vw);
+  padding: 1rem 1.2rem 1.2rem;
+}
+.video-embed {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+  background: #000;
+  border: 1px solid var(--line);
+}
+.video-embed iframe {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  border: 0;
+}
+@media (max-width: 640px) {
+  .trailer-modal { padding: .8rem .9rem .9rem; }
+  .trailer-modal .pop-head h3 { font-size: 1rem; }
+}
+
+/* Release picker: the header stays reachable while scrolling a long list —
+   the close button was below the fold on phones before. */
+.torrent-modal .pop-head {
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  background: var(--panel);
+  padding-bottom: .6rem;
+  margin-bottom: .2rem;
+}
+
+/* Touch targets: shelf tile actions keep the 36px minimum on phones. */
+@media (hover: none) {
+  .tile-slim .tile-actions .btn { min-height: 36px; padding: .4rem .8rem; }
+  .tabs .tab { padding: .5rem 1rem; }
 }
 
 /* the hidden attribute must always win over component display rules */

@@ -9,6 +9,8 @@ import { isEnabled, kvGet, kvPut } from "../lib/kv";
 import { enforceRateLimit } from "../lib/ratelimit";
 import { getOrFetch } from "../lib/cache";
 import { ownProfile } from "./watch";
+import { gateTitle } from "../lib/gate";
+import { jobRowToProtoJSON } from "../rpc/api";
 import { fetchDriveMedia } from "../drive";
 import { uuid } from "../util";
 import { getFlags } from "../lib/kv";
@@ -23,7 +25,9 @@ export async function handleJobsFallback(req: Request, env: Env, url: URL): Prom
   )
     .bind(user.id, since, since)
     .all();
-  return json({ jobs: rows.results ?? [], t: Date.now() }, 200, { "cache-control": "no-store" });
+  // v12: emit the SAME camelCase shape as the ListJobs RPC (raw rows broke
+  // the PWA jobs page: cancellable/releaseName/updatedAt read wrong keys).
+  return json({ jobs: (rows.results ?? []).map((r) => jobRowToProtoJSON(r as Record<string, unknown>)), t: Date.now() }, 200, { "cache-control": "no-store" });
 }
 
 // ------------------------------------------------------------------ handoff (UPDATE 11)
@@ -304,8 +308,9 @@ export async function handleSubtitlePairs(req: Request, env: Env, url: URL): Pro
   const key = `v1:subtitle_pairs:${titleId}:${base}`;
   const cached = await kvGet<{ pairs: { startMs: number; endMs: number; srcText: string; dstText: string }[] }>(env, key);
   if (cached && Array.isArray(cached.pairs)) {
-    // Re-verify ownership before serving the cache.
-    void user;
+    // Permissive by design (matches the stream-token model): subtitle text is
+    // readable by any signed-in user — no per-title ownership check, same as
+    // GetStreamToken. requireUser above is the only gate.
     return json(cached);
   }
 
@@ -341,20 +346,39 @@ export async function handleTranscriptSearch(req: Request, env: Env, url: URL): 
   const sanitized = q.replace(/[^\w\s"*()-]/g, " ").trim();
   if (!sanitized) return json({ hits: [] });
 
-  const rows = await env.DB.prepare(
-    `SELECT tr.title_id, tr.season, tr.episode, tr.start_ms, tr.end_ms, tr.text,
-            snippet(transcripts_fts, 0, '<mark>', '</mark>', '…', 12) AS snippet,
-            t.name, t.imdb_id, t.mpaa
-       FROM transcripts_fts
-       JOIN transcripts tr ON tr.rowid_id = transcripts_fts.rowid
-       LEFT JOIN titles t ON t.id = tr.title_id
-      WHERE transcripts_fts MATCH ?
-      LIMIT 30`,
-  )
-    .bind(sanitized)
-    .all();
-  return json({
-    hits: (rows.results ?? []).map((r) => ({
+  // v12 fix: the sanitizer still lets through malformed MATCH strings
+  // (e.g. `a AND (`), which D1 turns into a 500. Fail soft to [].
+  let rows: { results?: Record<string, unknown>[] };
+  try {
+    rows = await env.DB.prepare(
+      `SELECT tr.title_id, tr.season, tr.episode, tr.start_ms, tr.end_ms, tr.text,
+              snippet(transcripts_fts, 0, '<mark>', '</mark>', '…', 12) AS snippet,
+              t.name, t.imdb_id, t.mpaa
+         FROM transcripts_fts
+         JOIN transcripts tr ON tr.rowid_id = transcripts_fts.rowid
+         LEFT JOIN titles t ON t.id = tr.title_id
+        WHERE transcripts_fts MATCH ?
+        LIMIT 30`,
+    )
+      .bind(sanitized)
+      .all();
+  } catch {
+    return json({ hits: [] });
+  }
+
+  // v12 fix: apply the profile gate — kids/moral profiles now never receive
+  // transcript hits for adult-rated titles (the comment always claimed this).
+  const profile = profileId
+    ? await env.DB.prepare("SELECT kind FROM profiles WHERE id = ? AND user_id = ?").bind(profileId, user.id).first<{ kind: string }>()
+    : null;
+  const kind = profile?.kind ?? "adult";
+  const hits: Record<string, unknown>[] = [];
+  for (const r of rows.results ?? []) {
+    if (kind !== "adult") {
+      const allowed = await gateTitle(env, { id: profileId, kind: kind as "kids" | "moral" }, { imdbId: r.imdb_id ? String(r.imdb_id) : null, mpaa: r.mpaa ? String(r.mpaa) : null });
+      if (!allowed) continue;
+    }
+    hits.push({
       titleId: String(r.title_id),
       name: String(r.name ?? ""),
       season: r.season ?? null,
@@ -363,8 +387,9 @@ export async function handleTranscriptSearch(req: Request, env: Env, url: URL): 
       endMs: Number(r.end_ms ?? 0),
       text: String(r.text ?? ""),
       snippet: String(r.snippet ?? ""),
-    })),
-  });
+    });
+  }
+  return json({ hits });
 }
 
 // ------------------------------------------------------------------ notifications (UPDATE 6n)

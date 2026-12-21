@@ -1,0 +1,16 @@
+import { chromium } from "@playwright/test";
+import { startStubServer } from "./stub-server.mjs";
+const { server, url } = await startStubServer();
+const browser = await chromium.launch();
+const page = await (await browser.newContext({ viewport: { width: 390, height: 844 } })).newPage();
+await page.goto(`${url}/?r=x1#/library`);
+await page.evaluate(() => { location.hash = "#/catalog/tt0903747"; });
+await page.waitForTimeout(900);
+const before = await page.evaluate(() => document.querySelectorAll(".ep-row").length);
+const moreText = await page.evaluate(() => { const b = [...document.querySelectorAll("button")].find((x) => x.textContent.includes("Show all")); return b ? b.textContent.trim() : null; });
+await page.evaluate(() => { const b = [...document.querySelectorAll("button")].find((x) => x.textContent.includes("Show all")); if (b) b.click(); });
+await page.waitForTimeout(400);
+const after = await page.evaluate(() => document.querySelectorAll(".ep-row").length);
+console.log(`rows before: ${before} (button: ${JSON.stringify(moreText)}), after expand: ${after}`);
+await browser.close(); server.close();
+process.exit(before === 24 && after === 30 ? 0 : 1);

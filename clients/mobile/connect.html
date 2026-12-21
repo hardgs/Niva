@@ -20,10 +20,29 @@
 <script>
 var u = document.getElementById("u"), e = document.getElementById("e");
 u.value = localStorage.getItem("niva_server") || "";
+var HAS_TAURI = false;
+try { HAS_TAURI = !!(window.__TAURI__ && window.__TAURI__.core && window.__TAURI__.core.invoke); } catch (x) { /* browser */ }
 function open_(v) {
   if (!/^https?:\/\//i.test(v)) v = "https://" + v;
   try { v = new URL(v).origin; } catch (x) { e.textContent = "Invalid address"; return; }
   e.textContent = "Connecting to " + v + "…";
+  if (HAS_TAURI) {
+    // Native app: stay LOCAL. The Rust core probes the backend (and later
+    // carries ALL traffic as protobuf-over-HTTPS) — the webview never talks
+    // to the backend origin directly.
+    window.__TAURI__.core.invoke("niva_rest", {
+      server: v, method: "GET", path: "/healthz", body: null, access: null,
+    }).then(function (out) {
+      var d = out && out.body || {};
+      if (!(out.status < 400 && d.status === "ok")) throw new Error("not a Niva backend");
+      localStorage.setItem("niva_server", v);
+      location.href = "./index.html";
+    }).catch(function (err) {
+      e.textContent = "Could not reach " + v + " (" + ((err && err.message) || err) + "). Check the address and your connection.";
+    });
+    return;
+  }
+  // Plain browser (dev preview): same-origin navigation like the PWA.
   fetch(v + "/healthz").then(function (r) { return r.json(); }).then(function (d) {
     if (!d || d.status !== "ok") throw new Error("not a Niva backend");
     localStorage.setItem("niva_server", v);

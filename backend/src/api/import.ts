@@ -307,6 +307,20 @@ export async function handleTraktConfirm(req: Request, env: Env): Promise<Respon
     refresh: data.refresh_token ?? "",
     expiresAt: Date.now() + (data.expires_in ?? 7776000) * 1000,
   });
+  // v12: remember this account's Trakt slug so webhook scrobbles can be
+  // attributed to the right Niva user (see handleTraktWebhook).
+  try {
+    const me = await fetch(`${TRAKT}/users/me`, {
+      headers: { authorization: `Bearer ${data.access_token}`, "trakt-api-key": env.TRAKT_CLIENT_ID ?? "" },
+      signal: AbortSignal.timeout(8_000),
+    });
+    if (me.ok) {
+      const profile = (await me.json()) as { ids?: { slug?: string } };
+      if (profile.ids?.slug) await kvPut(env, `v1:trakt:slug:${user.id}`, profile.ids.slug);
+    }
+  } catch {
+    /* slug caching is best-effort */
+  }
   await kvDel(env, `v1:trakt:device:${user.id}`);
   return json({ connected: true });
 }
@@ -326,7 +340,17 @@ export async function handleTraktDisconnect(req: Request, env: Env): Promise<Res
     });
   }
   await env.DB.prepare("DELETE FROM oauth_tokens WHERE user_id = ? AND provider = 'trakt'").bind(user.id).run();
-  await env.DB.prepare("DELETE FROM kv WHERE key LIKE ?").bind(`v1:profile:%:trakt_last_sync`).run();
+  // v12 fix: only clear THIS user's sync watermarks — the unscoped LIKE
+  // delete reset every other user's watermark too (full re-pull on next sync).
+  const profiles = await env.DB.prepare("SELECT id FROM profiles WHERE user_id = ?").bind(user.id).all<{ id: string }>();
+  for (const p of profiles.results ?? []) {
+    await kvDel(env, traktLastSyncKey(p.id)).catch(() => {
+      /* already gone — fine */
+    });
+  }
+  await kvDel(env, `v1:trakt:slug:${user.id}`).catch(() => {
+    /* already gone — fine */
+  });
   return json({ connected: false });
 }
 
@@ -469,11 +493,14 @@ export async function traktSyncProfile(env: Env, user: UserRow, profileId: strin
     .bind(profileId, since)
     .all<{ title_id: string; season: number | null; episode: number | null; event_at: number; imdb_id: string | null }>();
   let pushed = 0;
-  if ((pending.results ?? []).length > 0) {
-    const body = (pending.results ?? []).map((e) => ({
+  // v12 fix: items without an imdb id map to neither movie nor show — Trakt
+  // rejects the WHOLE batch (400) and pushed silently stays 0 forever.
+  const pushable = (pending.results ?? []).filter((e) => !!e.imdb_id);
+  if (pushable.length > 0) {
+    const body = pushable.map((e) => ({
       watched_at: new Date(e.event_at).toISOString(),
-      movie: e.imdb_id && !e.season ? { ids: { imdb: e.imdb_id } } : undefined,
-      show: e.imdb_id && e.season ? { ids: { imdb: e.imdb_id }, season: e.season, episode: { number: e.episode ?? 1 } } : undefined,
+      movie: !e.season ? { ids: { imdb: e.imdb_id as string } } : undefined,
+      show: e.season ? { ids: { imdb: e.imdb_id as string }, season: e.season, episode: { number: e.episode ?? 1 } } : undefined,
     }));
     // Retry on 429 with Retry-After, exponential backoff on 5xx (single retry).
     const res = await fetchWithRetry(`${TRAKT}/sync/history`, { method: "POST", headers, body: JSON.stringify(body) });
@@ -526,32 +553,55 @@ export async function handleTraktWebhook(req: Request, env: Env): Promise<Respon
   if (!timingSafeEq(signature.toLowerCase(), expected)) {
     return json({ code: "unauthenticated", message: "bad signature" }, 401);
   }
-  const event = JSON.parse(raw) as { action?: string; user?: { ids?: { slug?: string } }; movie?: TraktHistoryItem["movie"]; show?: TraktHistoryItem["show"]; episode?: TraktHistoryItem["episode"]; watched_at?: string };
+  // Malformed JSON must not surface as a 500 — Trakt retries, but a stray
+  // probe hitting the signed route should just get a clean 400.
+  let event: { action?: string; user?: { ids?: { slug?: string } }; movie?: TraktHistoryItem["movie"]; show?: TraktHistoryItem["show"]; episode?: TraktHistoryItem["episode"]; watched_at?: string };
+  try {
+    event = JSON.parse(raw) as typeof event;
+  } catch {
+    return json({ code: "invalid_argument", message: "malformed JSON body" }, 400);
+  }
   if (event.action !== "scrobble" && event.action !== "watch") return json({ ok: true, ignored: true });
 
-  // Map to a Niva user through the stored Trakt token table (slug → user).
+  // Map to a Niva user. v12 fix: the pre-v12 loop applied the scrobble to
+  // the FIRST user whose library resolved the title — with 2+ connected
+  // accounts one person's scrobbles landed in someone else's history. The
+  // slug (cached at connect time) now selects the account; servers with a
+  // single connected account (or legacy rows without a cached slug) keep
+  // the old behavior, minus the cross-user contamination.
   const users = await env.DB.prepare("SELECT user_id FROM oauth_tokens WHERE provider = 'trakt'").all<{ user_id: string }>();
-  for (const { user_id } of users.results ?? []) {
-    const tokens = await getTraktTokens(env, user_id);
-    if (!tokens) continue;
-    const userRow = await env.DB.prepare("SELECT * FROM users WHERE id = ?").bind(user_id).first<UserRow>();
-    if (!userRow) continue;
-    const imdbId = event.movie?.ids?.imdb ?? event.show?.ids?.imdb ?? "";
-    const name = event.movie?.title ?? event.show?.title ?? "";
-    if (!imdbId && !name) continue;
-    const titleId = await resolveTitleId(env, imdbId, name, event.movie?.year ?? 0);
-    if (!titleId) continue;
-    await applyWatchProgress(env, userRow, {
-      profileId: "",
-      titleId,
-      season: event.episode?.season ?? null,
-      episode: event.episode?.number ?? null,
-      positionSeconds: 1,
-      durationSeconds: 1,
-      eventAt: Date.parse(event.watched_at ?? "") || Date.now(),
-      eventId: `trakt-hook-${imdbId || titleId}-${event.watched_at ?? Date.now()}`,
-    });
-    break; // one Niva account per Trakt user
+  const connected = users.results ?? [];
+  const eventSlug = event.user?.ids?.slug ?? "";
+  const slugOwners = new Map<string, string>();
+  for (const { user_id } of connected) {
+    const slug = await kvGet<string>(env, `v1:trakt:slug:${user_id}`);
+    if (slug) slugOwners.set(slug, user_id);
   }
+  let targetUser: string | null = null;
+  if (eventSlug && slugOwners.has(eventSlug)) {
+    targetUser = slugOwners.get(eventSlug) ?? null;
+  } else if (!eventSlug && slugOwners.size === 0 && connected.length === 1) {
+    targetUser = connected[0].user_id; // single-account legacy server
+  }
+  if (!targetUser) return json({ ok: true, ignored: true, reason: "no matching trakt account" });
+  const tokens = await getTraktTokens(env, targetUser);
+  if (!tokens) return json({ ok: true, ignored: true });
+  const userRow = await env.DB.prepare("SELECT * FROM users WHERE id = ?").bind(targetUser).first<UserRow>();
+  if (!userRow) return json({ ok: true, ignored: true });
+  const imdbId = event.movie?.ids?.imdb ?? event.show?.ids?.imdb ?? "";
+  const name = event.movie?.title ?? event.show?.title ?? "";
+  if (!imdbId && !name) return json({ ok: true, ignored: true });
+  const titleId = await resolveTitleId(env, imdbId, name, event.movie?.year ?? 0);
+  if (!titleId) return json({ ok: true, ignored: true });
+  await applyWatchProgress(env, userRow, {
+    profileId: "",
+    titleId,
+    season: event.episode?.season ?? null,
+    episode: event.episode?.number ?? null,
+    positionSeconds: 1,
+    durationSeconds: 1,
+    eventAt: Date.parse(event.watched_at ?? "") || Date.now(),
+    eventId: `trakt-hook-${imdbId || titleId}-${event.watched_at ?? Date.now()}`,
+  });
   return json({ ok: true });
 }

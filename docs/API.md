@@ -71,9 +71,20 @@ Subtitle jobs use the job owner's stored Groq key when present
 (`POST /internal/user-key`, below); the runner falls back to the repo-wide
 `GROQ_API_KEY` Actions secret otherwise.
 
-## RPC — Connect-JSON
+## RPC — binary protobuf + Connect-JSON
 
-Every unary RPC: `POST /niva.v1.Api/<Method>`
+Every unary RPC: `POST /niva.v1.Api/<Method>` — the Worker accepts BOTH wire
+modes:
+
+- **`content-type: application/proto`** — binary protobuf, the mode the Rust
+  core (native desktop + Android) always uses. Schema: `proto/niva/v1/niva.proto`
+  (contract) mirrored by `proto/niva/v1/wire.json` (the machine-readable table
+  both hand-rolled codecs — `backend/src/rpc/proto.ts` and `core/src/proto.rs`
+  — are driven by; cross-verified byte-for-byte by `core/src/proto.rs` tests and
+  `scripts/proto-cross.mjs`). Responses come back as `application/proto`; errors
+  are always JSON.
+- **`content-type: application/json`** — Connect-JSON (proto-JSON), used by the
+  browser PWA.
 
 ```bash
 AT="<access token>"
@@ -85,6 +96,23 @@ curl -X POST "https://<host>/niva.v1.Api/SearchTitles" \
   -H "content-type: application/json" \
   -H "connect-protocol-version: 1" \
   -d '{"query":"dune 2021"}'
+
+# v14 smart episode search — season+episode switch on the pattern filter:
+# only releases that really contain the episode come back in `releases`
+# (each stamped season/episode/match = exact|range|absolute|date|special),
+# season packs that contain it land in `packs` (top 8). airDate matches
+# date-based daily shows; absolute (client-computed from season lengths)
+# matches anime "- 12" style releases. Without the explicit fields the
+# filter also engages for S/E tokens inside the query ("show s01e02").
+curl -X POST "https://<host>/niva.v1.Api/SearchTitles" \
+  -H "authorization: Bearer $AT" \
+  -H "content-type: application/json" \
+  -H "connect-protocol-version: 1" \
+  -d '{"query":"Breaking Bad s01e02","title":"Breaking Bad","year":2008,
+       "imdbId":"tt0903747","season":1,"episode":2,
+       "airDate":"2008-02-03","absolute":2}'
+# → {"releases":[{"releaseName":"Breaking.Bad.S01E02...","match":"exact","season":1,"episode":2,...}],
+#     "packs":[{"releaseName":"Breaking.Bad.S01.COMPLETE...","match":"pack",...}]}
 
 # Acquire best release + subtitles
 curl -X POST "https://<host>/niva.v1.Api/StartJob" \
@@ -118,7 +146,7 @@ Responses are proto-JSON (camelCase, enum value names such as
 
 with the standard Connect HTTP status mapping (401/403/404/409/429/501...).
 
-### The 48 unary RPCs
+### The 52 unary RPCs
 
 **Core (17)** — registered in `backend/src/rpc/api.ts`:
 

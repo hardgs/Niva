@@ -6,7 +6,7 @@
 
 import type { Env } from "./env";
 import { handleAdminCreateUser, handleAdminOverview, handleAdminSettings, handleAdminUserAction, handleAdminUsers, handleAuthConfig } from "./api/admin";
-import { ConnectError, connectErrorResponse, json, preflight, withCors } from "./http";
+import { ConnectError, connectErrorResponse, connectHttpStatus, json, preflight, withCors } from "./http";
 // Service connects only (v6): Google = Drive storage (/auth/drive), GitHub =
 // runner token (/auth/github/connect). OAuth LOGIN was removed — the platform
 // sign-in is username + password (POST /api/auth/login|signup).
@@ -349,14 +349,22 @@ async function runScheduled(env: Env, cron: string): Promise<void> {
   }
   if (cron === "30 2 * * *") {
     // Nightly: D1 → Drive backup (30 daily + 12 monthly) + leaving-soon queue
-    // + re-dispatch of quota-stalled uploads (Drive's 750 GB/day cap resets).
+    // + re-dispatch of quota-stalled uploads (Drive's 750 GB/day cap resets)
+    // + sweep of expired session_handoffs (v12 fix — claim deletes its own
+    // row, but abandoned codes used to pile up forever). One statement.
     const backup = await runNightlyBackup(env).catch((err) => {
       console.log(JSON.stringify({ level: "warn", cron, backup: "failed", error: String(err).slice(0, 200) }));
       return null;
     });
     const queued = await queueLeavingSoonDownloads(env);
     const requeued = await requeueQuotaStalledJobs(env);
-    console.log(JSON.stringify({ level: "info", cron, backup: backup?.name ?? "skipped", rows: backup?.rows ?? 0, queued, requeued }));
+    const handoffsSwept = await env.DB
+      .prepare("DELETE FROM session_handoffs WHERE expires_at < ?")
+      .bind(Date.now())
+      .run()
+      .then((r) => r.meta?.changes ?? 0)
+      .catch(() => 0);
+    console.log(JSON.stringify({ level: "info", cron, backup: backup?.name ?? "skipped", rows: backup?.rows ?? 0, queued, requeued, handoffsSwept }));
   }
 }
 
@@ -404,22 +412,32 @@ async function queueLeavingSoonDownloads(env: Env): Promise<number> {
       const { kvGet, kvPut } = await import("./lib/kv");
       const optedIn = await kvGet<boolean>(env, `v1:profile:${p.id}:auto_download_leaving`);
       if (optedIn !== true) continue;
-      await env.DB.prepare(
-        "INSERT INTO pending_downloads (id, profile_id, title_id, reason, created_at) VALUES (?, ?, ?, 'leaving_soon', ?) ON CONFLICT DO NOTHING",
+      // v12 fix: ON CONFLICT DO NOTHING never fired (the table's only key is
+      // the random id), so the nightly cron stacked one duplicate row per day
+      // for the whole 30-day leaving window. Check for a pending row first.
+      const existing = await env.DB.prepare(
+        "SELECT id FROM pending_downloads WHERE profile_id = ? AND title_id = ? AND status = 'pending' LIMIT 1",
       )
-        .bind(crypto.randomUUID(), p.id, t.id, Date.now())
-        .run()
-        .catch(() => {
-          /* duplicate — fine */
-        });
-      await env.DB.prepare(
-        "INSERT INTO notifications (id, profile_id, kind, title_id, payload, created_at) VALUES (?, ?, 'leaving_soon', ?, ?, ?)",
-      )
-        .bind(crypto.randomUUID(), p.id, t.id, JSON.stringify({ auto: true }), Date.now())
-        .run()
-        .catch(() => {
-          /* duplicate — fine */
-        });
+        .bind(p.id, t.id)
+        .first<{ id: string }>();
+      if (!existing) {
+        await env.DB.prepare(
+          "INSERT INTO pending_downloads (id, profile_id, title_id, reason, created_at) VALUES (?, ?, ?, 'leaving_soon', ?)",
+        )
+          .bind(crypto.randomUUID(), p.id, t.id, Date.now())
+          .run()
+          .catch(() => {
+            /* duplicate — fine */
+          });
+        await env.DB.prepare(
+          "INSERT INTO notifications (id, profile_id, kind, title_id, payload, created_at) VALUES (?, ?, 'leaving_soon', ?, ?, ?)",
+        )
+          .bind(crypto.randomUUID(), p.id, t.id, JSON.stringify({ auto: true }), Date.now())
+          .run()
+          .catch(() => {
+            /* duplicate — fine */
+          });
+      }
       queued++;
     }
   }
@@ -476,7 +494,9 @@ export default {
         return withCors(res);
       }
       if (err instanceof ConnectError) {
-        logRequest(env, execCtx, { route: url.pathname, method: req.method, status: 400, duration_ms: Date.now() - startedAt, profile_id: userId || null });
+        // v12 fix: log the REAL mapped status (HTTP_STATUS[err.code]) — this
+        // line used to hardcode 400 even for 401/403/404 ConnectErrors.
+        logRequest(env, execCtx, { route: url.pathname, method: req.method, status: connectHttpStatus(err.code), duration_ms: Date.now() - startedAt, profile_id: userId || null });
         return withCors(connectErrorResponse(err.code, err.message));
       }
       const message = err instanceof Error ? err.message : "internal error";

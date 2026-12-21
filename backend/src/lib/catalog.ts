@@ -57,6 +57,12 @@ function inSeedRow(row: string): CatalogItem[] {
   return SEED.titles.filter((t) => t.rows.includes(row));
 }
 
+/** v15: seed lookup by IMDb id — lets ListWanted enrich "My list" tiles with
+ *  poster artwork + kind without a single extra upstream call. */
+export function seedByImdb(imdbId: string): CatalogItem | null {
+  return SEED.titles.find((t) => t.imdbId === imdbId) ?? null;
+}
+
 /** Deterministic day rotation: the same list for everyone today, a different
  *  order tomorrow — the shelf feels alive without any user data. */
 function rotate(list: CatalogItem[], salt: string): CatalogItem[] {
@@ -95,6 +101,9 @@ export interface CatalogEpisode {
   runtimeMinutes: number;
   rating: number;
   image: string;
+  // v15: the original (~680px) TVMaze still — the hi-DPI srcset partner of
+  // `image` (medium, ~210px). Empty when only one still exists (or OMDb).
+  imageFull: string;
   summary: string;
   season: number;
 }
@@ -184,7 +193,10 @@ async function tvmazeSeasons(showId: number): Promise<CatalogSeason[]> {
       airdate: e.airdate ?? "",
       runtimeMinutes: Number(e.runtime ?? 0),
       rating: Number(e.rating?.average ?? 0),
+      // v15 thumbnail choosing: medium stays the compact-row source; the
+      // original still rides along as imageFull for hi-DPI srcset picks.
       image: e.image?.medium ?? e.image?.original ?? "",
+      imageFull: e.image?.original ?? "",
       summary: stripHtml(e.summary),
       season: e.season,
     });
@@ -213,6 +225,7 @@ async function omdbSeasons(env: Env, imdbId: string, hint: number): Promise<Cata
       runtimeMinutes: 0,
       rating: Number(e.imdbRating) || 0,
       image: "",
+      imageFull: "",
       summary: "",
       season: n,
     }));

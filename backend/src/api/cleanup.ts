@@ -13,7 +13,7 @@ export async function handleCleanup(req: Request, env: Env): Promise<Response> {
 
   if (req.method === "POST") {
     if (!req.headers.get("content-type")?.includes("application/json")) return json({ code: "invalid_argument" }, 400);
-    const { titleId } = (await req.json()) as { titleId?: string };
+    const { titleId } = (await req.json().catch(() => ({}))) as { titleId?: string };
     const files = await env.DB.prepare("SELECT file, drive_id FROM drive_files WHERE title_id = ?")
       .bind(String(titleId ?? "")).all<{ file: string; drive_id: string }>();
     for (const f of files.results ?? []) {

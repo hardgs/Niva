@@ -23,7 +23,7 @@ export interface Fingerprint {
 }
 
 export function jaccard(a: string[], b: string[]): number {
-  if (a.length === 0 || b.length === 0) return 0;
+  if (!a || !b || a.length === 0 || b.length === 0) return 0;
   const setB = new Set(b.map((x) => x.toLowerCase()));
   const inter = new Set(a.filter((x) => setB.has(x.toLowerCase())));
   const union = new Set([...a, ...b].map((x) => x.toLowerCase()));
@@ -31,11 +31,11 @@ export function jaccard(a: string[], b: string[]): number {
 }
 
 export function similarity(a: Fingerprint, b: Fingerprint): number {
-  const genres = jaccard(a.genres, b.genres);
+  const genres = jaccard(a.genres ?? [], b.genres ?? []);
   const director = a.director && b.director && a.director.toLowerCase() === b.director.toLowerCase() ? 1 : 0;
-  const cast = jaccard(a.cast, b.cast);
+  const cast = jaccard(a.cast ?? [], b.cast ?? []);
   const decade = a.decade && a.decade === b.decade ? 1 : 0;
-  const keywords = jaccard(a.keywords, b.keywords);
+  const keywords = jaccard(a.keywords ?? [], b.keywords ?? []);
   return 0.35 * genres + 0.2 * director + 0.15 * cast + 0.1 * decade + 0.2 * keywords;
 }
 
@@ -128,24 +128,32 @@ export async function similarTitles(
   return scored.slice(0, limit);
 }
 
-/** Centroid fingerprint of a list (for mood discovery + family row). */
+/** Centroid fingerprint of a list (for mood discovery + family row).
+ *  Returns a COMPLETE Fingerprint (keywords + mpaa included) — callers cast
+ *  it to Fingerprint and pass it to similarity(), which reads .keywords. The
+ *  pre-v12 shape (no keywords/mpaa) crashed /api/decide + /api/discover with
+ *  a TypeError the moment OMDb fingerprints were available. */
 export function centroid(fingerprints: Fingerprint[]): Partial<Fingerprint> {
   if (fingerprints.length === 0) return {};
   const genreCount = new Map<string, number>();
   const castCount = new Map<string, number>();
+  const keywordCount = new Map<string, number>();
   let director = "";
   let decade = 0;
   for (const fp of fingerprints) {
-    for (const g of fp.genres) genreCount.set(g, (genreCount.get(g) ?? 0) + 1);
-    for (const c of fp.cast) castCount.set(c, (castCount.get(c) ?? 0) + 1);
-    if (!director) director = fp.director;
-    decade += fp.decade;
+    for (const g of fp.genres ?? []) genreCount.set(g, (genreCount.get(g) ?? 0) + 1);
+    for (const c of fp.cast ?? []) castCount.set(c, (castCount.get(c) ?? 0) + 1);
+    for (const k of fp.keywords ?? []) keywordCount.set(k, (keywordCount.get(k) ?? 0) + 1);
+    if (!director) director = fp.director ?? "";
+    decade += fp.decade ?? 0;
   }
   return {
     genres: [...genreCount.entries()].sort((a, b) => b[1] - a[1]).slice(0, 6).map(([g]) => g),
     cast: [...castCount.entries()].sort((a, b) => b[1] - a[1]).slice(0, 5).map(([c]) => c),
     director,
     decade: Math.round(decade / fingerprints.length),
+    mpaa: "",
+    keywords: [...keywordCount.entries()].sort((a, b) => b[1] - a[1]).slice(0, 12).map(([k]) => k),
   };
 }
 

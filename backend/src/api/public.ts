@@ -97,25 +97,47 @@ export async function handleReport(req: Request, env: Env): Promise<Response> {
   const profileId = await ownProfile(env, user, String(body.profileId ?? ""));
   await enforceRateLimit(env, "report", profileId || user.id);
 
+  // v12 fix: the UI reports profiles by their PUBLIC USERNAME (the only id a
+  // visitor sees on /u/:username), but the auto-hide UPDATE ran WHERE id = ?
+  // against that username — no profile ever matched, so 3 reports never hid
+  // anything. Resolve username → profile id first; the report row stores the
+  // resolved id so the admin resolve path stays consistent. Unknown targets
+  // still land in the admin queue (the auto-hide update is simply skipped).
+  let reportTargetId = targetId;
+  let hideTargetId: string | null = null;
+  if (targetType === "playlist") {
+    hideTargetId = targetId;
+  } else if (targetType === "profile") {
+    const row = await env.DB.prepare("SELECT id FROM profiles WHERE public_username = ?")
+      .bind(targetId.toLowerCase())
+      .first<{ id: string }>();
+    if (row) {
+      reportTargetId = row.id;
+      hideTargetId = row.id;
+    }
+  }
+
   await env.DB.prepare(
     "INSERT INTO content_reports (id, reporter_profile_id, target_type, target_id, reason, created_at) VALUES (?, ?, ?, ?, ?, ?)",
   )
-    .bind(uuid(), profileId, targetType, targetId, String(body.reason ?? "").slice(0, 500), Date.now())
+    .bind(uuid(), profileId, targetType, reportTargetId, String(body.reason ?? "").slice(0, 500), Date.now())
     .run();
 
   // Auto-hide: 3 open reports on the same target → hidden pending review.
-  const open = await env.DB.prepare(
-    "SELECT COUNT(*) AS n FROM content_reports WHERE target_type = ? AND target_id = ? AND status = 'open'",
-  )
-    .bind(targetType, targetId)
-    .first<{ n: number }>();
-  if ((open?.n ?? 0) >= 3) {
-    if (targetType === "playlist") {
-      await env.DB.prepare("UPDATE playlists SET visibility = 'private' WHERE id = ?").bind(targetId).run();
-    } else if (targetType === "profile") {
-      await env.DB.prepare("UPDATE profiles SET visibility = 'private' WHERE id = ?").bind(targetId).run();
+  if (hideTargetId) {
+    const open = await env.DB.prepare(
+      "SELECT COUNT(*) AS n FROM content_reports WHERE target_type = ? AND target_id = ? AND status = 'open'",
+    )
+      .bind(targetType, hideTargetId)
+      .first<{ n: number }>();
+    if ((open?.n ?? 0) >= 3) {
+      if (targetType === "playlist") {
+        await env.DB.prepare("UPDATE playlists SET visibility = 'private' WHERE id = ?").bind(hideTargetId).run();
+      } else if (targetType === "profile") {
+        await env.DB.prepare("UPDATE profiles SET visibility = 'private' WHERE id = ?").bind(hideTargetId).run();
+      }
+      consoleLogLine({ level: "warn", event: "auto_hide", targetType, targetId: hideTargetId, reports: open?.n ?? 0 });
     }
-    consoleLogLine({ level: "warn", event: "auto_hide", targetType, targetId, reports: open?.n ?? 0 });
   }
   return json({ ok: true });
 }

@@ -6,9 +6,14 @@ import android.net.Uri
 import android.os.Bundle
 import android.view.WindowManager
 import android.widget.FrameLayout
+import android.widget.Toast
+import androidx.media3.common.AudioAttributes
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.MimeTypes
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
 
@@ -20,6 +25,10 @@ import androidx.media3.ui.PlayerView
  * an optional external subtitle sidecar (also a signed /stream URL, served
  * as VTT). Hardware codecs, HDR passthrough and background-audio behavior
  * come straight from ExoPlayer defaults — no transcoding anywhere.
+ *
+ * Audio is handled properly (v12): audio focus is requested automatically
+ * (other apps duck/pause), headphones-unplug pauses playback, and player
+ * errors surface as a toast instead of a silent black screen.
  */
 class PlayerActivity : Activity() {
 
@@ -56,10 +65,29 @@ class PlayerActivity : Activity() {
             .setMediaMetadata(MediaMetadata.Builder().setTitle(title).build())
             .build()
 
-        val exo = ExoPlayer.Builder(this).build()
+        val exo = ExoPlayer.Builder(this)
+            .setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(C.USAGE_MEDIA)
+                    .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
+                    .build(),
+                /* handleAudioFocus = */ true,
+            )
+            .setHandleAudioBecomingNoisy(true)
+            .build()
         player = exo
         view.player = exo
         exo.apply {
+            addListener(object : Player.Listener {
+                override fun onPlayerError(error: PlaybackException) {
+                    Toast.makeText(
+                        this@PlayerActivity,
+                        "Playback error: ${error.errorCodeName}",
+                        Toast.LENGTH_LONG,
+                    ).show()
+                    finish()
+                }
+            })
             setMediaItem(item)
             prepare()
             playWhenReady = true

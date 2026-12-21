@@ -31,11 +31,16 @@ streaming, job orchestration) and **three independent clients**:
    Recently watched, Family collection, Favorites, Watchlist, Coming soon,
    New this week, Finish tonight) fed by `ListHomeRows`, `/api/discover` mood
    buckets, and your imports (Trakt, Letterboxd).
-3. **Smart acquisition** — search scans multiple indexers at once (Knaben,
-   YTS, TorrentGalaxy, 1337x, optional Usenet), merges and dedupes everything,
-   and **ranks candidates by a score that weights file size, codec and
-   seeders**: `0.40·HEVC + 0.25·1080p + 0.20·seeders + 0.15·size ≤ 8 GiB`
-   (+ source-confirmation bonus, top 25). You pick the release you want.
+3. **Smart acquisition** — search scans 18 indexers at once (Knaben, YTS,
+   TorrentGalaxy, 1337x, nyaa, Internet Archive, EZTV, The Pirate Bay,
+   Torlock, The Black Hole Bay, Torrentio, … optional Usenet), merges and
+   dedupes everything, and **ranks candidates by a score that weights file
+   size, codec and seeders**: `0.40·HEVC + 0.25·1080p + 0.20·seeders +
+   0.15·size ≤ 8 GiB` (+ source-confirmation bonus, top 25). **Click an
+   episode and you get only that episode** — the v14 smart filter parses
+   every release name (SxxEyy, 1x05, season packs, anime absolute
+   numbering, daily-show dates) and separates season packs that contain it
+   into their own shelf. You pick the release you want.
 4. **The pipeline** — with one click (and an optional **AI subtitle** toggle):
    download the file → transcribe the audio (Groq Whisper, 10-minute chunks) →
    agentic AI translation (the LLM **never sees timestamps**) → upload to
@@ -52,7 +57,7 @@ streaming, job orchestration) and **three independent clients**:
  IMDb · OMDb ·   │ discovery rows   smart search + ranking   job orchestration     │
  Screenwise ·    │ /stream/*  signed URLs   /ws/jobs live progress   /internal/*   │
  Simkl · Trakt   └────────────┬─────────────────────────────────┬─────────────────┘
-                              │ Connect-JSON RPC + REST + WS    │ repository_dispatch
+                              │ protobuf RPC + REST + WS        │ repository_dispatch
               ┌───────────────┼───────────────┐                 ▼
         web PWA        desktop (Tauri 2)   Android       GitHub Actions runners
         (PWA, SW       (libmpv embedded,   (ExoPlayer,   download → transcribe →
@@ -88,8 +93,8 @@ streaming, job orchestration) and **three independent clients**:
 
 | Path | What it is |
 | --- | --- |
-| `proto/niva/v1/niva.proto` | API contract: 48 unary RPCs + `WatchJob` (delivered over `/ws/jobs`) |
-| `backend/src/` | Worker: auth (password-first), Connect-JSON RPC, D1 catalog, discovery, smart search, streaming, JobHub WebSocket hub, per-account API keys |
+| `proto/niva/v1/niva.proto` | API contract: 52 unary RPCs + `WatchJob` (delivered over `/ws/jobs`) |
+| `backend/src/` | Worker: auth (password-first), protobuf + Connect-JSON RPC, D1 catalog, discovery, smart search (18 indexers + the episode pattern engine), streaming, JobHub WebSocket hub, per-account API keys |
 | `backend/migrations/` | D1 schema — 0001–0010 (users, profiles, favorites, watch_history, jobs, refresh_tokens, titles, kv, drive_files + UPDATE tables + user_passwords/user_secrets) |
 | `backend/actions/` | Runner helpers: HMAC callbacks + subtitle pipeline (Groq ASR → agentic translation) + Drive uploads + per-job user-key fetch |
 | `ui/public/` | Official website + web client — vanilla JS PWA, zero dependencies, no build step |
@@ -161,7 +166,7 @@ cd backend && cp .dev.vars.example .dev.vars   # fill in for local dev
 npm run dev                                    # wrangler dev (local D1 simulation)
 
 npm run typecheck                              # tsc --noEmit (backend + tests)
-npm test                                       # backend unit tests (vitest, 87)
+npm test                                       # backend unit tests (vitest, 156)
 cargo test --manifest-path core/Cargo.toml     # niva-core Rust tests
 cargo build --manifest-path clients/desktop/src-tauri/Cargo.toml   # desktop shell
 gradle assembleDebug -p clients/mobile         # Android debug APK (needs SDK 34)

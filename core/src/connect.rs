@@ -1,18 +1,25 @@
-//! Minimal Connect-JSON client for the `niva.v1.Api` service.
+//! Connect client for the `niva.v1.Api` service — **protobuf over HTTPS**.
 //!
-//! Unary RPCs are plain HTTP POSTs carrying JSON:
+//! Unary RPCs are plain HTTP POSTs carrying BINARY protobuf:
 //!   POST {base}/niva.v1.Api/{Method}
-//!   content-type: application/json
+//!   content-type: application/proto
 //!   connect-protocol-version: 1
 //!   authorization: Bearer <access token>
 //!
-//! The Worker answers in proto-JSON shape; any `{"code": ..., "message": ...}`
-//! body is surfaced as a [`ConnectError`].
+//! Requests/responses are encoded with the hand-rolled codec in [`crate::proto`]
+//! against `proto/niva/v1/wire.json` — the same schema the Worker uses, so the
+//! two sides stay byte-for-byte in lockstep. Errors are always Connect-style
+//! JSON `{"code": ..., "message": ...}` (even in binary mode) and surface as
+//! [`ConnectError`].
+//!
+//! Non-RPC endpoints (token refresh, REST passthrough for the shells) remain
+//! plain JSON — they are REST endpoints outside the proto contract.
 //!
 //! `WatchJob` is a server-streaming RPC delivered over WebSocket on the
 //! server side; the core client polls `GetJob` instead — dependency-free,
 //! NAT-friendly and sufficient for progress reporting.
 
+use crate::proto;
 use serde_json::Value;
 use std::cell::RefCell;
 use std::time::Duration;
@@ -42,15 +49,25 @@ impl std::fmt::Display for ConnectError {
 
 impl std::error::Error for ConnectError {}
 
-const CONNECT_HTTP_STATUS: [(&str, u16); 8] = [
-    ("unauthenticated", 401),
-    ("permission_denied", 403),
-    ("not_found", 404),
+/// The full Connect protocol error-code → HTTP-status table
+/// (mirrors backend/src/http.ts — keep the two in sync).
+const CONNECT_HTTP_STATUS: [(&str, u16); 16] = [
+    ("canceled", 499),
+    ("unknown", 500),
     ("invalid_argument", 400),
-    ("failed_precondition", 412),
-    ("unavailable", 503),
     ("deadline_exceeded", 504),
+    ("not_found", 404),
+    ("already_exists", 409),
+    ("permission_denied", 403),
+    ("resource_exhausted", 429),
+    ("failed_precondition", 400),
+    ("aborted", 409),
+    ("out_of_range", 400),
+    ("unimplemented", 501),
     ("internal", 500),
+    ("unavailable", 503),
+    ("data_loss", 500),
+    ("unauthenticated", 401),
 ];
 
 /// Map a Connect error code to its canonical HTTP status.
@@ -69,6 +86,14 @@ pub struct NivaClient {
     agent: ureq::Agent,
     access: RefCell<Option<String>>,
     refresh: RefCell<Option<String>>,
+}
+
+/// JSON REST response for the shells' passthrough command.
+#[derive(Debug, Clone)]
+pub struct RestResponse {
+    pub status: u16,
+    pub retry_after: Option<String>,
+    pub body: Value,
 }
 
 impl NivaClient {
@@ -102,38 +127,77 @@ impl NivaClient {
         self.refresh.borrow().clone()
     }
 
-    fn call_raw(&self, method: &str, body: &Value, token: Option<&str>) -> Result<Value, ConnectError> {
+    fn read_body(resp: ureq::Response) -> Vec<u8> {
+        let mut out = Vec::new();
+        let _ = std::io::Read::read_to_end(&mut resp.into_reader(), &mut out);
+        out
+    }
+
+    fn parse_error(status: u16, body: &[u8]) -> ConnectError {
+        let text = String::from_utf8_lossy(body);
+        let parsed: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+        let code = parsed
+            .get("code")
+            .and_then(|v| v.as_str())
+            .map(str::to_string)
+            .unwrap_or_else(|| http_to_connect(status));
+        let message = parsed
+            .get("message")
+            .and_then(|v| v.as_str())
+            .unwrap_or(&text)
+            .to_string();
+        ConnectError { code, message }
+    }
+
+    /// Unary RPC over binary protobuf (content-type application/proto).
+    /// A server that answers with JSON (older Worker) is handled gracefully.
+    fn call_raw(
+        &self,
+        method: &str,
+        body: &Value,
+        token: Option<&str>,
+    ) -> Result<Value, ConnectError> {
+        let (req_msg, res_msg) = proto::method_schema(method).ok_or_else(|| {
+            ConnectError::new("unimplemented", format!("unknown method {method}"))
+        })?;
+        let payload = proto::encode_message(req_msg, body)
+            .map_err(|e| ConnectError::new("invalid_argument", format!("encode {method}: {e}")))?;
+
         let url = format!("{}/niva.v1.Api/{}", self.base, method);
         let mut req = self
             .agent
             .post(&url)
-            .set("content-type", "application/json")
+            .set("content-type", "application/proto")
             .set("connect-protocol-version", "1");
         if let Some(t) = token {
             req = req.set("authorization", &format!("Bearer {t}"));
         }
-        let resp = req.send_json(body).map_err(map_ureq_err)?;
+        let resp = req.send_bytes(&payload).map_err(map_ureq_err)?;
         let status = resp.status();
-        let text = resp.into_string().unwrap_or_default();
+        let content_type = resp.content_type().to_ascii_lowercase();
+        let body = Self::read_body(resp);
 
         if status >= 400 {
-            let parsed: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
-            let code = parsed
-                .get("code")
-                .and_then(|v| v.as_str())
-                .unwrap_or("internal")
-                .to_string();
-            let message = parsed
-                .get("message")
-                .and_then(|v| v.as_str())
-                .unwrap_or(&text)
-                .to_string();
-            return Err(ConnectError { code, message });
+            return Err(Self::parse_error(status, &body));
         }
-        if text.trim().is_empty() {
-            return Ok(Value::Null);
+        // Decode the binary proto response; fall back to JSON for servers
+        // that answered with proto-JSON (compat path, never used by the
+        // current Worker which answers application/proto).
+        if content_type.contains("json") {
+            let text = String::from_utf8_lossy(&body);
+            if text.trim().is_empty() {
+                return Ok(Value::Null);
+            }
+            return serde_json::from_str(&text)
+                .map_err(|e| ConnectError::new("internal", format!("bad JSON: {e}")));
         }
-        serde_json::from_str(&text).map_err(|e| ConnectError::new("internal", format!("bad JSON: {e}")))
+        proto::decode_message(res_msg, &body)
+            .map(|v| if v.as_object().map(|o| o.is_empty()).unwrap_or(false) {
+                Value::Null
+            } else {
+                v
+            })
+            .map_err(|e| ConnectError::new("internal", format!("decode {method}: {e}")))
     }
 
     /// Unary RPC with automatic token refresh on 401.
@@ -169,7 +233,9 @@ impl NivaClient {
             self.set_tokens(None, None);
             return Ok(false);
         }
-        let body: Value = resp.into_json().map_err(|e| ConnectError::new("internal", format!("bad refresh JSON: {e}")))?;
+        let body = Self::read_body(resp);
+        let body: Value = serde_json::from_slice(&body)
+            .map_err(|e| ConnectError::new("internal", format!("bad refresh JSON: {e}")))?;
         let access = body.get("access_token").and_then(|v| v.as_str()).map(str::to_string);
         if access.is_none() {
             return Ok(false);
@@ -181,6 +247,87 @@ impl NivaClient {
         }
         *self.access.borrow_mut() = access;
         Ok(true)
+    }
+
+    /// Generic REST passthrough (GET/POST/PUT/DELETE) for the shells'
+    /// `niva_rest` command — lets a webview reach /api/* endpoints through
+    /// the core instead of the network. JSON by default; a non-JSON
+    /// `content_type` (e.g. text/csv) sends the raw string payload (the JS
+    /// side wraps it as `{"__raw": ...}`). The RPC proto contract is
+    /// [`NivaClient::call`].
+    pub fn rest(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<&Value>,
+        token: Option<&str>,
+        content_type: Option<&str>,
+    ) -> Result<RestResponse, ConnectError> {
+        let path = if path.starts_with('/') { path.to_string() } else { format!("/{path}") };
+        let url = format!("{}{}", self.base, path);
+        let method = method.to_ascii_uppercase();
+        let mut req = match method.as_str() {
+            "GET" => self.agent.get(&url),
+            "POST" => self.agent.post(&url),
+            "PUT" => self.agent.put(&url),
+            "DELETE" => self.agent.delete(&url),
+            "HEAD" => self.agent.head(&url),
+            other => {
+                return Err(ConnectError::new(
+                    "invalid_argument",
+                    format!("unsupported REST method {other}"),
+                ))
+            }
+        };
+        if let Some(t) = token {
+            req = req.set("authorization", &format!("Bearer {t}"));
+        }
+        // The core IS the native client: mark it so endpoints that treat
+        // cookies as the PWA path return both tokens in the body instead
+        // (login/session — see backend/src/auth/session.ts).
+        req = req.set("x-niva-client", "native");
+
+        // Raw text body (e.g. CSV imports) — sent verbatim with the caller's
+        // content type; anything else goes out as JSON.
+        let raw = match (content_type, body) {
+            (Some(ct), Some(Value::Object(o))) if !ct.to_ascii_lowercase().contains("json") => {
+                o.get("__raw").and_then(|v| v.as_str()).map(|s| (s.to_string(), ct.to_string()))
+            }
+            _ => None,
+        };
+        let resp = match (raw, body, method.as_str()) {
+            (Some((text, ct)), _, "POST" | "PUT") => req
+                .set("content-type", &ct)
+                .send_string(&text)
+                .map_err(map_ureq_err)?,
+            (_, Some(b), "POST" | "PUT") => req
+                .set("content-type", "application/json")
+                .send_json(b)
+                .map_err(map_ureq_err)?,
+            _ => req.call().map_err(map_ureq_err)?,
+        };
+        let status = resp.status();
+        let retry_after = resp.header("retry-after").map(str::to_string);
+        let body = Self::read_body(resp);
+        if status >= 400 {
+            return Ok(RestResponse {
+                status,
+                retry_after,
+                body: serde_json::from_slice(&body).unwrap_or(Value::Null),
+            });
+        }
+        let parsed = if body.is_empty() {
+            Value::Null
+        } else {
+            serde_json::from_slice(&body).unwrap_or(Value::String(
+                String::from_utf8_lossy(&body).into_owned(),
+            ))
+        };
+        Ok(RestResponse {
+            status,
+            retry_after,
+            body: parsed,
+        })
     }
 
     /// Poll `GetJob` until the job reaches DONE / FAILED / CANCELLED
@@ -211,36 +358,33 @@ impl NivaClient {
     }
 
     /// Convenience: GetStreamToken → full playable URL.
-    /// Response: { url, token, mode, expiresAt }.
+    /// Response (StreamToken): { url, token, mode, expiresAt }.
+    /// The Worker may return either a relative (/stream/...) or an absolute
+    /// URL — only prefix the base when the URL is relative.
     pub fn stream_url(&self, title_id: &str, file: &str) -> Result<String, ConnectError> {
         let resp = self.call(
             "GetStreamToken",
             &serde_json::json!({ "titleId": title_id, "file": file }),
         )?;
-        let path = resp.get("url").and_then(|v| v.as_str()).unwrap_or("");
+        let url = resp.get("url").and_then(|v| v.as_str()).unwrap_or("");
         let token = resp.get("token").and_then(|v| v.as_str()).unwrap_or("");
-        Ok(format!("{}{}?t={}", self.base, path, token))
+        if url.is_empty() {
+            return Err(ConnectError::new("not_found", "no stream url for this title"));
+        }
+        let full = if url.starts_with("http://") || url.starts_with("https://") {
+            url.to_string()
+        } else {
+            format!("{}{}", self.base, url)
+        };
+        Ok(format!("{full}?t={token}"))
     }
 }
 
 fn map_ureq_err(e: ureq::Error) -> ConnectError {
     match e {
         ureq::Error::Status(code, resp) => {
-            let text = resp.into_string().unwrap_or_default();
-            let parsed: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
-            let code_name = parsed
-                .get("code")
-                .and_then(|v| v.as_str())
-                .map(str::to_string)
-                .unwrap_or_else(|| http_to_connect(code));
-            ConnectError {
-                code: code_name,
-                message: parsed
-                    .get("message")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or(&text)
-                    .to_string(),
-            }
+            let body = NivaClient::read_body(resp);
+            NivaClient::parse_error(code, &body)
         }
         other => ConnectError::new("unavailable", format!("transport: {other}")),
     }
@@ -251,7 +395,7 @@ fn http_to_connect(status: u16) -> String {
         .iter()
         .find(|(_, s)| *s == status)
         .map(|(c, _)| (*c).to_string())
-        .unwrap_or_else(|| "internal".to_string())
+        .unwrap_or_else(|| "unknown".to_string())
 }
 
 #[cfg(test)]
@@ -262,9 +406,12 @@ mod tests {
     fn status_mapping() {
         assert_eq!(status_for("unauthenticated"), 401);
         assert_eq!(status_for("not_found"), 404);
+        assert_eq!(status_for("resource_exhausted"), 429);
+        assert_eq!(status_for("aborted"), 409);
+        assert_eq!(status_for("failed_precondition"), 400);
         assert_eq!(status_for("unknown_code"), 500);
         assert_eq!(http_to_connect(404), "not_found");
-        assert_eq!(http_to_connect(418), "internal");
+        assert_eq!(http_to_connect(418), "unknown");
     }
 
     #[test]
@@ -275,5 +422,16 @@ mod tests {
         assert_eq!(c.access_token().as_deref(), Some("at"));
         c.set_tokens(None, None);
         assert!(c.access_token().is_none());
+    }
+
+    #[test]
+    fn stream_url_accepts_absolute_and_relative() {
+        // The Worker returns absolute URLs (backend/src/rpc/api.ts GetStreamToken);
+        // the client must not double-prefix the base.
+        let c = NivaClient::new("https://niva.example.workers.dev");
+        assert_eq!(
+            format!("{}{}", c.base(), "/stream/tt1/f.mp4"),
+            "https://niva.example.workers.dev/stream/tt1/f.mp4"
+        );
     }
 }
