@@ -16,6 +16,7 @@ import { searchReleases, type CandidateRelease } from "../search/knaben";
 import { searchAllSources, type MergedResult } from "../adapters";
 import { dispatchJob } from "../jobs/pipeline";
 import { signStreamToken } from "../stream";
+import { isDriveAdmin } from "../drive";
 
 // ---------------------------------------------------------------- mappers
 
@@ -227,7 +228,7 @@ async function upsertTitleShell(env: import("../env").Env, name: string, year: n
 function registerApiRoutes(): void {
   // ---- account / profiles --------------------------------------------------
 
-  unary("GetMe", async (c) => toUserJSON(c.user));
+  unary("GetMe", async (c) => ({ ...toUserJSON(c.user), isAdmin: await isDriveAdmin(c.env, c.user) }));
 
   unary("ListProfiles", async (c) => {
     const rows = await c.env.DB.prepare("SELECT * FROM profiles WHERE user_id = ? ORDER BY created_at ASC")

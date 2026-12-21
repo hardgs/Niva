@@ -174,28 +174,50 @@ function serverUrl() {
   return v;
 }
 
+// Returns true when the backend answered /healthz. Never throws; paints the result.
 async function testServer() {
   const url = serverUrl();
   const out = $("test-result");
   if (!/^https?:\/\/.+/.test(url)) {
     out.textContent = "Enter a http(s) URL";
     out.className = "error";
-    $("btn-next-login").disabled = true;
-    return;
+    return false;
   }
   out.textContent = "Testing…";
   out.className = "hint";
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), 12000);
   try {
-    const res = await fetch(`${url}/healthz`, { method: "GET" });
+    const res = await fetch(`${url}/healthz`, { method: "GET", signal: ctl.signal });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const data = await res.json().catch(() => ({}));
-    out.textContent = data.status === "ok" ? "Backend reachable ✓" : `Unexpected response: ${JSON.stringify(data).slice(0, 60)}`;
-    out.className = data.status === "ok" ? "hint" : "error";
-    $("btn-next-login").disabled = data.status !== "ok";
+    const ok = data.status === "ok";
+    out.textContent = ok ? "Backend reachable ✓" : `Unexpected response: ${JSON.stringify(data).slice(0, 60)}`;
+    out.className = ok ? "hint" : "error";
+    return ok;
   } catch (e) {
-    out.textContent = `Not reachable: ${e.message}`;
+    out.textContent = e.name === "AbortError" ? "Timed out — check the URL and your network" : `Not reachable: ${e.message}`;
     out.className = "error";
-    $("btn-next-login").disabled = true;
+    return false;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// Continue is ALWAYS clickable: it tests first and moves on when the backend
+// answers. (It used to stay disabled until a test passed, which looked like a
+// dead button whenever the test could not run.)
+async function continueToLogin() {
+  const btn = $("btn-next-login");
+  btn.disabled = true;
+  try {
+    if (await testServer()) {
+      $("step-server").hidden = true;
+      $("step-login").hidden = false;
+      $("in-user").focus();
+    }
+  } finally {
+    btn.disabled = false;
   }
 }
 
@@ -217,9 +239,10 @@ async function login() {
     state.access = data.access_token;
     state.refresh = data.refresh_token || "";
     persistSession();
+    state.user = await rpc("GetMe", {}).catch(() => null);
     await enterApp();
   } catch (e) {
-    err.textContent = e.message;
+    err.textContent = e.name === "TypeError" ? `Could not reach ${server} — check the URL` : e.message;
   }
 }
 
@@ -278,6 +301,7 @@ async function enterApp() {
   const chip = $("user-chip");
   chip.textContent = state.user?.name || state.user?.email || "connected";
   chip.hidden = false;
+  $("btn-admin").hidden = !state.user?.isAdmin;
   await loadLibrary();
 }
 
@@ -698,12 +722,8 @@ async function openService(urlPath) {
 // ---------------------------------------------------------------- wiring
 
 $("btn-test").addEventListener("click", testServer);
-$("in-server").addEventListener("keydown", (e) => { if (e.key === "Enter") testServer(); });
-$("btn-next-login").addEventListener("click", () => {
-  $("step-server").hidden = true;
-  $("step-login").hidden = false;
-  $("in-user").focus();
-});
+$("in-server").addEventListener("keydown", (e) => { if (e.key === "Enter") continueToLogin(); });
+$("btn-next-login").addEventListener("click", continueToLogin);
 $("btn-login").addEventListener("click", login);
 $("in-pass").addEventListener("keydown", (e) => { if (e.key === "Enter") login(); });
 $("btn-save-tokens").addEventListener("click", () => {
@@ -712,7 +732,75 @@ $("btn-save-tokens").addEventListener("click", () => {
   state.refresh = $("in-rt").value.trim();
   if (!state.server) return toast("server URL required", true);
   persistSession();
-  bootstrap();
+  
+// ---------------------------------------------------------------- admin dashboard
+
+async function restSend(path, method, body) {
+  const res = await fetch(`${state.server.replace(/\/$/, "")}${path}`, {
+    method,
+    headers: { "content-type": "application/json", ...(state.access ? { authorization: `Bearer ${state.access}` } : {}) },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  if (res.status === 401 && (await tryRefresh())) return restSend(path, method, body);
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.message || `${method} ${path} failed (HTTP ${res.status})`);
+  return data;
+}
+
+function fmtWhen(ts) { return ts ? new Date(Number(ts)).toLocaleString() : "never"; }
+
+async function openAdmin() {
+  $("dlg-admin").showModal();
+  await renderAdmin();
+}
+
+async function renderAdmin() {
+  const body = $("admin-body");
+  body.innerHTML = '<p class="hint">Loading…</p>';
+  try {
+    const [ov, rep, usr] = await Promise.all([
+      restSend("/api/admin/overview", "GET"),
+      restSend("/api/admin/reports", "GET").catch(() => ({ reports: [] })),
+      restSend("/api/admin/users", "GET").catch(() => ({ users: [] })),
+    ]);
+    const c = ov.counts || {};
+    const m = ov.metrics || {};
+    const drive = ov.drive && ov.drive.limit ? `Drive ${fmtGB(ov.drive.usage)} of ${fmtGB(ov.drive.limit)}` : "Drive not connected";
+    const open = (rep.reports || []).filter((r) => r.status === "open");
+    const stat = (label, n) => `<div class="stat"><div class="hint">${label}</div><div class="n">${escapeHtml(n ?? 0)}</div></div>`;
+    body.innerHTML = `
+      <div class="stat-row">
+        ${stat("Users", c.users)}${stat("Titles", c.titles)}${stat("Files", c.files)}
+        ${stat("Active jobs", c.jobsActive)}${stat("Failed (24h)", c.jobsFailed24h)}${stat("Open reports", c.reportsOpen)}
+      </div>
+      <p class="hint">Library ${fmtGB(ov.storageBytes)} · ${escapeHtml(drive)} · 24h: ${m.requests_24h ?? 0} requests, ${((m.error_rate_24h || 0) * 100).toFixed(1)}% errors, ${m.playback_starts_24h ?? 0} plays</p>
+      <div class="admin-sec"><h3>Recent jobs</h3>${(ov.recentJobs || []).map((j) =>
+        `<div class="admin-row"><span>${escapeHtml(j.status)}</span><span class="grow">${escapeHtml(j.release_name || j.kind)}${j.error ? " — " + escapeHtml(j.error) : ""}</span><span class="hint">${fmtWhen(j.updated_at)}</span></div>`).join("") || '<p class="hint">No jobs yet.</p>'}</div>
+      <div class="admin-sec"><h3>Open reports</h3>${open.map((r) =>
+        `<div class="admin-row"><span class="grow">${escapeHtml(r.target_type)} · ${escapeHtml(r.reason || "no reason")}</span>
+          <button class="btn ghost small" data-report="${escapeHtml(r.id)}" data-action="hide" type="button">Hide</button>
+          <button class="btn ghost small" data-report="${escapeHtml(r.id)}" data-action="allow" type="button">Allow</button></div>`).join("") || '<p class="hint">No open reports.</p>'}</div>
+      <div class="admin-sec"><h3>Accounts</h3>${(usr.users || []).map((u) =>
+        `<div class="admin-row"><span class="grow">${escapeHtml(u.name || u.username || u.id)}</span><span class="hint">last sign-in ${fmtWhen(u.last_login_at)}</span></div>`).join("")}</div>`;
+    for (const b of body.querySelectorAll("button[data-report]")) {
+      b.addEventListener("click", async () => {
+        try {
+          await restSend(`/api/admin/reports/${encodeURIComponent(b.dataset.report)}/resolve`, "POST", { action: b.dataset.action });
+          toast("Report resolved");
+          renderAdmin();
+        } catch (e) { toast(e.message, true); }
+      });
+    }
+  } catch (e) {
+    body.innerHTML = `<p class="error">${escapeHtml(e.message)}</p>`;
+  }
+}
+
+$("btn-admin").addEventListener("click", openAdmin);
+$("btn-admin-refresh").addEventListener("click", renderAdmin);
+$("btn-admin-close").addEventListener("click", () => $("dlg-admin").close());
+
+bootstrap();
 });
 
 $("btn-settings").addEventListener("click", openSettings);
@@ -751,5 +839,73 @@ $("search").addEventListener("input", (e) => {
     card.addEventListener("click", () => openTitle(card.dataset.id));
   }
 });
+
+
+// ---------------------------------------------------------------- admin dashboard
+
+async function restSend(path, method, body) {
+  const res = await fetch(`${state.server.replace(/\/$/, "")}${path}`, {
+    method,
+    headers: { "content-type": "application/json", ...(state.access ? { authorization: `Bearer ${state.access}` } : {}) },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  if (res.status === 401 && (await tryRefresh())) return restSend(path, method, body);
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.message || `${method} ${path} failed (HTTP ${res.status})`);
+  return data;
+}
+
+function fmtWhen(ts) { return ts ? new Date(Number(ts)).toLocaleString() : "never"; }
+
+async function openAdmin() {
+  $("dlg-admin").showModal();
+  await renderAdmin();
+}
+
+async function renderAdmin() {
+  const body = $("admin-body");
+  body.innerHTML = '<p class="hint">Loading…</p>';
+  try {
+    const [ov, rep, usr] = await Promise.all([
+      restSend("/api/admin/overview", "GET"),
+      restSend("/api/admin/reports", "GET").catch(() => ({ reports: [] })),
+      restSend("/api/admin/users", "GET").catch(() => ({ users: [] })),
+    ]);
+    const c = ov.counts || {};
+    const m = ov.metrics || {};
+    const drive = ov.drive && ov.drive.limit ? `Drive ${fmtGB(ov.drive.usage)} of ${fmtGB(ov.drive.limit)}` : "Drive not connected";
+    const open = (rep.reports || []).filter((r) => r.status === "open");
+    const stat = (label, n) => `<div class="stat"><div class="hint">${label}</div><div class="n">${escapeHtml(n ?? 0)}</div></div>`;
+    body.innerHTML = `
+      <div class="stat-row">
+        ${stat("Users", c.users)}${stat("Titles", c.titles)}${stat("Files", c.files)}
+        ${stat("Active jobs", c.jobsActive)}${stat("Failed (24h)", c.jobsFailed24h)}${stat("Open reports", c.reportsOpen)}
+      </div>
+      <p class="hint">Library ${fmtGB(ov.storageBytes)} · ${escapeHtml(drive)} · 24h: ${m.requests_24h ?? 0} requests, ${((m.error_rate_24h || 0) * 100).toFixed(1)}% errors, ${m.playback_starts_24h ?? 0} plays</p>
+      <div class="admin-sec"><h3>Recent jobs</h3>${(ov.recentJobs || []).map((j) =>
+        `<div class="admin-row"><span>${escapeHtml(j.status)}</span><span class="grow">${escapeHtml(j.release_name || j.kind)}${j.error ? " — " + escapeHtml(j.error) : ""}</span><span class="hint">${fmtWhen(j.updated_at)}</span></div>`).join("") || '<p class="hint">No jobs yet.</p>'}</div>
+      <div class="admin-sec"><h3>Open reports</h3>${open.map((r) =>
+        `<div class="admin-row"><span class="grow">${escapeHtml(r.target_type)} · ${escapeHtml(r.reason || "no reason")}</span>
+          <button class="btn ghost small" data-report="${escapeHtml(r.id)}" data-action="hide" type="button">Hide</button>
+          <button class="btn ghost small" data-report="${escapeHtml(r.id)}" data-action="allow" type="button">Allow</button></div>`).join("") || '<p class="hint">No open reports.</p>'}</div>
+      <div class="admin-sec"><h3>Accounts</h3>${(usr.users || []).map((u) =>
+        `<div class="admin-row"><span class="grow">${escapeHtml(u.name || u.username || u.id)}</span><span class="hint">last sign-in ${fmtWhen(u.last_login_at)}</span></div>`).join("")}</div>`;
+    for (const b of body.querySelectorAll("button[data-report]")) {
+      b.addEventListener("click", async () => {
+        try {
+          await restSend(`/api/admin/reports/${encodeURIComponent(b.dataset.report)}/resolve`, "POST", { action: b.dataset.action });
+          toast("Report resolved");
+          renderAdmin();
+        } catch (e) { toast(e.message, true); }
+      });
+    }
+  } catch (e) {
+    body.innerHTML = `<p class="error">${escapeHtml(e.message)}</p>`;
+  }
+}
+
+$("btn-admin").addEventListener("click", openAdmin);
+$("btn-admin-refresh").addEventListener("click", renderAdmin);
+$("btn-admin-close").addEventListener("click", () => $("dlg-admin").close());
 
 bootstrap();

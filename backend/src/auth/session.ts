@@ -7,6 +7,7 @@
 // and the `x-niva-client: native` header and receive BOTH tokens in the JSON
 // body (issueSessionJson below) — they have no cookie jar to receive them in.
 
+import { isDriveAdmin } from "../drive";
 import { cookie, parseCookies, randomToken, sha256Hex, uuid } from "../util";
 import type { Env, UserRow } from "../env";
 import { ConnectError, json } from "../http";
@@ -229,7 +230,7 @@ export async function handleSession(req: Request, env: Env): Promise<Response> {
     .bind(user.id)
     .all();
   return json({
-    user: toUser(user),
+    user: { ...toUser(user), isAdmin: await isDriveAdmin(env, user) },
     access_token: access,
     expires_in: AT_TTL_SECONDS,
     profiles: profiles.results ?? [],

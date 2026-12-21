@@ -114,6 +114,18 @@ details label { margin-top: .5rem; }
 .check { display: inline-flex; align-items: center; gap: .45rem; color: var(--text); font-size: .9rem; }
 .check input { width: auto; margin: 0; display: inline-block; }
 
+/* The `hidden` attribute must always win: #view-connect sets display:grid and
+   used to stay on screen (and over the app) after sign-in. */
+[hidden] { display: none !important; }
+
+.stat-row { display: flex; flex-wrap: wrap; gap: .6rem; margin: .8rem 0; }
+.stat { flex: 1 1 110px; background: var(--panel-2); border: 1px solid var(--line); border-radius: 10px; padding: .6rem .8rem; }
+.stat .n { font-size: 1.5rem; font-weight: 700; }
+.admin-sec { margin-top: 1rem; }
+.admin-sec h3 { margin: 0 0 .4rem; }
+.admin-row { display: flex; align-items: center; gap: .6rem; padding: .45rem .1rem; border-bottom: 1px solid var(--line); font-size: .88rem; }
+.admin-row .grow { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
 /* ---------------------------------------------------------------- buttons */
 .btn {
   display: inline-flex; align-items: center; gap: .4rem;

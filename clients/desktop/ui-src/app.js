@@ -634,6 +634,9 @@
   ];
   var BOTTOM_ITEMS = ["home", "discover", "search", "calendar", "library"];
   var MORE_ITEMS = ["playlists", "downloads", "jobs", "year", "settings"];
+  var ADMIN_NAV = ["admin", "nav_admin", "shield"];
+  function isAdminUser() { return !!(state.user && (state.user.isAdmin || state.user.is_admin)); }
+  function moreItems() { return isAdminUser() ? MORE_ITEMS.concat(["admin"]) : MORE_ITEMS; }
 
   function brandLink(href) {
     var a = h("a", { class: "brand", href: href || "#/home" });
@@ -789,7 +792,7 @@
       });
       pop.append(prof);
       var more = h("div", { class: "row-list" });
-      MORE_ITEMS.forEach(function (item) {
+      moreItems().forEach(function (item) {
         var label = t("nav_" + item);
         more.append(h("a", { class: "ctx-item", href: "#/" + item }, label));
       });
@@ -829,7 +832,7 @@
       sideNav.append(a);
     });
     var sideNav2 = h("nav", { class: "side-links", "aria-label": "Collections" });
-    NAV_ITEMS.slice(5).forEach(function (item) {
+    (isAdminUser() ? NAV_ITEMS.concat([ADMIN_NAV]) : NAV_ITEMS).slice(5).forEach(function (item) {
       var a = h("a", { class: "side-link", href: "#/" + item[0] }, h("span", null, t(item[1])));
       if (window.icon) a.prepend(window.icon(item[2]));
       if (active === item[0]) a.setAttribute("aria-current", "page");
@@ -3133,6 +3136,86 @@
     }
   }
 
+  // ------------------------------------------------------------------ admin dashboard (v11)
+
+  function renderAdmin(seq) {
+    var content = h("div", null, h("h1", null, t("nav_admin", "Admin")));
+    shell(content, "admin");
+    if (!isAdminUser()) {
+      content.append(h("p", { class: "muted" }, "This page is for the library admin. If this is your server, make sure ADMIN_EMAIL is your username (or leave it empty so the first account is the admin), then sign in again."));
+      return;
+    }
+    function gb(n) { return (Number(n || 0) / 1073741824).toFixed(1) + " GB"; }
+    function when(ts) { return ts ? new Date(Number(ts)).toLocaleString() : "never"; }
+    function tile(label, value) {
+      return h("div", { class: "card", style: "flex:1 1 140px;min-width:140px;margin:0" },
+        h("div", { class: "muted small" }, label), h("div", { style: "font-size:1.7rem;font-weight:700" }, String(value)));
+    }
+    var tiles = h("div", { style: "display:flex;flex-wrap:wrap;gap:.7rem;margin-bottom:1rem" }, h("p", { class: "muted" }, "Loading…"));
+    var storage = h("div", { class: "card", style: "margin-bottom:1rem" });
+    var jobsCard = h("div", { class: "card", style: "margin-bottom:1rem" });
+    var reportsCard = h("div", { class: "card", style: "margin-bottom:1rem" });
+    var usersCard = h("div", { class: "card", style: "margin-bottom:1rem" });
+    content.append(tiles, storage, jobsCard, reportsCard, usersCard);
+
+    function loadOverview() {
+      return restRaw("/api/admin/overview").then(function (d) {
+        if (seq !== state.routeSeq) return;
+        var c = d.counts || {};
+        tiles.replaceChildren(tile("Users", c.users), tile("Titles", c.titles), tile("Files on Drive", c.files),
+          tile("Active jobs", c.jobsActive), tile("Failed jobs (24h)", c.jobsFailed24h), tile("Open reports", c.reportsOpen));
+        var m = d.metrics || {};
+        storage.replaceChildren(h("h2", null, "Storage & health"),
+          h("p", null, "Library files: " + gb(d.storageBytes) +
+            (d.drive && d.drive.limit ? " · Drive " + gb(d.drive.usage) + " of " + gb(d.drive.limit) + " used" : " · Drive not connected")),
+          h("p", { class: "muted small" }, "Last 24h — requests " + (m.requests_24h || 0) + ", error rate " + (((m.error_rate_24h || 0) * 100).toFixed(1)) +
+            "%, playbacks " + (m.playback_starts_24h || 0) + ", cache hits " + (m.cache_hits_24h || 0)),
+          (d.drive ? "" : h("a", { class: "btn btn-small", href: "/auth/drive" }, "Connect Google Drive")));
+        jobsCard.replaceChildren(h("h2", null, "Recent jobs"));
+        if (!(d.recentJobs || []).length) jobsCard.append(h("p", { class: "muted" }, "No jobs yet."));
+        (d.recentJobs || []).forEach(function (j) {
+          jobsCard.append(h("div", { class: "row-item" },
+            h("span", { class: "status-" + (j.status === "queued" ? "pending" : j.status === "succeeded" || j.status === "done" ? "done" : j.status) }, j.status),
+            h("span", { style: "flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" }, " " + (j.release_name || j.kind) + (j.error ? " — " + j.error : "")),
+            h("span", { class: "muted small" }, Math.round((j.progress || 0) * (j.progress <= 1 ? 100 : 1)) + "% · " + when(j.updated_at))));
+        });
+      }).catch(function (e) { tiles.replaceChildren(h("p", { class: "error" }, e.message || "Could not load the dashboard")); });
+    }
+
+    function loadReports() {
+      return restRaw("/api/admin/reports").then(function (d) {
+        reportsCard.replaceChildren(h("h2", null, "Reports"));
+        var open = (d.reports || []).filter(function (r) { return r.status === "open"; });
+        if (!open.length) reportsCard.append(h("p", { class: "muted" }, "No open reports."));
+        open.forEach(function (r) {
+          function resolve(action) {
+            restRaw("/api/admin/reports/" + encodeURIComponent(r.id) + "/resolve", { method: "POST",
+              headers: { "content-type": "application/json" }, body: JSON.stringify({ action: action }) })
+              .then(function () { toast("Report resolved", "ok"); loadReports(); loadOverview(); })
+              .catch(function (e) { toast(e.message, "error"); });
+          }
+          reportsCard.append(h("div", { class: "row-item" },
+            h("span", { style: "flex:1" }, r.target_type + " · " + (r.reason || "no reason given") + " · " + when(r.created_at)),
+            btn("Hide", "close", { class: "btn btn-ghost btn-small", onclick: function () { resolve("hide"); } }),
+            btn("Allow", "check", { class: "btn btn-ghost btn-small", onclick: function () { resolve("allow"); } })));
+        });
+      }).catch(function (e) { reportsCard.replaceChildren(h("h2", null, "Reports"), h("p", { class: "error" }, e.message)); });
+    }
+
+    function loadUsers() {
+      return restRaw("/api/admin/users").then(function (d) {
+        usersCard.replaceChildren(h("h2", null, "Accounts"));
+        (d.users || []).forEach(function (u) {
+          usersCard.append(h("div", { class: "row-item" },
+            h("span", { style: "flex:1" }, (u.name || u.username || u.id)),
+            h("span", { class: "muted small" }, "joined " + when(u.created_at) + " · last sign-in " + when(u.last_login_at))));
+        });
+      }).catch(function (e) { usersCard.replaceChildren(h("h2", null, "Accounts"), h("p", { class: "error" }, e.message)); });
+    }
+
+    loadOverview(); loadReports(); loadUsers();
+  }
+
   // ------------------------------------------------------------------ settings
 
   function renderSettings() {
@@ -3349,6 +3432,12 @@
       h("div", { class: "field" }, h("label", null, "Active profile"), profileSelect),
     );
 
+    if (isAdminUser()) {
+      content.append(h("div", { class: "card", style: "margin-bottom:1rem" },
+        h("h2", null, "Admin"),
+        h("p", { class: "muted small" }, "You are the library admin: users, storage, jobs and reports live in the dashboard."),
+        h("a", { class: "btn btn-primary btn-small", href: "#/admin" }, "Open admin dashboard")));
+    }
     content.append(keysCard(), cleanupCard());
 
     // ---- connected services (Connect to Google / Connect to GitHub) ------
@@ -3819,6 +3908,7 @@
       case "downloads": renderDownloads(seq); break;
       case "jobs": renderJobs(); break;
       case "settings": renderSettings(); break;
+      case "admin": renderAdmin(seq); break;
       case "year": renderYear(seq); break;
       case "u": renderPublicProfile(r.parts[1] || "", seq); break;
       case "p": renderSharedPlaylist(r.parts[1] || "", seq); break;

@@ -117,7 +117,7 @@ export async function computeOpsMetrics(env: Env): Promise<OpsMetrics> {
     env.DB.prepare("SELECT COUNT(*) AS n FROM ops_logs WHERE ts > ?").bind(since).first<{ n: number }>(),
     env.DB.prepare("SELECT COUNT(*) AS n FROM ops_logs WHERE ts > ? AND level = 'error'").bind(since).first<{ n: number }>(),
     env.DB.prepare(`SELECT COUNT(*) AS n FROM ops_logs WHERE ts > ? AND fields_json LIKE '%"cache":"hit"%'`).bind(since).first<{ n: number }>(),
-    env.DB.prepare(`SELECT COUNT(*) AS n FROM ops_logs WHERE ts > ? AND status = 429`).bind(since).first<{ n: number }>(),
+    env.DB.prepare(`SELECT COUNT(*) AS n FROM ops_logs WHERE ts > ? AND fields_json LIKE '%"status":429%'`).bind(since).first<{ n: number }>(),
     // Playback starts = signed stream tokens issued (the canonical "play" event).
     env.DB.prepare(`SELECT COUNT(*) AS n FROM ops_logs WHERE ts > ? AND route = '/niva.v1.Api/GetStreamToken' AND status = 200`).bind(since).first<{ n: number }>(),
   ]);

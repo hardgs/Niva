@@ -5,6 +5,7 @@
 // every path that is not an API route.
 
 import type { Env } from "./env";
+import { handleAdminOverview, handleAdminUsers } from "./api/admin";
 import { ConnectError, connectErrorResponse, json, preflight, withCors } from "./http";
 // Service connects only (v6): Google = Drive storage (/auth/drive), GitHub =
 // runner token (/auth/github/connect). OAuth LOGIN was removed — the platform
@@ -220,6 +221,8 @@ async function route(req: Request, env: Env, url: URL, execCtx: ExecutionContext
 
   // ---- moderation (UPDATE 13c) --------------------------------------------
   if (path === "/api/report" && method === "POST") return withCors(await handleReport(req, env));
+  if (path === "/api/admin/overview" && method === "GET") return withCors(await handleAdminOverview(req, env));
+  if (path === "/api/admin/users" && method === "GET") return withCors(await handleAdminUsers(req, env));
   if (path === "/api/admin/reports" && method === "GET") return withCors(await handleAdminReports(req, env));
   if ((m = /^\/api\/admin\/reports\/([^/]+)\/resolve$/.exec(path)) && method === "POST") {
     return withCors(await handleAdminResolveReport(req, env, m[1]));

@@ -215,5 +215,6 @@
   "director": "Director",
   "cast": "Cast",
   "no_plot": "Plot metadata is not configured (set OMDB_API_KEY for full plots).",
-  "sign_in_first": "Sign in first — then you can connect Google Drive and GitHub from Settings."
+  "sign_in_first": "Sign in first — then you can connect Google Drive and GitHub from Settings.",
+  "nav_admin": "Admin"
 }

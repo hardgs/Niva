@@ -33,7 +33,7 @@ npx @tauri-apps/cli android init              # generates src-tauri/gen/android
 cd ../.. && node scripts/android-patch.mjs    # injects NivaAndroid bridge + ExoPlayer
 cd clients/mobile
 npx @tauri-apps/cli android build --apk \
-  --target aarch64-linux-android --target armv7-linux-androideabi
+  --target aarch64 --target armv7
 ```
 
 The tag workflow (`.github/workflows/release.yml`) runs exactly this on every

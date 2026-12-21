@@ -24,10 +24,10 @@
             <input id="in-server" type="text" inputmode="url" autocapitalize="off" placeholder="https://niva.your-name.workers.dev" spellcheck="false" />
           </label>
           <div class="row">
-            <button id="btn-test" class="btn ghost">Test connection</button>
+            <button id="btn-test" class="btn ghost" type="button">Test connection</button>
             <span id="test-result" class="hint"></span>
             <span class="spacer"></span>
-            <button id="btn-next-login" class="btn primary" disabled>Continue</button>
+            <button id="btn-next-login" class="btn primary" type="button">Continue</button>
           </div>
         </section>
 
@@ -67,6 +67,7 @@
         <input id="search" class="search" type="search" placeholder="Filter library…" />
         <button id="btn-smart" class="btn primary" title="Smart search — find the best release across indexers">Smart search</button>
         <div class="actions">
+          <button id="btn-admin" class="btn ghost" title="Admin dashboard" hidden>Admin</button>
           <button id="btn-offline" class="btn ghost" title="Offline downloads">Offline</button>
           <button id="btn-settings" class="btn ghost" title="Settings">Settings</button>
           <span id="user-chip" class="chip" hidden></span>
@@ -126,6 +127,17 @@
       <div class="progress"><div id="job-bar" class="bar"></div></div>
       <p id="job-detail" class="hint">waiting for runner…</p>
       <div class="row"><span class="spacer"></span><button id="btn-job-close" class="btn ghost">Close</button></div>
+    </dialog>
+
+    <!-- Admin dashboard (only shown to the library admin) -->
+    <dialog id="dlg-admin">
+      <h2>Admin dashboard</h2>
+      <div id="admin-body"><p class="hint">Loading…</p></div>
+      <div class="row">
+        <button id="btn-admin-refresh" class="btn ghost small" type="button">Refresh</button>
+        <span class="spacer"></span>
+        <button id="btn-admin-close" class="btn primary" type="button">Close</button>
+      </div>
     </dialog>
 
     <!-- Settings -->

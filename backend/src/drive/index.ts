@@ -50,10 +50,27 @@ export async function openSecret(secret: string, sealed: string): Promise<string
 
 // ------------------------------------------------------------------ admin
 
-/** The Drive owner: ADMIN_EMAIL when set, otherwise the first user who ever signed in. */
+/**
+ * The library admin (also the Drive owner): ADMIN_EMAIL when set, otherwise the
+ * first account ever created.
+ *
+ * v11 fix: password accounts are stored with an EMPTY email, so comparing
+ * ADMIN_EMAIL against `user.email` alone could never match and the admin was
+ * treated as a regular user. ADMIN_EMAIL now matches the email, the username
+ * (provider_uid) or the display name, case-insensitive. If ADMIN_EMAIL is set
+ * but matches no account at all, the first account is the admin instead of
+ * nobody being one.
+ */
 export async function isDriveAdmin(env: Env, user: UserRow): Promise<boolean> {
   const admin = (env.ADMIN_EMAIL ?? "").trim().toLowerCase();
-  if (admin) return user.email.toLowerCase() === admin;
+  if (admin) {
+    const ids = [user.email, user.provider_uid, user.name].map((v) => (v ?? "").trim().toLowerCase());
+    if (ids.includes(admin)) return true;
+    const anyMatch = await env.DB.prepare(
+      "SELECT id FROM users WHERE lower(email) = ?1 OR lower(provider_uid) = ?1 OR lower(name) = ?1 LIMIT 1",
+    ).bind(admin).first<{ id: string }>();
+    if (anyMatch) return false;
+  }
   const first = await env.DB.prepare("SELECT id FROM users ORDER BY created_at ASC, id ASC LIMIT 1").first<{ id: string }>();
   return first?.id === user.id;
 }

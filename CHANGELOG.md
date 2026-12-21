@@ -3,6 +3,14 @@
 All notable changes to Niva are documented here. Format follows
 [Keep a Changelog](https://keepachangelog.com); versioning is SemVer.
 
+## v11 — build + admin fixes
+
+- **Android release build**: `tauri android build --target` takes short ABI names. Now `--target aarch64 --target armv7` (the Rust triples were rejected).
+- **Admin was never recognised**: password accounts have an empty email, so `ADMIN_EMAIL` never matched. It now matches email, username or display name; if it matches nobody, the first account is the admin. `GetMe` and `/api/session` return `isAdmin`.
+- **Admin dashboard** (web/Android: `#/admin`, desktop: Admin button): users, titles, files, jobs, storage, 24h health, report moderation, accounts. New session-authenticated `GET /api/admin/overview`, `GET /api/admin/users`; `/api/admin/reports*` accept the admin session as well as `x-niva-admin`.
+- **Desktop connect screen**: Continue is never disabled (it tests, then proceeds), 12 s timeout with clear errors, `[hidden]` now always wins (the connect view stayed on screen after sign-in).
+- Fixed ops metrics query (`status` is not a column of `ops_logs`).
+
 ## Unreleased
 
 ## v10 — the IMDb catalog IS the library (2026-12-21)

@@ -5,15 +5,13 @@
 import type { Env } from "../env";
 import { json } from "../http";
 import { requireUser } from "../auth/session";
+import { adminAccess } from "./admin";
 import { isEnabled } from "../lib/kv";
 import { enforceRateLimit } from "../lib/ratelimit";
 import { ownProfile } from "./watch";
 import { consoleLogLine, newErrorId } from "../lib/ops";
 import { randomTokenBase32, uuid } from "../util";
 
-function adminOk(req: Request, env: Env): boolean {
-  return !!env.ADMIN_TOKEN && req.headers.get("x-niva-admin") === env.ADMIN_TOKEN;
-}
 
 // ------------------------------------------------------------------ shared playlist (UPDATE 2b)
 
@@ -124,7 +122,7 @@ export async function handleReport(req: Request, env: Env): Promise<Response> {
 
 // GET /api/admin/reports — JSON-only operator queue (ADMIN_TOKEN).
 export async function handleAdminReports(req: Request, env: Env): Promise<Response> {
-  if (!adminOk(req, env)) return json({ code: "permission_denied", message: "admin token required" }, 403);
+  if (!(await adminAccess(req, env))) return json({ code: "permission_denied", message: "admin token required" }, 403);
   const rows = await env.DB.prepare(
     "SELECT * FROM content_reports ORDER BY created_at DESC LIMIT 200",
   ).all();
@@ -134,7 +132,7 @@ export async function handleAdminReports(req: Request, env: Env): Promise<Respon
 // POST /api/admin/reports/:id/resolve {action: "hide" | "allow"}
 export async function handleAdminResolveReport(req: Request, env: Env, id: string): Promise<Response> {
   if (req.method !== "POST") return json({ code: "unimplemented", message: "POST only" }, 405);
-  if (!adminOk(req, env)) return json({ code: "permission_denied", message: "admin token required" }, 403);
+  if (!(await adminAccess(req, env))) return json({ code: "permission_denied", message: "admin token required" }, 403);
   const body = (await req.json().catch(() => ({}))) as { action?: string };
   const action = body.action === "hide" ? "resolved_hide" : body.action === "allow" ? "resolved_allow" : "";
   if (!action) return json({ code: "invalid_argument", message: 'action must be "hide" or "allow"' }, 400);

@@ -193,8 +193,10 @@ jobs:
       - name: Build APKs (arm64 + armv7)
         run: |
           VER="${TAG#v}"
+          # Tauri's CLI takes short ABI names (aarch64 | armv7 | i686 | x86_64),
+          # NOT Rust triples. (v11 fix: "aarch64-linux-android" is rejected.)
           npx --yes @tauri-apps/cli@^2 android build --apk \
-            --target aarch64-linux-android --target armv7-linux-androideabi \
+            --target aarch64 --target armv7 \
             --config "{\"version\":\"$VER\"}"
         working-directory: clients/mobile
 
