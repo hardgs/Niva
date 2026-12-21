@@ -19,7 +19,8 @@
     "test": "npm run test --workspace backend",
     "budget": "node scripts/budget.mjs",
     "a11y": "node scripts/a11y.mjs",
-    "cache-audit": "node scripts/cache-audit.mjs"
+    "cache-audit": "node scripts/cache-audit.mjs",
+    "tauri": "npx --yes @tauri-apps/cli@^2"
   },
   "devDependencies": {
     "@axe-core/playwright": "^4.10.2",

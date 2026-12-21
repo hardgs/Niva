@@ -2,20 +2,40 @@
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Niva</title>
-<style>body{font:16px sans-serif;background:#111527;color:#eee;padding:48px 20px}input,button{box-sizing:border-box;width:100%;font:inherit;padding:14px;margin-top:12px;border-radius:8px;border:1px solid #556}button{background:#f5b942;color:#111}</style>
-</head><body>
-<h1>Niva</h1><p>Enter your backend address.</p>
-<form id="f"><input id="u" type="text" inputmode="url" autocapitalize="off" spellcheck="false" placeholder="niva.your-name.workers.dev">
-<button>Open</button></form><p id="e"></p>
+<style>
+  body{font:16px system-ui,sans-serif;background:#111527;color:#eee;margin:0;padding:48px 20px;min-height:100vh;box-sizing:border-box}
+  main{max-width:440px;margin:0 auto}
+  h1{margin:0 0 .3rem}
+  input,button{box-sizing:border-box;width:100%;font:inherit;padding:14px;margin-top:12px;border-radius:10px;border:1px solid #556;background:#1a2040;color:#eee}
+  button{background:#f5b942;color:#111;font-weight:700;border:0}
+  #e{color:#ff9b9b;min-height:1.4em}
+  .muted{color:#9aa5cf;font-size:.9rem}
+</style>
+</head><body><main>
+<h1>Niva</h1>
+<p class="muted">Enter your backend address.</p>
+<form id="f"><input id="u" type="text" inputmode="url" autocapitalize="off" autocomplete="url" spellcheck="false" placeholder="niva.your-name.workers.dev">
+<button type="submit">Open</button></form>
+<p id="e" role="alert"></p>
 <script>
-var u = document.getElementById("u");
+var u = document.getElementById("u"), e = document.getElementById("e");
 u.value = localStorage.getItem("niva_server") || "";
 function open_(v) {
   if (!/^https?:\/\//i.test(v)) v = "https://" + v;
-  try { v = new URL(v).origin; } catch (x) { document.getElementById("e").textContent = "Invalid address"; return; }
-  localStorage.setItem("niva_server", v);
-  location.href = v;
+  try { v = new URL(v).origin; } catch (x) { e.textContent = "Invalid address"; return; }
+  e.textContent = "Connecting to " + v + "…";
+  fetch(v + "/healthz").then(function (r) { return r.json(); }).then(function (d) {
+    if (!d || d.status !== "ok") throw new Error("not a Niva backend");
+    localStorage.setItem("niva_server", v);
+    location.href = v;
+  }).catch(function (err) {
+    e.textContent = "Could not reach " + v + " (" + (err && err.message || err) + "). Check the address and your connection.";
+  });
 }
 document.getElementById("f").onsubmit = function (ev) { ev.preventDefault(); if (u.value.trim()) open_(u.value.trim()); };
-if (u.value && !sessionStorage.getItem("opened")) { sessionStorage.setItem("opened", "1"); open_(u.value); }
-</script></body></html>
+// Reopen the saved backend automatically, but keep this screen reachable: add #change to stay here.
+if (u.value && location.hash !== "#change" && !sessionStorage.getItem("opened")) {
+  sessionStorage.setItem("opened", "1");
+  setTimeout(function () { open_(u.value); }, 400);
+}
+</script></main></body></html>

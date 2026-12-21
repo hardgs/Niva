@@ -10,6 +10,7 @@
 //   2. sign in with username + password (x-niva-client: native) -> token pair
 //   3. done — advanced token paste survives for TV/headless setups.
 "use strict";
+window.__nivaBooted = true;
 
 const $ = (id) => document.getElementById(id);
 const THE_METRICS = {
@@ -733,74 +734,7 @@ $("btn-save-tokens").addEventListener("click", () => {
   if (!state.server) return toast("server URL required", true);
   persistSession();
   
-// ---------------------------------------------------------------- admin dashboard
-
-async function restSend(path, method, body) {
-  const res = await fetch(`${state.server.replace(/\/$/, "")}${path}`, {
-    method,
-    headers: { "content-type": "application/json", ...(state.access ? { authorization: `Bearer ${state.access}` } : {}) },
-    body: body ? JSON.stringify(body) : undefined,
-  });
-  if (res.status === 401 && (await tryRefresh())) return restSend(path, method, body);
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.message || `${method} ${path} failed (HTTP ${res.status})`);
-  return data;
-}
-
-function fmtWhen(ts) { return ts ? new Date(Number(ts)).toLocaleString() : "never"; }
-
-async function openAdmin() {
-  $("dlg-admin").showModal();
-  await renderAdmin();
-}
-
-async function renderAdmin() {
-  const body = $("admin-body");
-  body.innerHTML = '<p class="hint">Loading…</p>';
-  try {
-    const [ov, rep, usr] = await Promise.all([
-      restSend("/api/admin/overview", "GET"),
-      restSend("/api/admin/reports", "GET").catch(() => ({ reports: [] })),
-      restSend("/api/admin/users", "GET").catch(() => ({ users: [] })),
-    ]);
-    const c = ov.counts || {};
-    const m = ov.metrics || {};
-    const drive = ov.drive && ov.drive.limit ? `Drive ${fmtGB(ov.drive.usage)} of ${fmtGB(ov.drive.limit)}` : "Drive not connected";
-    const open = (rep.reports || []).filter((r) => r.status === "open");
-    const stat = (label, n) => `<div class="stat"><div class="hint">${label}</div><div class="n">${escapeHtml(n ?? 0)}</div></div>`;
-    body.innerHTML = `
-      <div class="stat-row">
-        ${stat("Users", c.users)}${stat("Titles", c.titles)}${stat("Files", c.files)}
-        ${stat("Active jobs", c.jobsActive)}${stat("Failed (24h)", c.jobsFailed24h)}${stat("Open reports", c.reportsOpen)}
-      </div>
-      <p class="hint">Library ${fmtGB(ov.storageBytes)} · ${escapeHtml(drive)} · 24h: ${m.requests_24h ?? 0} requests, ${((m.error_rate_24h || 0) * 100).toFixed(1)}% errors, ${m.playback_starts_24h ?? 0} plays</p>
-      <div class="admin-sec"><h3>Recent jobs</h3>${(ov.recentJobs || []).map((j) =>
-        `<div class="admin-row"><span>${escapeHtml(j.status)}</span><span class="grow">${escapeHtml(j.release_name || j.kind)}${j.error ? " — " + escapeHtml(j.error) : ""}</span><span class="hint">${fmtWhen(j.updated_at)}</span></div>`).join("") || '<p class="hint">No jobs yet.</p>'}</div>
-      <div class="admin-sec"><h3>Open reports</h3>${open.map((r) =>
-        `<div class="admin-row"><span class="grow">${escapeHtml(r.target_type)} · ${escapeHtml(r.reason || "no reason")}</span>
-          <button class="btn ghost small" data-report="${escapeHtml(r.id)}" data-action="hide" type="button">Hide</button>
-          <button class="btn ghost small" data-report="${escapeHtml(r.id)}" data-action="allow" type="button">Allow</button></div>`).join("") || '<p class="hint">No open reports.</p>'}</div>
-      <div class="admin-sec"><h3>Accounts</h3>${(usr.users || []).map((u) =>
-        `<div class="admin-row"><span class="grow">${escapeHtml(u.name || u.username || u.id)}</span><span class="hint">last sign-in ${fmtWhen(u.last_login_at)}</span></div>`).join("")}</div>`;
-    for (const b of body.querySelectorAll("button[data-report]")) {
-      b.addEventListener("click", async () => {
-        try {
-          await restSend(`/api/admin/reports/${encodeURIComponent(b.dataset.report)}/resolve`, "POST", { action: b.dataset.action });
-          toast("Report resolved");
-          renderAdmin();
-        } catch (e) { toast(e.message, true); }
-      });
-    }
-  } catch (e) {
-    body.innerHTML = `<p class="error">${escapeHtml(e.message)}</p>`;
-  }
-}
-
-$("btn-admin").addEventListener("click", openAdmin);
-$("btn-admin-refresh").addEventListener("click", renderAdmin);
-$("btn-admin-close").addEventListener("click", () => $("dlg-admin").close());
-
-bootstrap();
+  bootstrap();
 });
 
 $("btn-settings").addEventListener("click", openSettings);
@@ -866,30 +800,90 @@ async function renderAdmin() {
   const body = $("admin-body");
   body.innerHTML = '<p class="hint">Loading…</p>';
   try {
-    const [ov, rep, usr] = await Promise.all([
+    const [ov, rep, usr, set] = await Promise.all([
       restSend("/api/admin/overview", "GET"),
       restSend("/api/admin/reports", "GET").catch(() => ({ reports: [] })),
       restSend("/api/admin/users", "GET").catch(() => ({ users: [] })),
+      restSend("/api/admin/settings", "GET").catch(() => ({ settings: { signupMode: "closed", maxUsers: 0 } })),
     ]);
     const c = ov.counts || {};
     const m = ov.metrics || {};
+    const st = set.settings || {};
     const drive = ov.drive && ov.drive.limit ? `Drive ${fmtGB(ov.drive.usage)} of ${fmtGB(ov.drive.limit)}` : "Drive not connected";
     const open = (rep.reports || []).filter((r) => r.status === "open");
     const stat = (label, n) => `<div class="stat"><div class="hint">${label}</div><div class="n">${escapeHtml(n ?? 0)}</div></div>`;
+    const sel = (v) => (st.signupMode === v ? "selected" : "");
     body.innerHTML = `
       <div class="stat-row">
         ${stat("Users", c.users)}${stat("Titles", c.titles)}${stat("Files", c.files)}
         ${stat("Active jobs", c.jobsActive)}${stat("Failed (24h)", c.jobsFailed24h)}${stat("Open reports", c.reportsOpen)}
       </div>
       <p class="hint">Library ${fmtGB(ov.storageBytes)} · ${escapeHtml(drive)} · 24h: ${m.requests_24h ?? 0} requests, ${((m.error_rate_24h || 0) * 100).toFixed(1)}% errors, ${m.playback_starts_24h ?? 0} plays</p>
-      <div class="admin-sec"><h3>Recent jobs</h3>${(ov.recentJobs || []).map((j) =>
-        `<div class="admin-row"><span>${escapeHtml(j.status)}</span><span class="grow">${escapeHtml(j.release_name || j.kind)}${j.error ? " — " + escapeHtml(j.error) : ""}</span><span class="hint">${fmtWhen(j.updated_at)}</span></div>`).join("") || '<p class="hint">No jobs yet.</p>'}</div>
+
+      <div class="admin-sec"><h3>Sign-up settings</h3>
+        <label>Who can sign up
+          <select id="adm-signup">
+            <option value="open" ${sel("open")}>Open — anyone can create an account</option>
+            <option value="approval" ${sel("approval")}>Approval — new accounts wait for you</option>
+            <option value="closed" ${sel("closed")}>Closed — only you create accounts</option>
+          </select></label>
+        <label>Account limit (0 = unlimited)<input id="adm-max" type="number" min="0" value="${Number(st.maxUsers || 0)}" /></label>
+        <div class="row"><span class="spacer"></span><button id="adm-save" class="btn primary small" type="button">Save settings</button></div>
+      </div>
+
+      <div class="admin-sec"><h3>Create an account</h3>
+        <label>Username<input id="adm-new-user" type="text" autocomplete="off" spellcheck="false" /></label>
+        <label>Password (10+ characters)<input id="adm-new-pass" type="text" autocomplete="off" spellcheck="false" /></label>
+        <div class="row"><span class="hint">Works even when sign-up is closed.</span><span class="spacer"></span><button id="adm-create" class="btn primary small" type="button">Create account</button></div>
+      </div>
+
+      <div class="admin-sec"><h3>Accounts</h3>${(usr.users || []).map((u) => `
+        <div class="admin-row"><span class="grow">${escapeHtml(u.name || u.username || u.id)}${u.you ? " (you)" : ""}${u.status !== "active" ? " · " + escapeHtml(u.status) : ""}</span>
+          <span class="hint">${fmtWhen(u.last_login_at)}</span>
+          ${u.status === "pending" ? `<button class="btn primary small" data-user="${escapeHtml(u.id)}" data-act="approve" type="button">Approve</button>` : ""}
+          ${u.status === "disabled" ? `<button class="btn ghost small" data-user="${escapeHtml(u.id)}" data-act="enable" type="button">Enable</button>` : ""}
+          ${u.status === "active" && !u.you ? `<button class="btn ghost small" data-user="${escapeHtml(u.id)}" data-act="disable" type="button">Disable</button>` : ""}
+          <button class="btn ghost small" data-user="${escapeHtml(u.id)}" data-act="reset-password" type="button">Reset password</button>
+        </div>`).join("")}</div>
+
       <div class="admin-sec"><h3>Open reports</h3>${open.map((r) =>
         `<div class="admin-row"><span class="grow">${escapeHtml(r.target_type)} · ${escapeHtml(r.reason || "no reason")}</span>
           <button class="btn ghost small" data-report="${escapeHtml(r.id)}" data-action="hide" type="button">Hide</button>
           <button class="btn ghost small" data-report="${escapeHtml(r.id)}" data-action="allow" type="button">Allow</button></div>`).join("") || '<p class="hint">No open reports.</p>'}</div>
-      <div class="admin-sec"><h3>Accounts</h3>${(usr.users || []).map((u) =>
-        `<div class="admin-row"><span class="grow">${escapeHtml(u.name || u.username || u.id)}</span><span class="hint">last sign-in ${fmtWhen(u.last_login_at)}</span></div>`).join("")}</div>`;
+
+      <div class="admin-sec"><h3>Recent jobs</h3>${(ov.recentJobs || []).map((j) =>
+        `<div class="admin-row"><span>${escapeHtml(j.status)}</span><span class="grow">${escapeHtml(j.release_name || j.kind)}${j.error ? " — " + escapeHtml(j.error) : ""}</span><span class="hint">${fmtWhen(j.updated_at)}</span></div>`).join("") || '<p class="hint">No jobs yet.</p>'}</div>`;
+
+    $("adm-save").addEventListener("click", async () => {
+      try {
+        await restSend("/api/admin/settings", "POST", { signupMode: $("adm-signup").value, maxUsers: Number($("adm-max").value || 0) });
+        toast("Settings saved");
+      } catch (e) { toast(e.message, true); }
+    });
+    $("adm-create").addEventListener("click", async () => {
+      try {
+        await restSend("/api/admin/users/create", "POST", { username: $("adm-new-user").value, password: $("adm-new-pass").value });
+        toast("Account created");
+        renderAdmin();
+      } catch (e) { toast(e.message, true); }
+    });
+    for (const b of body.querySelectorAll("button[data-user]")) {
+      b.addEventListener("click", async () => {
+        const act = b.dataset.act;
+        let payload = {};
+        if (act === "reset-password") {
+          const np = window.prompt("New password (10+ characters):");
+          if (!np) return;
+          payload = { password: np };
+        }
+        if (act === "disable" && !window.confirm("Disable this account? They are signed out everywhere.")) return;
+        try {
+          await restSend(`/api/admin/users/${encodeURIComponent(b.dataset.user)}/${act}`, "POST", payload);
+          toast("Done");
+          renderAdmin();
+        } catch (e) { toast(e.message, true); }
+      });
+    }
     for (const b of body.querySelectorAll("button[data-report]")) {
       b.addEventListener("click", async () => {
         try {

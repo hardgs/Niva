@@ -10,6 +10,9 @@ All notable changes to Niva are documented here. Format follows
 - **Admin dashboard** (web/Android: `#/admin`, desktop: Admin button): users, titles, files, jobs, storage, 24h health, report moderation, accounts. New session-authenticated `GET /api/admin/overview`, `GET /api/admin/users`; `/api/admin/reports*` accept the admin session as well as `x-niva-admin`.
 - **Desktop connect screen**: Continue is never disabled (it tests, then proceeds), 12 s timeout with clear errors, `[hidden]` now always wins (the connect view stayed on screen after sign-in).
 - Fixed ops metrics query (`status` is not a column of `ops_logs`).
+- **Android build (gradle)**: `npm error Missing script: "tauri"` — added `clients/mobile/package.json` (and desktop, root) with a `tauri` script so Gradle's Rust plugin can run the CLI.
+- **Blank native screens**: removed the desktop page's own CSP meta tag (it can block `app.js`/`app.css` on the webview's custom scheme), the connect screen is visible by default, and a boot watchdog shows an error instead of an empty window. Android connect page now verifies `/healthz` before opening and shows errors.
+- **Admin settings**: sign-up mode (open / approval / closed, `ALLOW_SIGNUP` is only the default), account limit, create accounts, approve pending accounts, disable/enable (signs the user out everywhere), reset passwords. New endpoints: `GET|POST /api/admin/settings`, `POST /api/admin/users/create`, `POST /api/admin/users/:id/(approve|disable|enable|reset-password)`, public `GET /api/auth/config`. No migration needed (stored in the kv table).
 
 ## Unreleased
 

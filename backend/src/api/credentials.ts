@@ -12,6 +12,7 @@ import { json } from "../http";
 import { issueSessionJson, issueSessionResponse, requireUser } from "../auth/session";
 import { enforceRateLimit } from "../lib/ratelimit";
 import { hmacB64u, timingSafeEq } from "../util";
+import { getAdminSettings, getStatusMap, setUserStatus } from "../lib/admin-settings";
 
 const PROVIDERS = ["groq", "google", "openai", "openrouter"];
 const enc = new TextEncoder();
@@ -29,6 +30,27 @@ async function derive(password: string, salt: Uint8Array): Promise<string> {
   const key = await crypto.subtle.importKey("raw", enc.encode(password), "PBKDF2", false, ["deriveBits"]);
   // 100k is the Workers runtime maximum for PBKDF2.
   return b64(await crypto.subtle.deriveBits({ name: "PBKDF2", hash: "SHA-256", salt, iterations: 100_000 }, key, 256));
+}
+
+/** Insert a password account; returns its id. Caller has validated username/password. */
+export async function insertPasswordUser(env: Env, username: string, password: string): Promise<string> {
+  const id = crypto.randomUUID();
+  const salt = crypto.getRandomValues(new Uint8Array(16));
+  const now = Date.now();
+  await env.DB.batch([
+    env.DB.prepare("INSERT INTO users (id, provider, provider_uid, email, name, avatar_url, created_at, last_login_at) VALUES (?, 'password', ?, '', ?, '', ?, ?)")
+      .bind(id, username, username, now, now),
+    env.DB.prepare("INSERT INTO user_passwords (user_id, salt, hash) VALUES (?, ?, ?)")
+      .bind(id, b64(salt), await derive(password, salt)),
+  ]);
+  return id;
+}
+
+/** Replace a user's password (admin reset). */
+export async function setUserPassword(env: Env, userId: string, password: string): Promise<void> {
+  const salt = crypto.getRandomValues(new Uint8Array(16));
+  await env.DB.prepare("UPDATE user_passwords SET salt = ?, hash = ? WHERE user_id = ?")
+    .bind(b64(salt), await derive(password, salt), userId).run();
 }
 
 export async function handlePasswordAuth(req: Request, env: Env, url: URL, signup: boolean): Promise<Response> {
@@ -49,25 +71,37 @@ export async function handlePasswordAuth(req: Request, env: Env, url: URL, signu
   ).bind(username).first<any>();
   let row = await find();
 
+  let pendingApproval = false;
   if (signup) {
     // The library is shared, so strangers must not be able to join by default.
-    if (env.ALLOW_SIGNUP !== "true") return bad("Sign-up is turned off by the administrator", 403);
+    // The admin picks the mode in the dashboard (open | approval | closed);
+    // ALLOW_SIGNUP="true" is only the default until they do. The very first
+    // account (the future admin) can always be created.
+    const total = (await env.DB.prepare("SELECT COUNT(*) AS n FROM users").first<{ n: number }>())?.n ?? 0;
+    const settings = await getAdminSettings(env);
+    if (total > 0) {
+      if (settings.signupMode === "closed") return bad("Sign-up is turned off by the administrator", 403);
+      if (settings.maxUsers > 0 && total >= settings.maxUsers) return bad("This server has reached its account limit", 403);
+    }
     if (row) return bad("That username is taken", 409);
-    const id = crypto.randomUUID();
-    const salt = crypto.getRandomValues(new Uint8Array(16));
-    const now = Date.now();
-    await env.DB.batch([
-      env.DB.prepare("INSERT INTO users (id, provider, provider_uid, email, name, avatar_url, created_at, last_login_at) VALUES (?, 'password', ?, '', ?, '', ?, ?)")
-        .bind(id, username, username, now, now),
-      env.DB.prepare("INSERT INTO user_passwords (user_id, salt, hash) VALUES (?, ?, ?)")
-        .bind(id, b64(salt), await derive(password, salt)),
-    ]);
+    const id = await insertPasswordUser(env, username, password);
+    if (total > 0 && settings.signupMode === "approval") {
+      await setUserStatus(env, id, "pending");
+      pendingApproval = true;
+    }
     row = await find();
+    if (pendingApproval) {
+      return json({ pending: true, message: "Account created. The administrator has to approve it before you can sign in." }, 202);
+    }
   } else {
     // Derive even for unknown users so timing does not reveal which names exist.
     const hash = await derive(password, row ? unb64(row.salt) : new Uint8Array(16));
     if (!row || !timingSafeEq(hash, row.hash)) return bad("Wrong username or password", 401);
   }
+  // Pending / disabled accounts (checked only after the password was right).
+  const status = (await getStatusMap(env))[row!.id];
+  if (status === "pending") return bad("Your account is waiting for the administrator's approval", 403);
+  if (status === "disabled") return bad("This account has been disabled by the administrator", 403);
   // Native clients (desktop / Android): both tokens in the JSON body — they
   // hold no cookie jar. Refresh via POST /api/refresh + x-niva-refresh.
   if (req.headers.get("x-niva-client") === "native") return issueSessionJson(env, row!, req);

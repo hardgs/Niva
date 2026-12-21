@@ -1052,3 +1052,6 @@ a { transition: color var(--t-fast) var(--ease), opacity var(--t-fast) var(--eas
   .art-thumb { width: 108px; }
   .ep-summary { display: none; }
 }
+
+/* the hidden attribute must always win over component display rules */
+[hidden] { display: none !important; }

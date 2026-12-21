@@ -1,0 +1,9 @@
+{
+  "name": "niva-mobile",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Gradle's Tauri plugin runs `npm run tauri …` from this project; without this script the Android build fails with: npm error Missing script: \"tauri\".",
+  "scripts": {
+    "tauri": "npx --yes @tauri-apps/cli@^2"
+  }
+}

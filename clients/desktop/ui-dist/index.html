@@ -3,7 +3,6 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <meta http-equiv="Content-Security-Policy" content="default-src 'self' https: http:; media-src 'self' https: http: blob:; img-src 'self' https: http: data:; style-src 'self' 'unsafe-inline'" />
     <title>Niva</title>
     <link rel="stylesheet" href="app.css" />
   </head>
@@ -13,7 +12,7 @@
          over the same API/RPC as every other client. Step 1 = backend URL,
          step 2 = your Niva username + password. No tokens to hand-make, no
          third-party logins. -->
-    <main id="view-connect" hidden>
+    <main id="view-connect">
       <div class="connect-card">
         <div class="brand big"><span class="logo">N</span> Niva</div>
         <p class="lede">Connect the app to your Niva backend. Everything — library, smart search, jobs, streaming — runs through it.</p>
@@ -177,6 +176,18 @@
       </div>
     </dialog>
 
+    <div id="boot-error" hidden style="position:fixed;inset:auto 1rem 1rem 1rem;background:#2a1216;color:#ffd7d7;border:1px solid #ff6b6b;border-radius:10px;padding:.8rem 1rem;font:14px sans-serif;z-index:99"></div>
+    <script>
+      // If app.js never starts (blocked or crashed) say so instead of showing a dead page.
+      window.addEventListener("error", function (e) {
+        var b = document.getElementById("boot-error");
+        if (b && !window.__nivaBooted) { b.hidden = false; b.textContent = "Niva UI error: " + (e.message || "script failed to load"); }
+      }, true);
+      setTimeout(function () {
+        var b = document.getElementById("boot-error");
+        if (b && !window.__nivaBooted) { b.hidden = false; b.textContent = "Niva UI did not start (app.js was blocked or failed to load). Reinstall the latest release."; }
+      }, 2500);
+    </script>
     <div id="toast" class="toast" hidden></div>
     <script src="app.js"></script>
   </body>

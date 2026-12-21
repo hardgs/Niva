@@ -5,7 +5,7 @@
 // every path that is not an API route.
 
 import type { Env } from "./env";
-import { handleAdminOverview, handleAdminUsers } from "./api/admin";
+import { handleAdminCreateUser, handleAdminOverview, handleAdminSettings, handleAdminUserAction, handleAdminUsers, handleAuthConfig } from "./api/admin";
 import { ConnectError, connectErrorResponse, json, preflight, withCors } from "./http";
 // Service connects only (v6): Google = Drive storage (/auth/drive), GitHub =
 // runner token (/auth/github/connect). OAuth LOGIN was removed — the platform
@@ -223,6 +223,12 @@ async function route(req: Request, env: Env, url: URL, execCtx: ExecutionContext
   if (path === "/api/report" && method === "POST") return withCors(await handleReport(req, env));
   if (path === "/api/admin/overview" && method === "GET") return withCors(await handleAdminOverview(req, env));
   if (path === "/api/admin/users" && method === "GET") return withCors(await handleAdminUsers(req, env));
+  if (path === "/api/admin/users/create" && method === "POST") return withCors(await handleAdminCreateUser(req, env));
+  if ((m = /^\/api\/admin\/users\/([^/]+)\/(approve|disable|enable|reset-password)$/.exec(path)) && method === "POST") {
+    return withCors(await handleAdminUserAction(req, env, m[1], m[2]));
+  }
+  if (path === "/api/admin/settings" && (method === "GET" || method === "POST")) return withCors(await handleAdminSettings(req, env));
+  if (path === "/api/auth/config" && method === "GET") return withCors(await handleAuthConfig(env));
   if (path === "/api/admin/reports" && method === "GET") return withCors(await handleAdminReports(req, env));
   if ((m = /^\/api\/admin\/reports\/([^/]+)\/resolve$/.exec(path)) && method === "POST") {
     return withCors(await handleAdminResolveReport(req, env, m[1]));

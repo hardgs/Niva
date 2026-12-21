@@ -946,13 +946,19 @@
       var data = await res.json().catch(function () { return {}; });
       msg.textContent = data.message || "Sign-in failed (" + res.status + ")";
     }
+    var signupBtn = btn("Create account", "plus", { class: "btn btn-ghost", type: "button", onclick: function () { send("signup"); } });
+    // Hide "Create account" while the admin has sign-up closed.
+    fetch("/api/auth/config").then(function (r) { return r.json(); }).then(function (c) {
+      if (c && c.signup === "closed") { signupBtn.hidden = true; msg.textContent = "Sign-up is closed — ask the administrator for an account."; }
+      else if (c && c.signup === "approval") signupBtn.title = "New accounts need the administrator's approval";
+    }).catch(function () { /* offline: leave the button */ });
     return h("form", { class: "card", style: "max-width:420px;margin:1.5rem auto",
       onsubmit: function (ev) { ev.preventDefault(); send("login"); } },
       h("h2", null, "Sign in with a username"),
       h("div", { class: "field" }, h("label", { for: "niva-user" }, "Username"), user),
       h("div", { class: "field" }, h("label", { for: "niva-pass" }, "Password"), pass),
       btn("Sign in", "user", { class: "btn btn-primary", type: "submit" }), " ",
-      btn("Create account", "plus", { class: "btn btn-ghost", type: "button", onclick: function () { send("signup"); } }),
+      signupBtn,
       msg);
   }
 
@@ -3155,8 +3161,49 @@
     var storage = h("div", { class: "card", style: "margin-bottom:1rem" });
     var jobsCard = h("div", { class: "card", style: "margin-bottom:1rem" });
     var reportsCard = h("div", { class: "card", style: "margin-bottom:1rem" });
+    var settingsCard = h("div", { class: "card", style: "margin-bottom:1rem" });
+    var createCard = h("div", { class: "card", style: "margin-bottom:1rem" });
     var usersCard = h("div", { class: "card", style: "margin-bottom:1rem" });
-    content.append(tiles, storage, jobsCard, reportsCard, usersCard);
+    content.append(tiles, settingsCard, createCard, usersCard, storage, jobsCard, reportsCard);
+
+    function post(path, body) {
+      return restRaw(path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body || {}) });
+    }
+
+    function loadSettings() {
+      return restRaw("/api/admin/settings").then(function (d) {
+        var st = d.settings || {};
+        var mode = h("select", { id: "adm-signup" },
+          h("option", { value: "open" }, "Open — anyone can create an account"),
+          h("option", { value: "approval" }, "Approval — new accounts wait for you"),
+          h("option", { value: "closed" }, "Closed — only you create accounts"));
+        mode.value = st.signupMode || "closed";
+        var max = h("input", { type: "number", min: "0", id: "adm-max", value: String(st.maxUsers || 0), style: "max-width:8rem" });
+        settingsCard.replaceChildren(h("h2", null, "Sign-up settings"),
+          h("p", { class: "muted small" }, "Controls who can register themselves. The first account on a new server is always allowed."),
+          h("div", { class: "field" }, h("label", { for: "adm-signup" }, "Who can sign up"), mode),
+          h("div", { class: "field" }, h("label", { for: "adm-max" }, "Account limit (0 = unlimited)"), max),
+          btn("Save settings", "check", { class: "btn btn-primary btn-small", onclick: function () {
+            post("/api/admin/settings", { signupMode: mode.value, maxUsers: Number(max.value || 0) })
+              .then(function () { toast("Settings saved", "ok"); })
+              .catch(function (e) { toast(e.message, "error"); });
+          } }));
+      }).catch(function (e) { settingsCard.replaceChildren(h("h2", null, "Sign-up settings"), h("p", { class: "error" }, e.message)); });
+    }
+
+    function buildCreate() {
+      var u = h("input", { type: "text", id: "adm-new-user", autocomplete: "off", placeholder: "username" });
+      var pw = h("input", { type: "text", id: "adm-new-pass", autocomplete: "off", placeholder: "password (10+ characters)" });
+      createCard.replaceChildren(h("h2", null, "Create an account"),
+        h("p", { class: "muted small" }, "Make an account for someone yourself — works even when sign-up is closed. Send them the username and password."),
+        h("div", { class: "field" }, h("label", { for: "adm-new-user" }, "Username"), u),
+        h("div", { class: "field" }, h("label", { for: "adm-new-pass" }, "Password"), pw),
+        btn("Create account", "plus", { class: "btn btn-primary btn-small", onclick: function () {
+          post("/api/admin/users/create", { username: u.value, password: pw.value })
+            .then(function () { toast("Account created", "ok"); u.value = ""; pw.value = ""; loadUsers(); loadOverview(); })
+            .catch(function (e) { toast(e.message, "error"); });
+        } }));
+    }
 
     function loadOverview() {
       return restRaw("/api/admin/overview").then(function (d) {
@@ -3206,13 +3253,27 @@
       return restRaw("/api/admin/users").then(function (d) {
         usersCard.replaceChildren(h("h2", null, "Accounts"));
         (d.users || []).forEach(function (u) {
-          usersCard.append(h("div", { class: "row-item" },
-            h("span", { style: "flex:1" }, (u.name || u.username || u.id)),
-            h("span", { class: "muted small" }, "joined " + when(u.created_at) + " · last sign-in " + when(u.last_login_at))));
+          function act(action, body, msg) {
+            post("/api/admin/users/" + encodeURIComponent(u.id) + "/" + action, body)
+              .then(function () { toast(msg, "ok"); loadUsers(); })
+              .catch(function (e) { toast(e.message, "error"); });
+          }
+          var actions = h("span", { style: "display:flex;gap:.4rem;flex-wrap:wrap" });
+          if (u.status === "pending") actions.append(btn("Approve", "check", { class: "btn btn-primary btn-small", onclick: function () { act("approve", {}, "Approved"); } }));
+          if (u.status === "disabled") actions.append(btn("Enable", "check", { class: "btn btn-ghost btn-small", onclick: function () { act("enable", {}, "Enabled"); } }));
+          if (u.status === "active" && !u.you) actions.append(btn("Disable", "close", { class: "btn btn-ghost btn-small", onclick: function () {
+            if (confirm("Disable " + (u.name || u.username) + "? They are signed out everywhere.")) act("disable", {}, "Disabled"); } }));
+          actions.append(btn("Reset password", "refresh", { class: "btn btn-ghost btn-small", onclick: function () {
+            var np = prompt("New password for " + (u.name || u.username) + " (10+ characters):");
+            if (np) act("reset-password", { password: np }, "Password changed"); } }));
+          usersCard.append(h("div", { class: "row-item", style: "flex-wrap:wrap" },
+            h("span", { style: "flex:1;min-width:10rem" }, (u.name || u.username || u.id) + (u.you ? " (you)" : "") + (u.status !== "active" ? " · " + u.status : "")),
+            h("span", { class: "muted small" }, "last sign-in " + when(u.last_login_at)), actions));
         });
       }).catch(function (e) { usersCard.replaceChildren(h("h2", null, "Accounts"), h("p", { class: "error" }, e.message)); });
     }
 
+    buildCreate(); loadSettings();
     loadOverview(); loadReports(); loadUsers();
   }
 
