@@ -3,6 +3,52 @@
 All notable changes to Niva are documented here. Format follows
 [Keep a Changelog](https://keepachangelog.com); versioning is SemVer.
 
+## v16 — release blockers + native session/connect/coming round
+
+### CI / build (the failing release job)
+- **Android patch step no longer crashes** (`ENOENT …/gen/android/tauri/consumer-rules.pro`, the exact release failure): the `tauri` Gradle module under `gen/android` is a **symlink into the cargo registry** that `tauri android init` creates — on a cold CI cache the `tauri` crate is not downloaded yet, the symlink dangles, and the old `writeFileSync` died. The script now resolves the symlink first, only writes `consumer-rules.pro` for modules that truly exist, and while the `tauri` module is missing it **keeps `android.proguard.failOnMissingFiles=false`** instead of stripping it (the build stays green on both cold and warm caches; verified with a simulated cold-cache runner).
+- **Android versionCode now increases with every tag** (`major*1_000_000 + minor*1_000 + patch`) — Android silently refuses to UPDATE an installed APK when `versionCode` does not grow, so every previous APK had to be uninstalled first. Passed via `--config {"version":…,"bundle":{"android":{"versionCode":…}}}`.
+- **Rust: `WireField` is now `pub`** — `Wire::messages()` exposes the type, so the `private_interfaces` warning (`type WireField is more private than the item Wire::messages`) is gone. Fields stay private; release build log is clean.
+
+### Native login / logout (the "login once, logout, login again broken" bug)
+- **Native logout never revoked anything**: native clients hold no cookies, and `POST /api/logout` only read the cookie jar — the 30-day refresh token stayed valid forever and the Settings session list showed dead devices as active. The core now sends the rotating refresh token in `x-niva-refresh` (same convention as `/api/refresh`) and the Worker revokes it. Shells pass the token through (`niva_rest` grew a `refresh` arg, backward compatible).
+- **No more refresh-token rotation on every native launch**: `boot()` used to eagerly `tryRefresh()`, revoking + rotating the stored refresh token EVERY start — when the app died between the server rotation and the persist, the saved token was dead and the next 401 silently signed the user out. Rotation now happens on demand only (the core auto-refreshes on 401; `loadSession()` already returns a fresh access token).
+- **Login card hardened**: submit buttons lock while a sign-in/sign-up is in flight (a double Enter no longer burns the 10-per-10-minutes auth rate budget), a real "Too many attempts — wait N minutes" message on 429, the password field clears on failure, and approval/closed-sign-up answers get dedicated messages.
+
+### SearchTitles (the "takes so long and no result" bug)
+- **Subrequest-aware two-wave fan-out**: the old flat 18-source search burned ~45 fetches plus up to 10 SEQUENTIAL IMDb lookups (~5 subrequests each on a cache miss) — on the Workers Free plan (50 subrequests/invocation, internal calls included) most sources silently died with "Too many subrequests" and users waited 10+ seconds for an empty list. Wave 1 = 15 single-fetch sources under a hard 9 s deadline; wave 2 = the 3 detail-page scrapers (1337x, therarbg, archive.org) only when wave 1 is thin.
+- **IMDb enrichment is parallel + capped (top 4)** — was sequential with an 80 s theoretical worst case.
+- **The dead "fallback" is gone**: on an empty merge the handler re-queried knaben serially — but knaben was already in the fan-out, so a failing search waited twice as long to return the same nothing.
+- Verified live: 30 merged releases for "dune 2021" across 5 sources (cold ≤9.7 s on a throttled sandbox network, warm 19 ms), episode mode still returns exact matches + season packs.
+
+### Worldwide "Coming" (keyless — works on every deployment)
+- **`GET /api/coming`** answers "what is coming, worldwide", not just this profile's followed series: TVMaze per-day schedules for two markets (US + GB, keyless, compacted server-side, cached 6 h per date slice) plus movie premieres from Trakt's all-movies calendar when `TRAKT_CLIENT_ID` is configured. Every item carries the exact UTC `airStamp`, so clients can count down to the second.
+- **Home shelf "Coming worldwide"** with a **live `dd hh:mm:ss` countdown ticking every second** (one interval per render, self-cleaning on route change), posters with fail-soft fallback, network + country chips, "Find releases" deep-link. Sits above the personal shelves.
+- **Calendar** gains the same worldwide list with per-second countdowns below the followed-series section.
+- The old personal shelves ("Coming Soon" / "New this week", Simkl-backed) keep working and are now truly optional.
+
+### Google Drive + GitHub connect (the "it just backs me out" bug)
+- **One-time connect tickets** (`POST /api/connect/ticket {service}` → `{url}`): the native apps open OAuth pages in the system browser, which holds NO Niva cookies — every connect click bounced straight back. The app now requests a 10-minute, single-use, service-bound ticket (Bearer-authenticated through the core), opens the ticketed URL, and the Worker resolves the user from it. `?ticket_expired` bounces with a clear message on replay.
+- **Drive callback is self-contained**: the state cookie now carries `state.userId` (the GitHub pattern), so the Google round trip completes in the system browser where the user never signed in. Admin checks still run at both ends; strangers still get the sign-in bounce.
+- **Members see the truth**: `/api/connect` reports `drive.admin`, and Settings shows non-owners an "Owner only" note instead of a button that 403s. Members CAN still connect their own GitHub runners.
+- `connect_error` codes now map to human sentences ("the connect link expired — press the button again", …).
+
+### .env.deploy / secrets pipeline (the "I put my keys there and nothing happened" bug)
+- **`scripts/push-secrets.mjs` reads `.env.deploy` itself** — the same single source of truth as `npm run go`. Previously the file only ever fed a short hard-coded list, so `SIMKL_CLIENT_ID` (the Coming shelves!), `TRAKT_*`, `NEWZNAB_*`, `ALLOW_SIGNUP`, `KEYS_SECRET` and friends silently never reached the Worker. The GitHub Actions deploy still needs repo SECRETS (the file is git-ignored) — the workflow now passes all of them through, and the deployment summary says so explicitly.
+- **`KEYS_SECRET` auto-generates on first deploy** (like the other internal keys) — `/api/keys` used to 500 with "KEYS_SECRET is not set" on fresh deploys.
+- **Fixed the WRONG redirect URIs in the deploy summary**: it pointed at `/auth/google/callback` and `/auth/github/callback` — routes that do not exist (v6 removed OAuth login). Registering them produced `redirect_uri_mismatch` bounces. The summary (and `.env.deploy.example`) now show the real ones: `/auth/drive/callback` and `/auth/github/connect/callback`.
+- **`ALLOW_SIGNUP` documented + passed through**: without it the default sign-up mode is CLOSED, so after the first account no one else can join until the admin changes the dashboard setting.
+
+### Front-end fixes
+- `checkDrive()` uses `rest()` (worked only in the browser before — the raw `fetch()` hit the webview origin on native and silently did nothing) and its toast link starts the ticketed Drive connect.
+- All `/auth/...` anchors replaced by real buttons/actions — a relative `/auth/drive` href inside the Tauri webview navigated to a nonexistent local path (looked like "the button does nothing").
+- Service worker bumped to `niva-static-v16` so installed PWAs pick up the new shell.
+
+### Verified
+- backend: `tsc --noEmit` clean, **vitest 171/171**, `proto-cross` fixtures byte-identical, `expand-check` OK.
+- live worker: signup/login/logout/re-login cycle, native header-based revocation, ticket issue + single-use replay, admin vs member gating, Drive callback state round trip, `/api/coming` (60 items, 1.5 s cold), SearchTitles cold/warm/episode-mode — all green.
+- browser (Playwright, live): login → "Coming worldwide" shelf with ticking countdown → calendar countdowns → settings card → **logout → second login** — all green, no page errors. `visual-check` 25/25 desktop + 6/6 mobile.
+
 ## v11 — build + admin fixes
 
 - **Android release build**: `tauri android build --target` takes short ABI names. Now `--target aarch64 --target armv7` (the Rust triples were rejected).

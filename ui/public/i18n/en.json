@@ -235,5 +235,12 @@
   "trailer_hint": "Watch the trailer right here",
   "open_on_youtube": "Open on YouTube",
   "show_all_episodes": "Show all",
-  "upcoming_short": "Upcoming"
+  "upcoming_short": "Upcoming",
+  "coming_worldwide": "Coming worldwide",
+  "coming_worldwide_sub": "TV + premieres · countdown to the second",
+  "airing_now": "Airing now",
+  "premiere": "Premiere",
+  "find_releases": "Find releases",
+  "no_worldwide": "Nothing in the worldwide schedule right now.",
+  "signing_in": "Signing in…"
 }

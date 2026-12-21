@@ -286,6 +286,14 @@ impl NivaClient {
         // cookies as the PWA path return both tokens in the body instead
         // (login/session — see backend/src/auth/session.ts).
         req = req.set("x-niva-client", "native");
+        // v16: logout must revoke the rotating refresh token server-side.
+        // Native clients hold no cookies, so POST /api/logout reads the
+        // refresh token from this header instead (same as /api/refresh).
+        if path == "/api/logout" {
+            if let Some(r) = self.refresh_token() {
+                req = req.set("x-niva-refresh", &r);
+            }
+        }
 
         // Raw text body (e.g. CSV imports) — sent verbatim with the caller's
         // content type; anything else goes out as JSON.

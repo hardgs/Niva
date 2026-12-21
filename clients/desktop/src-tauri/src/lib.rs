@@ -126,6 +126,8 @@ async fn niva_refresh(server: String, refresh: String) -> Result<Value, String> 
 /// REST endpoints through the core instead of the network. JSON by default;
 /// pass `contentType` (with the body wrapped as `{"__raw": ...}`) for raw
 /// payloads like CSV imports. Returns `{ status, retryAfter, body }`.
+/// v16: `refresh` is installed so POST /api/logout can revoke the rotating
+/// refresh token server-side (x-niva-refresh — see NivaClient::rest).
 #[tauri::command]
 async fn niva_rest(
     server: String,
@@ -134,9 +136,10 @@ async fn niva_rest(
     body: Option<Value>,
     access: Option<String>,
     content_type: Option<String>,
+    refresh: Option<String>,
 ) -> Result<Value, String> {
     let result = tauri::async_runtime::spawn_blocking(move || {
-        let client = client_for(&server, access.as_deref(), None);
+        let client = client_for(&server, access.as_deref(), refresh.as_deref());
         client
             .rest(&method, &path, body.as_ref(), access.as_deref(), content_type.as_deref())
             .map(|r| {

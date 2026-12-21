@@ -3,7 +3,7 @@
 //  - Cache-first for /stream/* ONLY on 200 full-file reads of a downloaded
 //    title (the download flow adds &dl=1); range requests never cache.
 //  - Never cache: auth, refresh, RPC POSTs, WS, internal endpoints.
-const VERSION = "niva-static-v15"; // v15: trailer modal + smart thumbnails + episodes UX (progressive list, scrollable season tabs) + desktop mpv hand-off. v12: drop dead NETWORK_FIRST whitelist, quota-safe cache.put. v11: admin dashboard. v10: UPDATE 13 track menus in the player (audio/subtitle selects + per-track links)
+const VERSION = "niva-static-v16"; // v16: worldwide coming shelf + live countdowns, native connect tickets, logout revocation, hardened login card. v15: trailer modal + smart thumbnails + episodes UX. // v15: trailer modal + smart thumbnails + episodes UX (progressive list, scrollable season tabs) + desktop mpv hand-off. v12: drop dead NETWORK_FIRST whitelist, quota-safe cache.put. v11: admin dashboard. v10: UPDATE 13 track menus in the player (audio/subtitle selects + per-track links)
 const CORE = [
   "/",
   "/index.html",

@@ -284,8 +284,14 @@ export async function handleRefresh(req: Request, env: Env): Promise<Response> {
 }
 
 // POST /api/logout — revokes the presented refresh token and clears cookies.
+// v16: native clients (desktop / Android) carry no cookie jar — the Rust core
+// sends their rotating refresh token in the `x-niva-refresh` header (same
+// convention as /api/refresh). Without this branch, a native logout NEVER
+// revoked anything: the refresh token stayed valid for its full 30 days and
+// the Settings "sessions" list showed dead devices as active.
 export async function handleLogout(req: Request, env: Env): Promise<Response> {
-  const { refresh } = tokenFromRequest(req);
+  const { refresh: cookieRefresh } = tokenFromRequest(req);
+  const refresh = cookieRefresh ?? req.headers.get("x-niva-refresh")?.trim() ?? bearerToken(req);
   if (refresh) {
     await env.DB.prepare(
       "UPDATE refresh_tokens SET revoked_at = ? WHERE token_hash = ? AND revoked_at IS NULL",

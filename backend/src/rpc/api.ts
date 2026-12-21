@@ -12,7 +12,6 @@ import {
   type RpcContext,
   unary,
 } from "./connect";
-import { searchReleases, type CandidateRelease } from "../search/knaben";
 import { searchAllSources, type MergedResult } from "../adapters";
 import { filterEpisodeResults, splitQueryEpisode } from "../adapters/episodes";
 import type { SearchOpts } from "../adapters/types";
@@ -178,19 +177,6 @@ function toJobJSON(row: Record<string, unknown>) {
 // cancellable / releaseName / updatedAt all read the wrong keys).
 export function jobRowToProtoJSON(row: Record<string, unknown>): Record<string, unknown> {
   return toJobJSON(row);
-}
-
-function toReleaseJSON(r: CandidateRelease): ReleaseJSON {
-  return {
-    releaseName: r.releaseName,
-    source: r.source,
-    sizeBytes: r.sizeBytes,
-    seeders: r.seeders,
-    magnet: r.magnet,
-    infohash: r.infohash,
-    score: r.score,
-    reasons: r.reasons,
-  };
 }
 
 /** UPDATE 13 — which files a release exposes to GetStreamToken: the muxed
@@ -379,12 +365,11 @@ function registerApiRoutes(): void {
     });
 
     if (merged.length === 0) {
+      // v16: no more sequential knaben-only "fallback" — knaben is ALREADY a
+      // wave-1 source above, so re-querying it serially added up to 10 more
+      // seconds to an already-failing search and returned the same nothing.
       if (episodeMode) return { releases: [], packs: [] };
-      // Fallback: the original Knaben-only path (also used by tests). Knaben
-      // already degrades to [] on failure; belt-and-braces so an outage here can
-      // never fail the whole RPC.
-      const candidates = await searchReleases(query).catch(() => []);
-      return { releases: candidates.map(toReleaseJSON) };
+      return { releases: [] };
     }
 
     if (!episodeMode) {

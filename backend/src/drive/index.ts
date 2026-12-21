@@ -12,6 +12,7 @@ import type { Env, UserRow } from "../env";
 import { ConnectError, json } from "../http";
 import { b64u, b64uDecode, cookie, dec, enc, hmacB64u, parseCookies, randomHex, timingSafeEq } from "../util";
 import { requireUser, requireUserAutoRefresh, refreshedCookieHeaders, type RotatedSession } from "../auth/session";
+import { consumeConnectTicket } from "../auth/connect-tickets";
 import { kvGet, kvPut } from "../lib/kv";
 
 export const DRIVE_SCOPE = "https://www.googleapis.com/auth/drive.file";
@@ -263,7 +264,27 @@ function withRotatedCookies(res: Response, rotated: RotatedSession | null): Resp
   return new Response(res.body, { status: res.status, headers: out });
 }
 
-async function adminOrPage(req: Request, env: Env): Promise<{ user: UserRow; rotated: RotatedSession | null } | Response> {
+async function adminOrPage(req: Request, env: Env, url: URL): Promise<{ user: UserRow; rotated: RotatedSession | null } | Response> {
+  // v16: NATIVE CONNECT TICKETS first. The desktop / Android apps open the
+  // OAuth page in the SYSTEM browser, which holds no Niva cookies — without
+  // this branch every owner pressing "Connect to Google" from the app was
+  // bounced straight back to the sign-in page. Tickets are single-use and
+  // service-bound (auth/connect-tickets.ts).
+  const ticket = url.searchParams.get("ticket") ?? "";
+  if (ticket) {
+    const user = await consumeConnectTicket(env, ticket, "drive");
+    if (!user) {
+      return page(
+        410,
+        "Ticket expired",
+        "Start the connection again from the Niva app — connect tickets are single-use and valid for 10 minutes.",
+      );
+    }
+    if (!(await isDriveAdmin(env, user))) {
+      return page(403, "Not allowed", "Only the library owner can connect Google Drive.");
+    }
+    return { user, rotated: null };
+  }
   let auth: Awaited<ReturnType<typeof requireUserAutoRefresh>>;
   try {
     auth = await requireUserAutoRefresh(env, req);
@@ -283,7 +304,7 @@ async function adminOrPage(req: Request, env: Env): Promise<{ user: UserRow; rot
 }
 
 export async function beginDriveConnect(req: Request, env: Env, url: URL): Promise<Response> {
-  const auth = await adminOrPage(req, env);
+  const auth = await adminOrPage(req, env, url);
   if (auth instanceof Response) return auth;
   if (!env.GOOGLE_CLIENT_ID || !env.GOOGLE_CLIENT_SECRET) {
     return page(503, "Google OAuth not configured", "Set GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET first (see docs/DEPLOY.md).");
@@ -302,7 +323,11 @@ export async function beginDriveConnect(req: Request, env: Env, url: URL): Promi
     status: 302,
     headers: {
       location: u.toString(),
-      "set-cookie": cookie(STATE_COOKIE, state, { maxAge: 600, path: "/", httpOnly: true, secure: url.protocol === "https:", sameSite: "Lax" }),
+      // v16: the state cookie now also carries the connecting user's id
+      // (`state.userId`, same pattern as the GitHub flow) so the callback
+      // survives a system-browser round trip where the user has no Niva
+      // session at all (native-app connect tickets).
+      "set-cookie": cookie(STATE_COOKIE, `${state}.${auth.user.id}`, { maxAge: 600, path: "/", httpOnly: true, secure: url.protocol === "https:", sameSite: "Lax" }),
       "cache-control": "no-store",
     },
   });
@@ -310,16 +335,31 @@ export async function beginDriveConnect(req: Request, env: Env, url: URL): Promi
 }
 
 export async function driveCallback(req: Request, env: Env, url: URL): Promise<Response> {
-  const auth = await adminOrPage(req, env);
-  if (auth instanceof Response) return auth;
-
-  const expected = parseCookies(req)[STATE_COOKIE] ?? "";
+  // v16: the callback identifies the user from the HttpOnly state cookie —
+  // exactly like the GitHub callback — so it works BOTH for web sessions and
+  // for the native-app ticket flow (where the system browser never had a
+  // session). The random state part is still compared with timingSafeEq and
+  // the cookie is single-flow, 10 minutes, HttpOnly.
+  const stateCookie = parseCookies(req)[STATE_COOKIE] ?? "";
+  const dotAt = stateCookie.lastIndexOf(".");
+  const expected = dotAt > 0 ? stateCookie.slice(0, dotAt) : "";
+  const userId = dotAt > 0 ? stateCookie.slice(dotAt + 1) : "";
   const state = url.searchParams.get("state") ?? "";
-  if (!expected || !state || !timingSafeEq(expected, state)) return withRotatedCookies(page(400, "Connection failed", "State mismatch — start again from /auth/drive."), auth.rotated);
+  const stateOk = !!expected && !!state && !!userId && timingSafeEq(expected, state);
+  if (!stateOk) {
+    return withRotatedCookies(page(400, "Connection failed", "State mismatch — start again from /auth/drive."), null);
+  }
+  const user = await env.DB.prepare("SELECT * FROM users WHERE id = ?").bind(userId).first<UserRow>();
+  if (!user) {
+    return withRotatedCookies(page(410, "Account gone", "This account no longer exists. Start again."), null);
+  }
+  if (!(await isDriveAdmin(env, user))) {
+    return withRotatedCookies(page(403, "Not allowed", "Only the library owner can connect Google Drive."), null);
+  }
   const err = url.searchParams.get("error");
-  if (err) return withRotatedCookies(page(400, "Connection cancelled", `Google returned: ${err}`), auth.rotated);
+  if (err) return withRotatedCookies(page(400, "Connection cancelled", `Google returned: ${err}`), null);
   const code = url.searchParams.get("code");
-  if (!code) return withRotatedCookies(page(400, "Connection failed", "Missing authorization code."), auth.rotated);
+  if (!code) return withRotatedCookies(page(400, "Connection failed", "Missing authorization code."), null);
 
   const res = await fetch(TOKEN_URL, {
     method: "POST",
@@ -333,9 +373,9 @@ export async function driveCallback(req: Request, env: Env, url: URL): Promise<R
     }),
   });
   const data = (await res.json().catch(() => ({}))) as { access_token?: string; refresh_token?: string; scope?: string; error?: string };
-  if (!res.ok || !data.access_token) return withRotatedCookies(page(502, "Connection failed", `Google token exchange failed: ${data.error ?? res.status}`), auth.rotated);
+  if (!res.ok || !data.access_token) return withRotatedCookies(page(502, "Connection failed", `Google token exchange failed: ${data.error ?? res.status}`), null);
   if (!data.scope?.includes(DRIVE_SCOPE)) {
-    return withRotatedCookies(page(400, "Permission missing", "The Drive permission was not granted. Start again and tick the Google Drive checkbox."), auth.rotated);
+    return withRotatedCookies(page(400, "Permission missing", "The Drive permission was not granted. Start again and tick the Google Drive checkbox."), null);
   }
   if (!data.refresh_token) {
     return withRotatedCookies(
@@ -344,14 +384,14 @@ export async function driveCallback(req: Request, env: Env, url: URL): Promise<R
         "No refresh token",
         'Google did not return a refresh token. Remove Niva at <a href="https://myaccount.google.com/permissions">myaccount.google.com/permissions</a> and connect again.',
       ),
-      auth.rotated,
+      null,
     );
   }
 
   await kvPut(env, KV_REFRESH, await sealSecret(env.JWT_SECRET, data.refresh_token));
   dropCachedDriveToken();
   await ensureRootFolder(env, data.access_token);
-  return withRotatedCookies(page(200, "Google Drive connected ✓", 'Niva will store and stream your media from the "Niva Media" folder in your Drive.'), auth.rotated);
+  return withRotatedCookies(page(200, "Google Drive connected ✓", 'Niva will store and stream your media from the "Niva Media" folder in your Drive.'), null);
 }
 
 export async function handleDriveStatus(req: Request, env: Env): Promise<Response> {

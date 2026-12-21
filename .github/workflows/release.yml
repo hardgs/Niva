@@ -193,6 +193,15 @@ jobs:
       - name: Build APKs (arm64 + armv7, serial)
         run: |
           VER="${TAG#v}"
+          # v16: Android refuses to UPDATE an installed APK when versionCode
+          # does not increase. The tag (vX.Y.Z) maps to a monotonic
+          # major*1_000_000 + minor*1_000 + patch (v0.0.8 → 8, v1.2.3 → 1002003).
+          MA=$(printf '%s' "$VER" | cut -d. -f1 | tr -cd '0-9'); MA=${MA:-0}
+          MI=$(printf '%s' "$VER" | cut -d. -f2 | tr -cd '0-9'); MI=${MI:-0}
+          PA=$(printf '%s' "$VER" | cut -d. -f3 | tr -cd '0-9'); PA=${PA:-0}
+          VCODE=$(( MA * 1000000 + MI * 1000 + PA ))
+          [ "$VCODE" -ge 1 ] || VCODE=1
+          echo "tag=$VER versionCode=$VCODE"
           # Tauri's CLI takes short ABI names (aarch64 | armv7 | i686 | x86_64),
           # NOT Rust triples. (v11 fix: "aarch64-linux-android" is rejected.)
           # (v12 fix: build the two ABIs in SEPARATE, sequential invocations —
@@ -201,10 +210,10 @@ jobs:
           # "Blocking waiting for file lock on build directory".)
           npx --yes @tauri-apps/cli@^2 android build --apk \
             --target aarch64 \
-            --config "{\"version\":\"$VER\"}"
+            --config "{\"version\":\"$VER\",\"bundle\":{\"android\":{\"versionCode\":$VCODE}}}"
           npx --yes @tauri-apps/cli@^2 android build --apk \
             --target armv7 \
-            --config "{\"version\":\"$VER\"}"
+            --config "{\"version\":\"$VER\",\"bundle\":{\"android\":{\"versionCode\":$VCODE}}}"
         working-directory: clients/mobile
 
       - name: Sign release APKs (when a keystore is configured)

@@ -46,7 +46,7 @@
 // buildFeatures) and already places `kotlin { compilerOptions { } }` at the
 // top level, so the swap is safe there; templates that still embed
 // `kotlinOptions` inside the android block are left untouched (guarded).
-import { cpSync, existsSync, readFileSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 
 const mobileRoot = new URL("../clients/mobile/", import.meta.url);
 const patchDir = new URL("android-patch/", mobileRoot);
@@ -98,17 +98,41 @@ if (!manifest.includes("PlayerActivity")) {
   writeFileSync(manifestPath, manifest);
 }
 
+// 6c. Is the `tauri` Gradle module actually present? It is a SYMLINK into
+//     the cargo registry that `tauri android init` creates — on a cold CI
+//     cache the `tauri` crate is not downloaded yet, the symlink dangles, and
+//     a naive writeFileSync into it dies with ENOENT (the exact v15 release
+//     failure). Resolve it before deciding anything else.
+function tauriModuleExists() {
+  const tauriDir = new URL("src-tauri/gen/android/tauri/", mobileRoot);
+  try {
+    const st = lstatSync(tauriDir); // throws when missing → false
+    if (st.isSymbolicLink()) realpathSync(tauriDir); // throws when dangling
+    return st.isDirectory() || st.isSymbolicLink();
+  } catch {
+    return false;
+  }
+}
+const tauriModuleOk = tauriModuleExists();
+
 // 6. AGP 9 deprecation hygiene in gradle.properties (see the header comment).
 const propsPath = new URL("gradle.properties", new URL("src-tauri/gen/android/", mobileRoot));
 if (existsSync(propsPath)) {
   let props = readFileSync(propsPath, "utf8");
-  // 6a. Drop the deprecated failOnMissingFiles override — fresh tauri-cli
-  //     projects ship consumer-rules.pro, and we create it defensively below.
-  props = props.replace(
-    /\n# Our old plugin template had a bug that caused missing `consumer-rules\.pro` files\n# so we have to disable it for now\.\n# See https:\/\/github\.com\/tauri-apps\/tauri\/pull\/15828#issuecomment-\d+\nandroid\.proguard\.failOnMissingFiles=false\n?/g,
-    "\n",
-  );
-  props = props.replace(/^android\.proguard\.failOnMissingFiles=false\n?/gm, "");
+  // 6a. Drop the deprecated failOnMissingFiles override — but ONLY while the
+  //     `tauri` Gradle module is confirmed present: recent tauri-cli ships
+  //     consumer-rules.pro with it, so fail-on-missing (the AGP 9 default)
+  //     is safe. While the module is missing/dangling we must KEEP the
+  //     escape hatch or the Gradle build fails on the dangling symlink.
+  if (tauriModuleOk) {
+    props = props.replace(
+      /\n# Our old plugin template had a bug that caused missing `consumer-rules\.pro` files\n# so we have to disable it for now\.\n# See https:\/\/github\.com\/tauri-apps\/tauri\/pull\/15828#issuecomment-\d+\nandroid\.proguard\.failOnMissingFiles=false\n?/g,
+      "\n",
+    );
+    props = props.replace(/^android\.proguard\.failOnMissingFiles=false\n?/gm, "");
+  } else if (!/^android\.proguard\.failOnMissingFiles=false$/m.test(props)) {
+    props += "\n# gen/android/tauri not resolvable yet (cold cargo cache) — keep AGP 9 tolerant\nandroid.proguard.failOnMissingFiles=false\n";
+  }
   // 6b. Annotate the two flags that must stay until Tauri v3.
   props = props.replace(
     /# Keeping Gradle 9 compatible with current plugins\n# TODO: Remove this in v3\n(?=android\.(?:builtInKotlin|newDsl)=false)/,
@@ -117,11 +141,20 @@ if (existsSync(propsPath)) {
   writeFileSync(propsPath, props);
 }
 
-// 6c. Defensive consumer-rules.pro (also satisfies `failOnMissingFiles=true`,
-//     the AGP 9 default, for any module that references it without shipping it).
-for (const rel of ["tauri/consumer-rules.pro", "app/consumer-rules.pro"]) {
+// 6d. Defensive consumer-rules.pro — only for modules that REALLY exist.
+//     `app/` is a real generated directory, so it is always safe; the `tauri`
+//     module is only written when its directory resolves (6c).
+for (const rel of tauriModuleOk ? ["tauri/consumer-rules.pro", "app/consumer-rules.pro"] : ["app/consumer-rules.pro"]) {
   const p = new URL(`src-tauri/gen/android/${rel}`, mobileRoot);
-  if (!existsSync(p)) writeFileSync(p, "# created by scripts/android-patch.mjs\n");
+  if (!existsSync(p)) {
+    mkdirSync(new URL(".", p), { recursive: true });
+    writeFileSync(p, "# created by scripts/android-patch.mjs\n");
+  }
+}
+if (!tauriModuleOk) {
+  console.warn(
+    "gen/android/tauri not resolvable (cold cargo cache) — skipped its consumer-rules.pro and kept android.proguard.failOnMissingFiles=false",
+  );
 }
 
 // 7. app/build.gradle.kts — AGP 9 DSL migration for the app module. The

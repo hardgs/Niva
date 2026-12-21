@@ -21,8 +21,11 @@ use std::sync::OnceLock;
 
 const WIRE_JSON: &str = include_str!("../../proto/niva/v1/wire.json");
 
+// `pub` (v16): `Wire::messages()` is a `pub fn` returning this type, so a
+// private `WireField` tripped the `private_interfaces` lint during the
+// release build. The fields stay private — callers only need the name.
 #[derive(serde::Deserialize)]
-struct WireField {
+pub struct WireField {
     n: u32,
     k: String,
     t: String,

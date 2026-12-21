@@ -10,7 +10,7 @@ import { ConnectError, connectErrorResponse, connectHttpStatus, json, preflight,
 // Service connects only (v6): Google = Drive storage (/auth/drive), GitHub =
 // runner token (/auth/github/connect). OAuth LOGIN was removed — the platform
 // sign-in is username + password (POST /api/auth/login|signup).
-import { beginGithubConnect, githubConnectCallback, handleConnectStatus, handleGithubDisconnect } from "./auth/providers";
+import { beginGithubConnect, githubConnectCallback, handleConnectStatus, handleGithubDisconnect, handleConnectTicket } from "./auth/providers";
 import { handleLogout, handleRefresh, handleSession } from "./auth/session";
 import { handleConnect } from "./rpc/connect";
 import "./rpc/api"; // registers the original 17 unary RPCs
@@ -27,6 +27,7 @@ import { verifyJwt } from "./auth/jwt";
 import { handleWatchProgress, handleTimeMachine, handleTimeMachineRestore } from "./api/watch";
 import { handleSkipLookup, handleScenesLookup, handleParentsLookup, handleScreenwiseLookup, handleSceneSync } from "./api/skip";
 import { handleIncoming, handleCalendar } from "./api/simkl";
+import { handleComing } from "./api/coming";
 import { handleDecide, handleDiscover, handleFamilyRow, handlePlaylistSuggest, seedMoodsIfAbsent } from "./api/recs";
 import {
   handleImportLetterboxd,
@@ -130,6 +131,7 @@ async function route(req: Request, env: Env, url: URL, execCtx: ExecutionContext
   // platform sign-in is username + password only (POST /api/auth/login).
   if (path === "/auth/github/connect") return await beginGithubConnect(req, env, url);
   if (path === "/auth/github/connect/callback") return await githubConnectCallback(req, env, url);
+  if (path === "/api/connect/ticket" && method === "POST") return withCors(await handleConnectTicket(req, env, url));
 
   // ---- Google Drive storage (owner connects once) -----------------------
   if (path === "/auth/drive") return await beginDriveConnect(req, env, url);
@@ -182,6 +184,9 @@ async function route(req: Request, env: Env, url: URL, execCtx: ExecutionContext
   // ---- simkl incoming + calendar (UPDATE 3e/3i) ---------------------------
   if (path === "/api/incoming" && method === "GET") return withCors(await handleIncoming(req, env, url));
   if (path === "/api/calendar" && method === "GET") return withCors(await handleCalendar(req, env, url));
+
+  // ---- worldwide coming (v16: keyless TVMaze + optional Trakt movies) ----
+  if (path === "/api/coming" && method === "GET") return withCors(await handleComing(req, env, url));
 
   // ---- discovery + recs (UPDATE 5) ----------------------------------------
   if (path === "/api/decide" && method === "POST") return withCors(await handleDecide(req, env));

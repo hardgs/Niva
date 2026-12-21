@@ -191,7 +191,7 @@
 
   // ---- resilient network: timeout, retry, short memory cache, offline copy ----
   var READS = /^(List(?!Notifications)|Get(?!StreamToken)|Search|Suggest|Browse)/;
-  var REST_READS = /^\/api\/(discover|family\/row|incoming|calendar)/;
+  var REST_READS = /^\/api\/(discover|family\/row|incoming|calendar|coming)/;
   var mem = new Map(); // key -> { at, p }
   var refreshing = null;
 
@@ -346,6 +346,9 @@
         body: payload,
         access: state.token || null,
         contentType: ct,
+        // v16: let the core revoke the refresh token on POST /api/logout
+        // (harmless everywhere else — the core only sends it on that path).
+        refresh: state.refresh || null,
       });
       if (out.status === 401 && (await tryRefresh())) return rest(path, opts);
       if (out.status === 429) {
@@ -1068,32 +1071,71 @@
     // rules belong to account creation only.
     var pass = h("input", { type: "password", id: "niva-pass", autocomplete: "current-password", required: "" });
     var msg = h("p", { class: "muted small", role: "alert" });
-    async function send(kind) {
-      msg.textContent = "";
-      // Native: sign-in POST through the core — the `x-niva-client: native`
-      // header (set by niva_rest) makes the backend return BOTH tokens in the
-      // body, which we persist for the header-based core refresh flow.
-      var res = await rest("/api/auth/" + kind, {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ username: user.value, password: pass.value }),
-      });
-      var data = await res.json().catch(function () { return {}; });
-      if (!res.ok) { msg.textContent = data.message || "Sign-in failed (" + res.status + ")"; return; }
-      if (data.access_token) {
-        state.token = data.access_token;
-        localStorage.setItem(AT_KEY, state.token);
-      }
-      if (data.refresh_token) {
-        state.refresh = data.refresh_token;
-        localStorage.setItem(RT_KEY, state.refresh);
-      }
-      if (data.user) state.user = data.user;
-      msg.textContent = t("landing_signin_ok", "Signed in — loading your library…");
-      await loadSession();
-      route();
-    }
+    // v16: in-flight lock — a double-submit (Enter key while the POST is
+    // running) burned the /api/auth/password rate budget (10 per 10 min per
+    // IP) and locked users out with "Too many requests" right after a logout.
+    var busy = false;
+    var submitBtn = btn("Sign in", "user", { class: "btn btn-primary", type: "submit" });
     var signupBtn = btn("Create account", "plus", { class: "btn btn-ghost", type: "button", onclick: function () { send("signup"); } });
+    function setBusy(on) {
+      busy = on;
+      submitBtn.disabled = on;
+      signupBtn.disabled = on;
+      submitBtn.textContent = "";
+      if (window.icon) submitBtn.append(window.icon("user"));
+      submitBtn.append(document.createTextNode(on ? t("signing_in", "Signing in…") : "Sign in"));
+    }
+    async function send(kind) {
+      if (busy) return;
+      msg.textContent = "";
+      setBusy(true);
+      try {
+        // Native: sign-in POST through the core — the `x-niva-client: native`
+        // header (set by niva_rest) makes the backend return BOTH tokens in
+        // the body, which we persist for the header-based core refresh flow.
+        var res = await rest("/api/auth/" + kind, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ username: user.value, password: pass.value }),
+        });
+        var data = await res.json().catch(function () { return {}; });
+        if (!res.ok) {
+          pass.value = "";
+          pass.focus();
+          if (res.status === 429 || (data.code === "resource_exhausted")) {
+            msg.textContent = "Too many attempts — wait " + ((data.retryAfter || 600) / 60).toFixed(0) + " minutes, then try again.";
+          } else if (res.status === 401) {
+            msg.textContent = data.message || "Wrong username or password.";
+          } else {
+            msg.textContent = data.message || "Sign-in failed (" + res.status + ")";
+          }
+          return;
+        }
+        if (data.pending) {
+          user.value = ""; pass.value = "";
+          msg.textContent = data.message || "Account created — waiting for approval.";
+          return;
+        }
+        if (data.access_token) {
+          state.token = data.access_token;
+          localStorage.setItem(AT_KEY, state.token);
+        }
+        if (data.refresh_token) {
+          state.refresh = data.refresh_token;
+          localStorage.setItem(RT_KEY, state.refresh);
+        }
+        if (data.user) state.user = data.user;
+        pass.value = "";
+        msg.textContent = t("landing_signin_ok", "Signed in — loading your library…");
+        await loadSession();
+        route();
+      } catch (e) {
+        pass.value = "";
+        msg.textContent = (e && e.message) || "Network error — check your connection and try again.";
+      } finally {
+        setBusy(false);
+      }
+    }
     // Hide "Create account" while the admin has sign-up closed.
     rest("/api/auth/config").then(function (r) { return r.json(); }).then(function (c) {
       if (c && c.signup === "closed") { signupBtn.hidden = true; msg.textContent = "Sign-up is closed — ask the administrator for an account."; }
@@ -1104,7 +1146,7 @@
       h("h2", null, "Sign in with a username"),
       h("div", { class: "field" }, h("label", { for: "niva-user" }, "Username"), user),
       h("div", { class: "field" }, h("label", { for: "niva-pass" }, "Password"), pass),
-      btn("Sign in", "user", { class: "btn btn-primary", type: "submit" }), " ",
+      submitBtn, " ",
       signupBtn,
       msg);
   }
@@ -2001,20 +2043,106 @@
     var data;
     try {
       data = await restJson("/api/incoming?profile_id=" + encodeURIComponent(state.activeProfile));
-    } catch (e) { return; }
+    } catch (e) { data = null; }
     if (seq !== state.routeSeq) return;
-    var sections = [["comingSoon", "coming_soon"], ["newThisWeek", "new_this_week"]].map(function (def) {
-      return shelf(t(def[1]), (data[def[0]] || []).map(function (item) {
+
+    // v16: WORLDWIDE COMING — /api/coming is keyless (TVMaze schedule +
+    // optional Trakt premieres), so it works on every deployment and shows
+    // what is coming for EVERYONE, not just this profile's followed series,
+    // with a live dd hh:mm:ss countdown that ticks every second.
+    var worldwide = null;
+    try {
+      var coming = await restJson("/api/coming?days=6");
+      if (seq !== state.routeSeq) return;
+      worldwide = comingWorldwideShelf(coming, seq);
+    } catch (e) { /* keyless source hiccup — keep the personal shelves */ }
+    if (seq !== state.routeSeq) return;
+
+    var sections = [];
+    if (worldwide) sections.push(worldwide);
+    sections = sections.concat([["comingSoon", "coming_soon"], ["newThisWeek", "new_this_week"]].map(function (def) {
+      return shelf(t(def[1]), (data && data[def[0]] || []).map(function (item) {
         var tt = findTitle(titles, item.titleId) ||
           { id: item.titleId, name: item.title, posterUrl: item.posterUrl, kind: "series", releases: [] };
         var tile = shelfTile(tt);
-        tile.append(h("div", { class: "row-sub muted" }, "S" + item.season + "E" + item.episode + " · " + item.airDateLocal));
+        tile.append(h("div", { class: "row-sub muted", style: "padding:.2rem .6rem .5rem" }, "S" + item.season + "E" + item.episode + " · " + item.airDateLocal));
         return tile;
       }), "#/calendar");
-    }).filter(Boolean);
+    }).filter(Boolean));
     var anchor = content.querySelector(".shelf");
     if (anchor) anchor.after.apply(anchor, sections);
     else content.append.apply(content, sections);
+  }
+
+  // ------------------------------------------------- worldwide coming (v16)
+
+  /** dd hh:mm:ss — seconds INCLUDED, per user request. */
+  function fmtCountdown(ms) {
+    if (!Number.isFinite(ms) || ms <= 0) return t("airing_now", "Airing now");
+    var s = Math.floor(ms / 1000);
+    var d = Math.floor(s / 86400); s %= 86400;
+    var hh = Math.floor(s / 3600); s %= 3600;
+    var mm = Math.floor(s / 60); s %= 60;
+    var pad = function (n) { return String(n).padStart(2, "0"); };
+    return d + "d " + pad(hh) + ":" + pad(mm) + ":" + pad(s);
+  }
+
+  var comingTicker = null;
+  /** One interval per render: ticks every second, updates every countdown on
+   *  the page, and clears itself as soon as the route changes. */
+  function startComingTicker(seq) {
+    if (comingTicker) { clearInterval(comingTicker); comingTicker = null; }
+    comingTicker = setInterval(function () {
+      if (seq !== state.routeSeq) { clearInterval(comingTicker); comingTicker = null; return; }
+      var nodes = document.querySelectorAll("[data-countdown-to]");
+      if (!nodes.length) return;
+      var now = Date.now();
+      nodes.forEach(function (el) {
+        el.textContent = fmtCountdown(Number(el.dataset.countdownTo || 0) - now);
+      });
+    }, 1000);
+  }
+
+  function comingTile(item) {
+    var name = item.title || "";
+    var art = artBox({ name: name, posterUrl: item.posterUrl || "" }, "art-poster");
+    var meta = h("div", { class: "tile-meta" });
+    if (item.kind === "movie") {
+      meta.append(chip(t("premiere", "Premiere"), "accent"));
+    } else {
+      meta.append(chip(item.season ? "S" + item.season + "E" + item.episode : "Special", item.episode ? "accent" : "warn"));
+    }
+    if (item.network) meta.append(chip(String(item.network) + (item.country ? " · " + item.country : "")));
+    var sub = item.airDate ? new Date(item.airStamp).toLocaleString(undefined, { weekday: "short", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }) : "";
+    var tile = h("article", { class: "tile tile-slim", role: "listitem" },
+      art,
+      h("div", { class: "tile-body" },
+        h("div", { class: "tile-title" }, name),
+        meta,
+        h("div", { class: "row-sub countdown", style: "font-variant-numeric:tabular-nums;font-weight:600;color:var(--accent,#f5b942)", dataset: { countdownTo: String(item.airStamp || 0) } }, fmtCountdown((item.airStamp || 0) - Date.now())),
+        h("div", { class: "row-sub muted" }, sub)),
+      h("div", { class: "tile-actions" },
+        btn(t("find_releases", "Find releases"), "search", {
+          class: "btn btn-ghost btn-small",
+          onclick: function () { location.hash = "#/search?q=" + encodeURIComponent(name); },
+        })),
+    );
+    return tile;
+  }
+
+  function comingWorldwideShelf(data, seq) {
+    var items = (data && data.items) || [];
+    // Only things actually still in the future, capped for one shelf.
+    var now = Date.now();
+    items = items.filter(function (it) { return (it.airStamp || 0) > now; }).slice(0, 20);
+    if (!items.length) return null;
+    var head = h("div", { class: "shelf-head" },
+      h("h2", null, t("coming_worldwide", "Coming worldwide")),
+      h("span", { class: "muted small" }, t("coming_worldwide_sub", "TV + premieres · countdown to the second")));
+    var row = h("div", { class: "row-scroll", role: "list" });
+    items.forEach(function (it) { row.append(h("div", { role: "listitem" }, comingTile(it))); });
+    startComingTicker(seq); // live dd hh:mm:ss ticking
+    return h("section", { class: "shelf", "aria-label": t("coming_worldwide", "Coming worldwide") }, head, row);
   }
 
   // ------------------------------------------------------------------ library (UPDATE 2d rows + 2g progress bars)
@@ -2910,15 +3038,42 @@
     }
     [prev, next].forEach(function (b) { b.addEventListener("click", loadUpcoming); });
 
+    // v16: WORLDWIDE coming — keyless /api/coming (TVMaze + premieres),
+    // every show on air around the world, countdown ticking to the second.
+    var worldHead = h("h2", { class: "section-title" }, t("coming_worldwide", "Coming worldwide"));
+    var worldList = h("div", { class: "cal-list" });
+    function loadWorldwide() {
+      restJson("/api/coming?days=6").then(function (data) {
+        var now = Date.now();
+        var items = ((data && data.items) || []).filter(function (it) { return (it.airStamp || 0) > now; }).slice(0, 30);
+        worldList.replaceChildren();
+        if (!items.length) {
+          worldList.append(h("p", { class: "muted" }, t("no_worldwide", "Nothing in the worldwide schedule right now.")));
+          return;
+        }
+        items.forEach(function (it) {
+          worldList.append(h("a", { class: "row-item", href: "#/search?q=" + encodeURIComponent(it.title || "") },
+            h("div", { class: "row-main" },
+              h("div", { class: "row-title" }, (it.title || "") + (it.kind === "movie" ? " · " + t("premiere", "Premiere") : " · S" + it.season + "E" + it.episode)),
+              h("div", { class: "row-sub muted" }, (it.network || "") + (it.country ? " · " + it.country : "") + " · " + new Date(it.airStamp).toLocaleString(undefined, { weekday: "short", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }))),
+            h("span", { class: "chip chip-accent", style: "font-variant-numeric:tabular-nums", dataset: { countdownTo: String(it.airStamp || 0) } }, fmtCountdown((it.airStamp || 0) - Date.now()))));
+        });
+        startComingTicker(seq); // live dd hh:mm:ss ticking
+      }).catch(function () { worldList.replaceChildren(); });
+    }
+
     content.replaceChildren(
       h("h1", null, t("nav_calendar")),
       h("div", { class: "cal-toolbar" }, prev, title, next),
       grid,
       upcomingHead,
       upcoming,
+      worldHead,
+      worldList,
     );
     load();
     loadUpcoming();
+    loadWorldwide();
   }
 
   // ------------------------------------------------------------------ playlists (UPDATE 2b/2f)
@@ -3644,7 +3799,7 @@
             (d.drive && d.drive.limit ? " · Drive " + gb(d.drive.usage) + " of " + gb(d.drive.limit) + " used" : " · Drive not connected")),
           h("p", { class: "muted small" }, "Last 24h — requests " + (m.requests_24h || 0) + ", error rate " + (((m.error_rate_24h || 0) * 100).toFixed(1)) +
             "%, playbacks " + (m.playback_starts_24h || 0) + ", cache hits " + (m.cache_hits_24h || 0)),
-          (d.drive ? "" : h("a", { class: "btn btn-small", href: "/auth/drive" }, "Connect Google Drive")));
+          (d.drive ? "" : btn("Connect Google Drive", "cloud", { class: "btn btn-small", onclick: function () { connectService("drive"); } })));
         jobsCard.replaceChildren(h("h2", null, "Recent jobs"));
         if (!(d.recentJobs || []).length) jobsCard.append(h("p", { class: "muted" }, "No jobs yet."));
         (d.recentJobs || []).forEach(function (j) {
@@ -3713,7 +3868,20 @@
     // Service-connect callbacks land on #/settings?connected=… / ?connect_error=…
     var rq = parseRoute().query;
     if (rq.get("connected") === "github") toast("GitHub connected ✓ — jobs will dispatch with your account", "ok");
-    if (rq.get("connect_error")) toast("Connect failed: " + rq.get("connect_error").replace(/_/g, " "), "error");
+    if (rq.get("connect_error")) {
+      // v16: human sentences instead of raw snake_case codes.
+      var why = {
+        sign_in_first: "your session expired — sign in again, then retry",
+        ticket_expired: "the connect link expired — press the button again",
+        state_mismatch: "the provider returned an unexpected state — try once more",
+        github_not_configured: "the server has no GITHUB_CLIENT_ID yet (add it to the deploy secrets)",
+        exchange_failed: "the authorization code could not be exchanged",
+        verify_failed: "GitHub rejected the new token — try again",
+        redirect_uri_mismatch: "the OAuth app has the wrong callback URL registered",
+      };
+      var code = rq.get("connect_error");
+      toast("Connect failed: " + (why[code] || code.replace(/_/g, " ")) + ".", "error");
+    }
     if (rq.get("connected") || rq.get("connect_error")) {
       history.replaceState(null, "", location.pathname + "#/settings");
     }
@@ -3939,12 +4107,19 @@
     var ghSvc = h("p", { class: "svc-status muted" }, "Checking GitHub…");
     servicesCard.append(driveSvc, ghSvc);
     restJson("/api/connect").then(function (c) {
+      // v16: buttons go through connectService() — on the native apps that
+      // fetches a one-time connect ticket and opens the provider page in the
+      // system browser (the webview holds no cookies). Drive is owner-only:
+      // members see a note instead of a button that 403s.
+      var driveAdmin = !!(c.drive && c.drive.admin);
       driveSvc.replaceChildren(
         h("div", { class: "svc-row" },
           h("span", { class: "svc-name" }, window.icon ? window.icon("cloud") : null, " Google Drive — media storage"),
           c.drive && c.drive.connected
             ? chip("Connected", "ok", "check")
-            : h("a", { class: "btn btn-primary btn-small", href: "/auth/drive" }, "Connect to Google")));
+            : driveAdmin
+              ? btn("Connect to Google", "cloud", { class: "btn btn-primary btn-small", onclick: function () { connectService("drive"); } })
+              : h("span", { class: "muted small" }, "Owner only — ask the library owner to connect storage")));
       ghSvc.replaceChildren(
         h("div", { class: "svc-row" },
           h("span", { class: "svc-name" }, window.icon ? window.icon("github") : null, " GitHub — download & subtitle runners"),
@@ -3959,7 +4134,7 @@
                       .catch(function (e) { toast(e.message, "error"); });
                   },
                 }))
-            : h("a", { class: "btn btn-primary btn-small", href: "/auth/github/connect" }, "Connect to GitHub")));
+            : btn("Connect to GitHub", "github", { class: "btn btn-primary btn-small", onclick: function () { connectService("github"); } })));
     }).catch(function () {
       driveSvc.textContent = "Could not load service status (offline?).";
       ghSvc.textContent = "";
@@ -4413,15 +4588,41 @@
     if (state.booted) route();
   });
 
+  // ----------------------------------------------------------- service connect
+
+  /** One-click OAuth connect that works in BOTH shells (v16).
+   *  Web/PWA: same-origin navigation — cookies carry the session.
+   *  Native (Tauri): the system browser has NO cookies, so we ask the Worker
+   *  for a one-time 10-minute connect ticket (POST /api/connect/ticket,
+   *  Bearer-authenticated through the core) and open the ticketed URL with
+   *  the opener plugin. Falls back to a same-origin link on any failure. */
+  function connectService(service) {
+    var path = service === "drive" ? "/auth/drive" : "/auth/github/connect";
+    if (!TAURI) {
+      location.href = path;
+      return;
+    }
+    restJson("/api/connect/ticket", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ service: service }) })
+      .then(function (out) {
+        if (!out || !out.url) throw new Error((out && out.message) || "the server did not issue a connect ticket");
+        return TAURI.invoke("open_in_browser", { url: out.url }).then(function () {
+          toast(service === "drive" ? "Finish connecting Google in your browser, then reopen Settings here to refresh the status." : "Finish connecting GitHub in your browser, then reopen Settings here to refresh the status.", "ok");
+        });
+      })
+      .catch(function (e) { toast("Connect failed: " + (e.message || e), "error"); });
+  }
+
   // ------------------------------------------------------------------ drive
 
   async function checkDrive() {
     try {
-      var res = await fetch("/api/drive", { headers: { authorization: "Bearer " + state.token } });
+      // v16: goes through rest() so it also works on native (the old raw
+      // fetch() hit the webview's own origin and silently did nothing).
+      var res = await rest("/api/drive");
       if (!res.ok) return;
       var d = await res.json();
       if (d.admin && !d.connected) {
-        var link = h("a", { href: "/auth/drive", style: "color:inherit;font-weight:600" }, "Connect Google Drive storage →");
+        var link = h("a", { role: "button", tabindex: "0", style: "color:inherit;font-weight:600", onclick: function () { connectService("drive"); } }, "Connect Google Drive storage →");
         toast(link, "ok");
       }
     } catch (e) { /* offline: ignore */ }
@@ -4444,9 +4645,14 @@
     if (session && session.session_id) localStorage.setItem("niva.session_id", session.session_id);
     if (session && session.access_token) {
       try {
-        if (TAURI) {
-          await tryRefresh(); // header-based rotation via the core
-        } else {
+        // v16: NATIVE NO LONGER ROTATES ON BOOT. loadSession() already returns
+        // a fresh access token; the old eager tryRefresh() revoked + rotated
+        // the stored refresh token on EVERY launch — when the app died between
+        // the server rotation and the persist, the saved token was dead and
+        // the user was silently signed out on the next 401 (the native
+        // "logout, login again, broken" bug). The core still refreshes on
+        // demand whenever a 401 actually arrives.
+        if (!TAURI) {
           var refresh = await fetch("/api/refresh", { method: "POST" });
           if (refresh.ok) {
             var r = await refresh.json();

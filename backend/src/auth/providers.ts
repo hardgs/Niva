@@ -20,7 +20,8 @@ import { cookie, parseCookies, randomHex } from "../util";
 import type { Env } from "../env";
 import { json } from "../http";
 import { requireUser } from "./session";
-import { sealSecret } from "../drive";
+import { consumeConnectTicket, issueConnectTicket } from "./connect-tickets";
+import { sealSecret, isDriveAdmin } from "../drive";
 import { kvGet, kvPut, kvDel } from "../lib/kv";
 
 const STATE_COOKIE = "niva_gh_state";
@@ -60,17 +61,33 @@ async function sealOpen(env: Env, sealed: string): Promise<string> {
 // ------------------------------------------------------------------ connect
 
 /** GET /auth/github/connect — must already hold a Niva session (web cookie or
- *  Bearer). Opens GitHub's official authorize page; no tokens are hand-made. */
+ *  Bearer) OR a one-time connect ticket (v16): the native apps open this URL
+ *  in the system browser with `?ticket=<id>` because they hold no cookies
+ *  (see auth/connect-tickets.ts). Opens GitHub's official authorize page; no
+ *  tokens are hand-made. */
 export async function beginGithubConnect(req: Request, env: Env, url: URL): Promise<Response> {
   let userId: string;
-  try {
-    const { user } = await requireUser(env, req);
+  const ticket = url.searchParams.get("ticket") ?? "";
+  if (ticket) {
+    // One-time, service-bound, 10-minute ticket from the native app.
+    const user = await consumeConnectTicket(env, ticket, "github");
+    if (!user) {
+      return new Response(null, {
+        status: 302,
+        headers: { location: `${url.origin}/#/settings?connect_error=ticket_expired` },
+      });
+    }
     userId = user.id;
-  } catch {
-    return new Response(null, {
-      status: 302,
-      headers: { location: `${url.origin}/#/settings?connect_error=sign_in_first` },
-    });
+  } else {
+    try {
+      const { user } = await requireUser(env, req);
+      userId = user.id;
+    } catch {
+      return new Response(null, {
+        status: 302,
+        headers: { location: `${url.origin}/#/settings?connect_error=sign_in_first` },
+      });
+    }
   }
   if (!env.GITHUB_CLIENT_ID) {
     return new Response(null, {
@@ -151,20 +168,38 @@ export async function githubConnectCallback(req: Request, env: Env, url: URL): P
   return back("connected=github");
 }
 
+/** POST /api/connect/ticket { service } → { url } — one-time, 10-minute OAuth
+ *  connect ticket (v16). Native apps call this through the core (Bearer
+ *  auth, which they always have) and then open the returned URL in the
+ *  system browser, where no Niva cookies exist. */
+export async function handleConnectTicket(req: Request, env: Env, url: URL): Promise<Response> {
+  const { user } = await requireUser(env, req);
+  const body = (await req.json().catch(() => ({}))) as { service?: unknown };
+  const service = String(body.service ?? "");
+  if (service !== "github" && service !== "drive") {
+    return json({ code: "invalid_argument", message: "service must be \"github\" or \"drive\"" }, 400);
+  }
+  const out = await issueConnectTicket(env, user, service, url.origin);
+  return json(out, 200, { "cache-control": "no-store" });
+}
+
 // ------------------------------------------------------------------ status
 
 /** GET /api/connect — Settings surface: which services this account has
  *  connected. Storage (Drive) is account-wide (the owner connects once);
- *  the GitHub runner token is strictly per account. */
+ *  the GitHub runner token is strictly per account. v16: the drive block also
+ *  reports `admin` so clients can hide the owner-only button for members
+ *  instead of letting them click into a 403 page. */
 export async function handleConnectStatus(req: Request, env: Env): Promise<Response> {
   const { user } = await requireUser(env, req);
   const driveSealed = await env.DB.prepare("SELECT value FROM kv WHERE key = ?")
     .bind("drive_refresh_token")
     .first<{ value: string }>();
   const gh = await kvGet<GithubRunnerSecret>(env, githubRunnerKey(user.id));
+  const driveAdmin = await isDriveAdmin(env, user);
   return json(
     {
-      drive: { connected: !!driveSealed?.value },
+      drive: { connected: !!driveSealed?.value, admin: driveAdmin },
       github: gh ? { connected: true, login: gh.login, last4: gh.last4, connectedAt: gh.connectedAt } : { connected: false },
     },
     200,

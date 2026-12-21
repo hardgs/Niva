@@ -29,7 +29,7 @@ import { scoreRelease, searchReleases } from "../search/knaben";
 import { imdbSuggest } from "../lib/meta";
 import { parseSeasonEpisode } from "../search/local";
 import { getOrFetch } from "../lib/cache";
-import { sha256Hex } from "../util";
+import { sha256Hex, sleep } from "../util";
 import { ytsAdapter } from "./yts";
 import { torrentGalaxyAdapter } from "./torrentgalaxy";
 import { leetAdapter } from "./1337x";
@@ -131,21 +131,81 @@ function knabenAsAdapter(): SourceAdapter {
 /** Resolve missing imdb ids via IMDb Suggestion (cached). A suggestion is
  *  trusted only when its year matches the row's year within ±1 — or when the
  *  row has no year at all (0). Assigning on a wild year mismatch mislabels
- *  releases ("Movie 2018" → a 2004 re-release) and pollutes dedup keys. */
+ *  releases ("Movie 2018" → a 2004 re-release) and pollutes dedup keys.
+ *  v16: PARALLEL (Promise.allSettled), capped to the top few rows — this
+ *  used to be a sequential loop whose worst case (10 × 8 s timeouts, ~5
+ *  D1/fetch subrequests each on a cache miss) dominated the SearchTitles
+ *  latency and blew past the Free-plan subrequest ceiling. */
+const IMDB_ENRICH_LIMIT = 4;
 async function resolveImdbIds(env: Env, results: MergedResult[], execCtx?: ExecutionContext): Promise<void> {
-  const need = results.filter((r) => !r.imdbId).slice(0, 10);
-  for (const r of need) {
-    const cleaned = r.releaseName.replace(/[.\-_]+/g, " ").replace(/\b(19|20)\d{2}\b.*$/, "").trim();
-    if (!cleaned) continue;
-    try {
-      const suggestions = await imdbSuggest(env, cleaned, execCtx);
-      if (suggestions.length > 0 && (r.year === 0 || Math.abs(suggestions[0].year - r.year) <= 1)) {
-        r.imdbId = suggestions[0].imdbId;
+  const need = results.filter((r) => !r.imdbId).slice(0, IMDB_ENRICH_LIMIT);
+  await Promise.allSettled(
+    need.map(async (r) => {
+      const cleaned = r.releaseName.replace(/[.\-_]+/g, " ").replace(/\b(19|20)\d{2}\b.*$/, "").trim();
+      if (!cleaned) return;
+      try {
+        const suggestions = await imdbSuggest(env, cleaned, execCtx);
+        if (suggestions.length > 0 && (r.year === 0 || Math.abs(suggestions[0].year - r.year) <= 1)) {
+          r.imdbId = suggestions[0].imdbId;
+        }
+      } catch {
+        /* imdb resolution is best-effort */
       }
-    } catch {
-      /* imdb resolution is best-effort */
-    }
-  }
+    }),
+  );
+}
+
+// Subrequest-aware fan-out (v16). Workers on the Free plan allow only 50
+// subrequests per invocation (fetches AND internal service calls both count),
+// and the old flat 18-source fan-out burned ~45 fetches + up to 10 sequential
+// IMDb lookups (~5 subrequests each on a cache miss) — most sources silently
+// died with "Too many subrequests", the user waited 10+ seconds and got an
+// empty or near-empty result. The fix:
+//   - Wave 1: the 15 single-fetch sources, all in parallel, capped at 9 s.
+//   - Wave 2: the 3 multi-fetch scrapers (1337x, therarbg, archive.org —
+//     1 + up to 8 detail fetches each) run ONLY when wave 1 merged fewer
+//     than MIN_WAVE1 results, and with trimmed detail-page caps.
+//   - IMDb enrichment: parallel (was sequential!), capped to the top few
+//     results, best-effort — a failure never blocks the response.
+const SEARCH_DEADLINE_MS = 9_000;
+const MIN_WAVE1_RESULTS = 8;
+
+function withDeadline<T>(p: Promise<T>, ms: number, fallback: T): Promise<T> {
+  return Promise.race([p, sleep(ms).then(() => fallback)]);
+}
+
+/** Wave 1 sources — verified single-request adapters (JSON APIs + light
+ * HTML). Fail-soft: each one resolves to [] on error inside its own code or
+ * via the allSettled below. */
+function wave1Adapters(env: Env): SourceAdapter[] {
+  return [
+    knabenAsAdapter(),
+    ytsAdapter,
+    torrentGalaxyAdapter,
+    nyaaAdapter,
+    pirateBayAdapter,
+    eztvAdapter,
+    btdigAdapter,
+    solidTorrentsAdapter,
+    limeTorrentsAdapter,
+    torrentioAdapter,
+    tokyoToshoAdapter,
+    bitSearchAdapter,
+    torlockAdapter,
+    blackHoleBayAdapter,
+    makeNewznabAdapter(env),
+  ];
+}
+
+/** Wave 2 sources — HTML scrapers that fan out to detail pages for magnets.
+ * Only consulted when wave 1 is thin, to respect the Free-plan subrequest
+ * budget. */
+function wave2Adapters(): SourceAdapter[] {
+  return [
+    leetAdapter,
+    rarbgAdapter,
+    archiveOrgAdapter,
+  ];
 }
 
 export async function searchAllSources(
@@ -172,36 +232,29 @@ export async function searchAllSources(
     `v1:search:${queryKey}:${optsKey}`,
     3600,
     async () => {
-      // v14: eighteen sources, all in parallel — one dead indexer never
-      // breaks the search (allSettled + fail-soft adapters).
-      const adapters: SourceAdapter[] = [
-        knabenAsAdapter(),
-        ytsAdapter,
-        torrentGalaxyAdapter,
-        leetAdapter,
-        nyaaAdapter,
-        archiveOrgAdapter,
-        pirateBayAdapter,
-        eztvAdapter,
-        btdigAdapter,
-        solidTorrentsAdapter,
-        limeTorrentsAdapter,
-        torrentioAdapter,
-        tokyoToshoAdapter,
-        bitSearchAdapter,
-        rarbgAdapter,
-        torlockAdapter,
-        blackHoleBayAdapter,
-        makeNewznabAdapter(env),
-      ];
-      const settled = await Promise.allSettled(adapters.map((a) => a.search(query, opts)));
-      const all: NormalizedResult[] = [];
-      for (const r of settled) {
-        if (r.status === "fulfilled") all.push(...r.value);
-      }
-      const merged = mergeResults(all).map(scoreMerged);
-      await resolveImdbIds(env, merged, execCtx);
+      const collect = async (adapters: SourceAdapter[]): Promise<NormalizedResult[]> => {
+        const settled = await Promise.allSettled(
+          adapters.map((a) => withDeadline(a.search(query, opts), SEARCH_DEADLINE_MS, [] as NormalizedResult[])),
+        );
+        const all: NormalizedResult[] = [];
+        for (const r of settled) {
+          if (r.status === "fulfilled") all.push(...r.value);
+        }
+        return all;
+      };
+      // v16: wave 1 first; the heavy scrapers only fill thin results.
+      let all = await collect(wave1Adapters(env));
+      let merged = mergeResults(all).map(scoreMerged);
       merged.sort((a, b) => b.score - a.score || b.seeders - a.seeders);
+      if (merged.length < MIN_WAVE1_RESULTS) {
+        all = all.concat(await collect(wave2Adapters()));
+        merged = mergeResults(all).map(scoreMerged);
+        merged.sort((a, b) => b.score - a.score || b.seeders - a.seeders);
+      }
+      // Best-effort enrichment, in PARALLEL and capped — used to be up to 10
+      // SEQUENTIAL lookups (8 s each) which alone could exceed the Workers
+      // free-plan subrequest ceiling and stretch the response by a minute.
+      await resolveImdbIds(env, merged, execCtx).catch(() => { /* optional */ });
       return merged.slice(0, 30);
     },
     { swr: true, waitUntil: execCtx ? (p) => execCtx.waitUntil(p) : undefined, namespace: "v1:search" },

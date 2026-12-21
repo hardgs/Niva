@@ -73,6 +73,7 @@ jobs:
           JWT_SECRET: ${{ secrets.JWT_SECRET }}
           STREAM_HMAC_SECRET: ${{ secrets.STREAM_HMAC_SECRET }}
           INTERNAL_HMAC_SECRET: ${{ secrets.INTERNAL_HMAC_SECRET }}
+          KEYS_SECRET: ${{ secrets.KEYS_SECRET }}
           GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
           GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
           GH_OAUTH_CLIENT_ID: ${{ secrets.GH_OAUTH_CLIENT_ID }}
@@ -80,6 +81,14 @@ jobs:
           ADMIN_EMAIL: ${{ secrets.ADMIN_EMAIL }}
           GHA_TOKEN: ${{ secrets.GHA_TOKEN }}
           OMDB_API_KEY: ${{ secrets.OMDB_API_KEY }}
+          ALLOW_SIGNUP: ${{ secrets.ALLOW_SIGNUP }}
+          SIMKL_CLIENT_ID: ${{ secrets.SIMKL_CLIENT_ID }}
+          TRAKT_CLIENT_ID: ${{ secrets.TRAKT_CLIENT_ID }}
+          TRAKT_CLIENT_SECRET: ${{ secrets.TRAKT_CLIENT_SECRET }}
+          NEWZNAB_URL: ${{ secrets.NEWZNAB_URL }}
+          NEWZNAB_API_KEY: ${{ secrets.NEWZNAB_API_KEY }}
+          ADMIN_TOKEN: ${{ secrets.ADMIN_TOKEN }}
+          DEFAULT_DOWNLOAD_QUOTA_BYTES: ${{ secrets.DEFAULT_DOWNLOAD_QUOTA_BYTES }}
 
       - name: Deployment summary
         if: always()
@@ -91,9 +100,11 @@ jobs:
               echo "- Live at **${{ steps.deploy.outputs.url }}**"
               echo "- Health check: ${{ steps.deploy.outputs.url }}/healthz"
               echo ""
-              echo "Register these OAuth redirect URIs in the Google / GitHub dashboards:"
-              echo "- \`${{ steps.deploy.outputs.url }}/auth/google/callback\`"
-              echo "- \`${{ steps.deploy.outputs.url }}/auth/github/callback\`"
+              echo "Register these OAuth redirect URIs in the provider dashboards (v16: these are the REAL routes — the old /auth/google/callback pointers never existed):"
+              echo "- Google (Drive storage): \`${{ steps.deploy.outputs.url }}/auth/drive/callback\`"
+              echo "- GitHub (job runners): \`${{ steps.deploy.outputs.url }}/auth/github/connect/callback\`"
+              echo ""
+              echo "Optional secrets live in GitHub repo Settings → Secrets → Actions (\`.env.deploy\` is git-ignored and never reaches this runner)."
             else
               echo "- Deployment output not parsed — see the deploy step log."
             fi
