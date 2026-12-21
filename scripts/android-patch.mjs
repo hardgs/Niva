@@ -10,9 +10,8 @@
 // it, so the flow is: `tauri android init` → `node scripts/android-patch.mjs`
 // → `tauri android build`. Zero dependencies.
 import { cpSync, existsSync, readFileSync, writeFileSync } from "node:fs";
-import { fileURLToPath } from "node:url";
 
-const mobileRoot = fileURLToPath(new URL("../clients/mobile/", import.meta.url));
+const mobileRoot = new URL("../clients/mobile/", import.meta.url);
 const patchDir = new URL("android-patch/", mobileRoot);
 const genApp = new URL("src-tauri/gen/android/app/", mobileRoot);
 const pkgDir = new URL("src/main/java/app/niva/mobile/", genApp);

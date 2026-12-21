@@ -1422,7 +1422,7 @@
       seasonsCard.append(seasonTabs, epList);
       var seasons = (d.seasons || []);
       if (!seasons.length) {
-        seasonsCard.append(h("p", { class: "muted" }, t("no_episode_data", "Episode data is unavailable right now — releases for a specific episode can still be found via Find torrents.")));
+        seasonsCard.append(h("p", { class: "muted" }, t("no_episode_data", "Episode data is unavailable right now. Try again later.")));
       } else {
         var currentSeason = seasons[0].season;
         seasons.forEach(function (sn) {

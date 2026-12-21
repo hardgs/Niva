@@ -23,6 +23,11 @@ for (const dst of targets) {
   mkdirSync(dst, { recursive: true });
   cpSync(src, dst, { recursive: true });
 }
+// Android has no same-origin backend: it starts on a "enter address" page.
+cpSync(
+  new URL("../../clients/mobile/connect.html", import.meta.url),
+  new URL("../../clients/mobile/ui-dist/index.html", import.meta.url),
+);
 console.log(
   "synced ui/public -> backend/public, clients/desktop/ui-src, clients/mobile/ui-dist",
 );

@@ -165,8 +165,17 @@ function renderThemeRow() {
 
 // ---------------------------------------------------------------- connect flow
 
+// Accept "niva.name.workers.dev" as typed: add https:// and drop any path.
+function serverUrl() {
+  let v = $("in-server").value.trim();
+  if (v && !/^https?:\/\//i.test(v)) v = "https://" + v;
+  try { v = new URL(v).origin; } catch { return ""; }
+  $("in-server").value = v;
+  return v;
+}
+
 async function testServer() {
-  const url = $("in-server").value.trim().replace(/\/$/, "");
+  const url = serverUrl();
   const out = $("test-result");
   if (!/^https?:\/\/.+/.test(url)) {
     out.textContent = "Enter a http(s) URL";
@@ -191,7 +200,7 @@ async function testServer() {
 }
 
 async function login() {
-  const server = $("in-server").value.trim().replace(/\/$/, "");
+  const server = serverUrl();
   const username = $("in-user").value.trim();
   const password = $("in-pass").value;
   const err = $("login-error");
@@ -689,6 +698,7 @@ async function openService(urlPath) {
 // ---------------------------------------------------------------- wiring
 
 $("btn-test").addEventListener("click", testServer);
+$("in-server").addEventListener("keydown", (e) => { if (e.key === "Enter") testServer(); });
 $("btn-next-login").addEventListener("click", () => {
   $("step-server").hidden = true;
   $("step-login").hidden = false;
@@ -697,7 +707,7 @@ $("btn-next-login").addEventListener("click", () => {
 $("btn-login").addEventListener("click", login);
 $("in-pass").addEventListener("keydown", (e) => { if (e.key === "Enter") login(); });
 $("btn-save-tokens").addEventListener("click", () => {
-  state.server = $("in-server").value.trim().replace(/\/$/, "");
+  state.server = serverUrl();
   state.access = $("in-at").value.trim();
   state.refresh = $("in-rt").value.trim();
   if (!state.server) return toast("server URL required", true);

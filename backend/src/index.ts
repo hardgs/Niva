@@ -120,7 +120,7 @@ async function route(req: Request, env: Env, url: URL, execCtx: ExecutionContext
   const method = req.method;
 
   // Liveness probe.
-  if (path === "/healthz") return json({ status: "ok", t: Date.now() });
+  if (path === "/healthz") return withCors(json({ status: "ok", t: Date.now() }));
 
   // ---- service connect flows (official provider pages, per account) ------
   //   /auth/drive                  -> Google Drive storage (owner, drive.file)

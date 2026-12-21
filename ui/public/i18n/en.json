@@ -209,7 +209,7 @@
   "no_release_for_episode": "No exact release matched — trying the title alone…",
   "play_searches_torrents": "Play searches torrents — you pick the release",
   "seasons": "Seasons",
-  "no_episode_data": "Episode data is unavailable right now — releases for a specific episode can still be found via Find torrents.",
+  "no_episode_data": "Episode data is unavailable right now. Try again later.",
   "in_library": "In your library",
   "library_page": "Library page",
   "director": "Director",

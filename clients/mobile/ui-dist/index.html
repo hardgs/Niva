@@ -1,34 +1,21 @@
 <!doctype html>
-<html lang="en">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <title>Niva — Your media, one click away</title>
-  <meta name="description" content="Niva — ultra-optimized media platform. Username sign-in, smart release search with AI subtitles, cloud streaming, offline sync, kid mode.">
-  <meta name="theme-color" content="#0d1226">
-  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
-  <link rel="apple-touch-icon" href="/icons/icon-192.png">
-  <link rel="manifest" href="/manifest.webmanifest">
-  <!-- Apply the saved theme before first paint (no flash of the wrong palette). -->
-  <script>
-    try {
-      var th = localStorage.getItem("niva.theme");
-      if (th) document.documentElement.dataset.theme = th;
-    } catch (e) { /* private mode */ }
-  </script>
-  <link rel="stylesheet" href="/styles.css">
-</head>
-<body>
-  <div id="app"></div>
-  <noscript>
-    <div style="max-width:34rem;margin:20vh auto;padding:0 1.5rem;font-family:system-ui;color:#e8eef7">
-      <h1>Niva</h1>
-      <p>The interactive app needs JavaScript. Sign in with your username and password once it is enabled.</p>
-    </div>
-  </noscript>
-  <script src="/icons.js" defer></script>
-  <script src="/app.js" defer></script>
-  <script src="/player.js" defer></script>
-  <script src="/tv.js" defer></script>
-</body>
-</html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Niva</title>
+<style>body{font:16px sans-serif;background:#111527;color:#eee;padding:48px 20px}input,button{box-sizing:border-box;width:100%;font:inherit;padding:14px;margin-top:12px;border-radius:8px;border:1px solid #556}button{background:#f5b942;color:#111}</style>
+</head><body>
+<h1>Niva</h1><p>Enter your backend address.</p>
+<form id="f"><input id="u" type="text" inputmode="url" autocapitalize="off" spellcheck="false" placeholder="niva.your-name.workers.dev">
+<button>Open</button></form><p id="e"></p>
+<script>
+var u = document.getElementById("u");
+u.value = localStorage.getItem("niva_server") || "";
+function open_(v) {
+  if (!/^https?:\/\//i.test(v)) v = "https://" + v;
+  try { v = new URL(v).origin; } catch (x) { document.getElementById("e").textContent = "Invalid address"; return; }
+  localStorage.setItem("niva_server", v);
+  location.href = v;
+}
+document.getElementById("f").onsubmit = function (ev) { ev.preventDefault(); if (u.value.trim()) open_(u.value.trim()); };
+if (u.value && !sessionStorage.getItem("opened")) { sessionStorage.setItem("opened", "1"); open_(u.value); }
+</script></body></html>

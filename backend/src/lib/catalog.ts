@@ -150,6 +150,14 @@ function stripHtml(s: string | null | undefined): string {
 
 /** TVMaze show for an IMDb id (search by name + externals.imdb match). */
 async function tvmazeFindShow(title: string, imdbId: string): Promise<TvmazeShow | null> {
+  // Direct IMDb-id lookup first; name search is only the fallback.
+  const direct = await fetch(`https://api.tvmaze.com/lookup/shows?imdb=${imdbId}`, {
+    signal: AbortSignal.timeout(8000),
+  });
+  if (direct.ok) {
+    const show = (await direct.json().catch(() => null)) as TvmazeShow | null;
+    if (show?.id) return show;
+  }
   const res = await fetch(`https://api.tvmaze.com/search/shows?q=${encodeURIComponent(title)}`, {
     signal: AbortSignal.timeout(8000),
   });
@@ -186,6 +194,33 @@ async function tvmazeSeasons(showId: number): Promise<CatalogSeason[]> {
     .map(([season, episodes]) => ({ season, episodes: episodes.sort((a, b) => a.episode - b.episode) }));
 }
 
+/** OMDb fallback for shows TVMaze doesn't know. */
+async function omdbSeasons(env: Env, imdbId: string, hint: number): Promise<CatalogSeason[]> {
+  if (!env.OMDB_API_KEY) return [];
+  const out: CatalogSeason[] = [];
+  for (let n = 1; n <= Math.min(hint || 1, 30); n++) {
+    const res = await fetch(
+      `https://www.omdbapi.com/?apikey=${encodeURIComponent(env.OMDB_API_KEY)}&i=${imdbId}&Season=${n}`,
+      { signal: AbortSignal.timeout(8000) },
+    );
+    const data = (await res.json().catch(() => ({}))) as {
+      Episodes?: { Title: string; Released: string; Episode: string; imdbRating: string }[];
+    };
+    const episodes = (data.Episodes ?? []).map((e) => ({
+      episode: Number(e.Episode),
+      name: e.Title,
+      airdate: e.Released === "N/A" ? "" : e.Released,
+      runtimeMinutes: 0,
+      rating: Number(e.imdbRating) || 0,
+      image: "",
+      summary: "",
+      season: n,
+    }));
+    if (episodes.length) out.push({ season: n, episodes });
+  }
+  return out;
+}
+
 const SUGGEST_BY_ID = "https://v3.sg.media-imdb.com/suggestion/t";
 
 interface SuggestionHit {
@@ -218,7 +253,7 @@ export async function getCatalogDetails(
   if (!/^tt\d+$/.test(imdbId)) throw new ConnectError("invalid_argument", "imdbId must look like tt0903747");
   const details = await getOrFetch<CatalogDetails | null>(
     env,
-    `v1:catalog:${imdbId}`,
+    `v2:catalog:${imdbId}`,
     86400,
     async (): Promise<CatalogDetails | null> => {
       const hit = await imdbById(imdbId);
@@ -239,6 +274,10 @@ export async function getCatalogDetails(
         } catch {
           /* TVMaze unreachable — the page still renders, just without episodes */
         }
+      }
+      if (kind === "series" && !seasons.length) {
+        seasons = await omdbSeasons(env, imdbId, meta?.totalSeasonsHint ?? 0).catch(() => []);
+        totalSeasons = seasons.length;
       }
       if (kind === "series" && !totalSeasons && meta?.totalSeasonsHint) {
         totalSeasons = meta.totalSeasonsHint;
