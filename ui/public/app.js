@@ -896,27 +896,82 @@
 
   function passwordCard() {
     var user = h("input", { type: "text", autocomplete: "username", required: "" });
-    var pass = h("input", { type: "password", autocomplete: "current-password", required: "", minlength: "10" });
+    var pass = h("input", { type: "password", autocomplete: "current-password", required: "" });
+    var fresh = h("input", { type: "password", autocomplete: "new-password", minlength: "10" });
+    var freshField = h("div", { class: "field", hidden: "" }, h("label", null, "New password (10+ characters)"), fresh);
     var msg = h("p", { class: "muted small", role: "alert" });
     async function send(kind) {
       msg.textContent = "";
       var res = await fetch("/api/auth/" + kind, {
         method: "POST", redirect: "manual",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ username: user.value, password: pass.value }),
+        body: JSON.stringify({ username: user.value, password: pass.value, newPassword: fresh.value }),
       });
-      if (res.type === "opaqueredirect") { location.hash = "#/auth"; location.reload(); return; }
+      if (res.type === "opaqueredirect") { clearSaved(); location.hash = user.value.trim().toLowerCase() === "admin" ? "#/admin" : "#/auth"; location.reload(); return; }
       var data = await res.json().catch(function () { return {}; });
+      if (data.mustChange) { freshField.removeAttribute("hidden"); fresh.required = true; fresh.focus(); msg.textContent = "Choose a new password, then press Sign in."; return; }
       msg.textContent = data.message || "Sign-in failed (" + res.status + ")";
     }
     return h("form", { class: "card", style: "max-width:420px;margin:1.5rem auto",
       onsubmit: function (ev) { ev.preventDefault(); send("login"); } },
       h("h2", null, "Sign in with a username"),
       h("div", { class: "field" }, h("label", null, "Username"), user),
-      h("div", { class: "field" }, h("label", null, "Password"), pass),
+      h("div", { class: "field" }, h("label", null, "Password"), pass), freshField,
       btn("Sign in", "user", { class: "btn btn-primary", type: "submit" }), " ",
       btn("Create account", "plus", { class: "btn btn-ghost", type: "button", onclick: function () { send("signup"); } }),
       msg);
+  }
+
+  function passwordChangeCard() {
+    if (!state.user || state.user.provider !== "password") return "";
+    var old = h("input", { type: "password", autocomplete: "current-password" });
+    var next = h("input", { type: "password", autocomplete: "new-password" });
+    return h("div", { class: "card", style: "margin-bottom:1rem" }, h("h2", null, "Change password"),
+      h("div", { class: "field" }, h("label", null, "Current password"), old),
+      h("div", { class: "field" }, h("label", null, "New password"), next),
+      btn("Change", "check", { class: "btn btn-primary btn-small", onclick: async function () {
+        var res = await fetch("/api/auth/login", { method: "POST", redirect: "manual", headers: { "content-type": "application/json" },
+          body: JSON.stringify({ username: state.user.name, password: old.value, newPassword: next.value }) });
+        if (res.type === "opaqueredirect") { old.value = next.value = ""; toast("Password changed"); return; }
+        var data = await res.json().catch(function () { return {}; });
+        toast(data.message || "Could not change the password", "error");
+      } }));
+  }
+
+  function renderAdmin() {
+    var box = h("div");
+    shell(h("div", null, h("h1", null, "Admin dashboard"), box), "settings");
+    function send(body) {
+      return restJson("/api/admin/panel", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) })
+        .then(show).catch(function (e) { toast(e.message, "error"); });
+    }
+    function show(data) {
+      var signup = h("input", { type: "checkbox", onchange: function () { send({ action: "signup", allowSignup: signup.checked }); } });
+      signup.checked = data.allowSignup;
+      var name = h("input", { type: "text", placeholder: "username", autocomplete: "off" });
+      var pass = h("input", { type: "password", placeholder: "temporary password", autocomplete: "new-password" });
+      box.replaceChildren(
+        h("div", { class: "card", style: "margin-bottom:1rem" }, h("h2", null, "Global settings"),
+          h("label", null, signup, " Let people create their own accounts"),
+          h("p", null, h("a", { href: "#/settings" }, "Drive and integrations"))),
+        h("div", { class: "card" }, h("h2", null, "Users"),
+          h("div", { class: "field" }, name, " ", pass, " ",
+            btn("Add user", "plus", { class: "btn btn-primary btn-small", onclick: function () { send({ action: "create", username: name.value, password: pass.value }); } })),
+        ));
+      var card = box.lastChild;
+      data.users.forEach(function (u) {
+        var mine = u.id === data.me;
+        card.append(h("div", { class: "field" }, h("span", null, u.name + " (" + u.provider + ")"), " ",
+          u.provider === "password" && !mine ? btn("Reset password", "refresh", { class: "btn btn-ghost btn-small", onclick: function () {
+            if (pass.value.length < 10) { toast("Type a temporary password in the box above first", "error"); return; }
+            send({ action: "reset", userId: u.id, password: pass.value });
+          } }) : null,
+          mine ? null : btn("Delete", "close", { class: "btn btn-ghost btn-small", onclick: function () {
+            if (confirm("Delete the account " + u.name + "?")) send({ action: "delete", userId: u.id });
+          } })));
+      });
+    }
+    restJson("/api/admin/panel").then(show).catch(function (e) { box.replaceChildren(errorBox(e)); });
   }
 
   function keysCard() {
@@ -2931,7 +2986,9 @@
       h("div", { class: "field" }, h("label", null, "Active profile"), profileSelect),
     );
 
-    content.append(keysCard(), cleanupCard());
+    var adminLink = h("p", { hidden: "" }, h("a", { class: "btn btn-primary", href: "#/admin" }, "Admin dashboard"));
+    restJson("/api/admin/panel").then(function () { adminLink.removeAttribute("hidden"); }).catch(function () { /* not admin */ });
+    content.append(adminLink, passwordChangeCard(), keysCard(), cleanupCard());
 
     // ---- integrations + data ----
     var integrationCard = h("div", { class: "card", style: "margin-bottom:1rem" }, h("h2", null, t("import") + " & sync"));
@@ -3328,6 +3385,7 @@
       case "downloads": renderDownloads(seq); break;
       case "jobs": renderJobs(); break;
       case "settings": renderSettings(); break;
+      case "admin": renderAdmin(); break;
       case "year": renderYear(seq); break;
       case "u": renderPublicProfile(r.parts[1] || "", seq); break;
       case "p": renderSharedPlaylist(r.parts[1] || "", seq); break;

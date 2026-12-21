@@ -52,8 +52,11 @@ export async function openSecret(secret: string, sealed: string): Promise<string
 
 /** The Drive owner: ADMIN_EMAIL when set, otherwise the first user who ever signed in. */
 export async function isDriveAdmin(env: Env, user: UserRow): Promise<boolean> {
+  const pw = await env.DB.prepare("SELECT user_id FROM user_passwords WHERE is_admin = 1").first<{ user_id: string }>();
+  if (pw?.user_id === user.id) return true;
   const admin = (env.ADMIN_EMAIL ?? "").trim().toLowerCase();
   if (admin) return user.email.toLowerCase() === admin;
+  if (pw) return false; // a password admin exists, so "first account" no longer applies
   const first = await env.DB.prepare("SELECT id FROM users ORDER BY created_at ASC, id ASC LIMIT 1").first<{ id: string }>();
   return first?.id === user.id;
 }

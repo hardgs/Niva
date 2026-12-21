@@ -4,7 +4,7 @@
 //  - Cache-first for /stream/* ONLY on 200 full-file reads of a downloaded
 //    title (the download flow adds &dl=1); range requests never cache.
 //  - Never cache: auth, refresh, RPC POSTs, WS, internal endpoints.
-const VERSION = "niva-static-v7";
+const VERSION = "niva-static-v8";
 const CORE = [
   "/",
   "/index.html",

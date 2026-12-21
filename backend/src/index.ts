@@ -70,6 +70,7 @@ import { logRequest, newErrorId, pruneOpsTables, recordError } from "./lib/ops";
 import { sweepExpiredKv } from "./lib/kv";
 import { runNightlyBackup } from "./ops/backup";
 import { handleCleanup } from "./api/cleanup";
+import { handleAdmin } from "./api/admin";
 import { handleKeys, handlePasswordAuth, handleRunnerKey } from "./api/credentials";
 import { RateLimitError, rateLimitResponse } from "./lib/ratelimit";
 import type { UserRow } from "./env";
@@ -144,6 +145,7 @@ async function route(req: Request, env: Env, url: URL, execCtx: ExecutionContext
     return withCors(await handlePasswordAuth(req, env, url, path.endsWith("signup")));
   }
   if (path === "/api/cleanup" && (method === "GET" || method === "POST")) return withCors(await handleCleanup(req, env));
+  if (path === "/api/admin/panel" && (method === "GET" || method === "POST")) return withCors(await handleAdmin(req, env));
   if (path === "/api/keys" && (method === "GET" || method === "POST")) return withCors(await handleKeys(req, env));
   if (path === "/internal/user-key" && method === "POST") return handleRunnerKey(req, env);
   if (path === "/api/refresh" && method === "POST") {
