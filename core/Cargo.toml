@@ -7,7 +7,7 @@ description = "Niva core library: Connect client, multi-connection downloader, c
 license = "MIT"
 
 [dependencies]
-base64 = "0.22"
+base64 = "0.23"
 hmac = "0.12"
 sha2 = "0.10"
 serde = { version = "1", features = ["derive"] }
