@@ -1,6 +1,6 @@
--- Nova D1 schema (SQLite). Apply with:
---   npx wrangler d1 execute nova-db --remote --file migrations/0001_init.sql
---   npx wrangler d1 execute nova-db --local  --file migrations/0001_init.sql
+-- Niva D1 schema (SQLite). Apply with:
+--   npx wrangler d1 execute niva-db --remote --file migrations/0001_init.sql
+--   npx wrangler d1 execute niva-db --local  --file migrations/0001_init.sql
 -- Times are stored as INTEGER epoch milliseconds.
 
 CREATE TABLE IF NOT EXISTS users (

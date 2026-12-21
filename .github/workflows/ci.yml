@@ -2,8 +2,8 @@ name: CI
 
 # Compiles everything and produces build artifacts on every push / PR.
 #  - backend : typecheck, unit tests, payload budget, wrangler dry-run build
-#  - core    : Rust nova-core tests + release build (rlib + cdylib)
-#  - desktop : Tauri 2 installers on Linux / Windows / macOS (links nova-core)
+#  - core    : Rust niva-core tests + release build (rlib + cdylib)
+#  - desktop : Tauri 2 installers on Linux / Windows / macOS (links niva-core)
 #  - mobile  : Android APK (debug always; signed release when a key is configured)
 #  - pipeline: subtitle pipeline (Groq ASR -> agentic translation) checks
 # Artifacts are uploaded on every run; tagged releases ship them via release.yml.
@@ -36,8 +36,25 @@ jobs:
         run: npm test
         working-directory: backend
 
+      - name: Cache audit (getOrFetch coverage — UPDATE 4c)
+        run: node scripts/cache-audit.mjs
+
       - name: Static payload budget (JS+CSS+HTML under 120 KB gzipped)
         run: node scripts/budget.mjs
+
+      - name: Accessibility gate (axe-core, UPDATE 1c — zero critical/serious on home + player)
+        run: |
+          npx playwright install --with-deps chromium
+          npm run a11y
+
+      - name: Route render check (18 routes against the server-side stub)
+        run: node scripts/visual-check.mjs
+
+      - name: Pipeline unit tests (python)
+        run: |
+          python -m compileall backend/actions
+          python backend/actions/test_subtitle_pipeline.py -v
+          python backend/actions/test_niva_drive.py -v
 
       - name: Wrangler dry-run (compile + config validation, no deploy)
         run: |
@@ -48,7 +65,7 @@ jobs:
       - name: Upload build output (worker bundle + website)
         uses: actions/upload-artifact@v4
         with:
-          name: nova-build-output
+          name: niva-build-output
           path: |
             backend/dist-check
             ui/public
@@ -76,10 +93,10 @@ jobs:
       - name: Upload core libraries
         uses: actions/upload-artifact@v4
         with:
-          name: nova-core-libs
+          name: niva-core-libs
           path: |
-            core/target/release/libnova_core.rlib
-            core/target/release/libnova_core.so
+            core/target/release/libniva_core.rlib
+            core/target/release/libniva_core.so
           retention-days: 7
 
   desktop:
@@ -128,7 +145,7 @@ jobs:
       - name: Upload installers
         uses: actions/upload-artifact@v4
         with:
-          name: nova-desktop-${{ matrix.name }}
+          name: niva-desktop-${{ matrix.name }}
           path: |
             clients/desktop/src-tauri/target/**/bundle/deb/*.deb
             clients/desktop/src-tauri/target/**/bundle/appimage/*.AppImage
@@ -140,7 +157,7 @@ jobs:
   mobile:
     runs-on: ubuntu-latest
     env:
-      NOVA_VERSION_CODE: ${{ github.run_number }}
+      NIVA_VERSION_CODE: ${{ github.run_number }}
       KS_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
     steps:
       - uses: actions/checkout@v4
@@ -163,12 +180,12 @@ jobs:
           KS_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           KS_KEYPASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
-          echo "$KS_B64" | base64 -d > "$RUNNER_TEMP/nova.jks"
+          echo "$KS_B64" | base64 -d > "$RUNNER_TEMP/niva.jks"
           {
-            echo "NOVA_KEYSTORE_FILE=$RUNNER_TEMP/nova.jks"
-            echo "NOVA_KEYSTORE_PASSWORD=$KS_PASS"
-            echo "NOVA_KEY_ALIAS=$KS_ALIAS"
-            echo "NOVA_KEY_PASSWORD=$KS_KEYPASS"
+            echo "NIVA_KEYSTORE_FILE=$RUNNER_TEMP/niva.jks"
+            echo "NIVA_KEYSTORE_PASSWORD=$KS_PASS"
+            echo "NIVA_KEY_ALIAS=$KS_ALIAS"
+            echo "NIVA_KEY_PASSWORD=$KS_KEYPASS"
           } >> "$GITHUB_ENV"
 
       - name: Build debug APK (compiles Kotlin + Media3 wiring)
@@ -183,7 +200,7 @@ jobs:
       - name: Upload APKs
         uses: actions/upload-artifact@v4
         with:
-          name: nova-mobile-apk
+          name: niva-mobile-apk
           path: clients/mobile/app/build/outputs/apk/**/*.apk
           if-no-files-found: error
           retention-days: 7
@@ -201,4 +218,6 @@ jobs:
         run: python -m compileall backend/actions
 
       - name: Pipeline unit tests
-        run: python backend/actions/test_subtitle_pipeline.py -v
+        run: |
+          python backend/actions/test_subtitle_pipeline.py -v
+          python backend/actions/test_niva_drive.py -v

@@ -1,7 +1,7 @@
-//! Minimal Connect-JSON client for the `nova.v1.Api` service.
+//! Minimal Connect-JSON client for the `niva.v1.Api` service.
 //!
 //! Unary RPCs are plain HTTP POSTs carrying JSON:
-//!   POST {base}/nova.v1.Api/{Method}
+//!   POST {base}/niva.v1.Api/{Method}
 //!   content-type: application/json
 //!   connect-protocol-version: 1
 //!   authorization: Bearer <access token>
@@ -64,14 +64,14 @@ pub fn status_for(code: &str) -> u16 {
 
 /// Client holding the base URL and the current token pair.
 /// `RefCell` keeps `call` in `&self` so commands can share one client.
-pub struct NovaClient {
+pub struct NivaClient {
     base: String,
     agent: ureq::Agent,
     access: RefCell<Option<String>>,
     refresh: RefCell<Option<String>>,
 }
 
-impl NovaClient {
+impl NivaClient {
     pub fn new(base: &str) -> Self {
         Self {
             base: base.trim_end_matches('/').to_string(),
@@ -103,7 +103,7 @@ impl NovaClient {
     }
 
     fn call_raw(&self, method: &str, body: &Value, token: Option<&str>) -> Result<Value, ConnectError> {
-        let url = format!("{}/nova.v1.Api/{}", self.base, method);
+        let url = format!("{}/niva.v1.Api/{}", self.base, method);
         let mut req = self
             .agent
             .post(&url)
@@ -153,7 +153,7 @@ impl NovaClient {
     }
 
     /// POST /api/refresh — rotates the refresh token via the
-    /// `x-nova-refresh` header (native clients carry no cookies).
+    /// `x-niva-refresh` header (native clients carry no cookies).
     /// Returns true when a new access token was issued.
     pub fn refresh_tokens(&self) -> Result<bool, ConnectError> {
         let refresh = self.refresh.borrow().clone();
@@ -161,7 +161,7 @@ impl NovaClient {
         let resp = self
             .agent
             .post(&format!("{}/api/refresh", self.base))
-            .set("x-nova-refresh", &refresh)
+            .set("x-niva-refresh", &refresh)
             .call()
             .map_err(map_ureq_err)?;
         if resp.status() != 200 {
@@ -269,8 +269,8 @@ mod tests {
 
     #[test]
     fn client_stores_tokens() {
-        let c = NovaClient::new("https://nova.example.workers.dev/");
-        assert_eq!(c.base(), "https://nova.example.workers.dev");
+        let c = NivaClient::new("https://niva.example.workers.dev/");
+        assert_eq!(c.base(), "https://niva.example.workers.dev");
         c.set_tokens(Some("at"), Some("rt"));
         assert_eq!(c.access_token().as_deref(), Some("at"));
         c.set_tokens(None, None);

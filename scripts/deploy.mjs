@@ -1,18 +1,19 @@
 #!/usr/bin/env node
-// Nova — one-command, fully automatic deploy (clone -> live).
+// Niva — one-command, fully automatic deploy (clone -> live).
 //
 //   npm run go            (or: node scripts/deploy.mjs)
 //
 // Idempotent: safe to re-run for every update. It never rotates secrets that
 // already exist, so users are not logged out by a redeploy.
 //
-// Steps: deps -> Cloudflare auth -> D1 + R2 -> migrations -> deploy ->
+// Steps: deps -> Cloudflare auth -> D1 -> migrations -> deploy ->
 //        secrets -> GitHub runner wiring (if `gh` is logged in) -> health check.
 //
 // Optional inputs (env vars or a git-ignored `.env.deploy` file, KEY=VALUE):
 //   CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID   skip the browser login
 //   GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET       Google click-auth
 //   GITHUB_CLIENT_ID / GITHUB_CLIENT_SECRET       GitHub click-auth
+//   ADMIN_EMAIL                                   library owner (may connect Google Drive)
 //   GHA_TOKEN                                     dispatch jobs to GitHub Actions
 // Flags: --rotate-internal   regenerate INTERNAL_HMAC_SECRET (Worker + GitHub)
 
@@ -78,20 +79,20 @@ const who = wr(["whoami"]);
 if (who.ok && /logged in|associated with/i.test(who.out)) {
   ok("already authenticated");
 } else if (process.env.CLOUDFLARE_API_TOKEN) {
-  die("CLOUDFLARE_API_TOKEN is set but wrangler rejected it — check the token has Workers, D1 and R2 edit permissions");
+  die("CLOUDFLARE_API_TOKEN is set but wrangler rejected it — check the token has Workers and D1 edit permissions");
 } else {
   console.log("  a browser window will open — approve the login once…");
   if (!wr(["login"], { inherit: true }).ok) die("wrangler login failed");
   ok("logged in");
 }
 
-// ---------------------------------------------------------------- 3. D1 + R2
-say("Provisioning D1 database + R2 bucket (idempotent)");
+// ---------------------------------------------------------------- 3. D1
+say("Provisioning D1 database (idempotent)");
 if (!run("node", [join("scripts", "provision.mjs")], { inherit: true }).ok) die("provisioning failed");
 
 // ---------------------------------------------------------------- 4. migrations
 say("Applying database migrations");
-const mig = wr(["d1", "migrations", "apply", "nova-db", "--remote"], { input: "y\n" });
+const mig = wr(["d1", "migrations", "apply", "niva-db", "--remote"], { input: "y\n" });
 if (!mig.ok) {
   console.log(mig.out);
   die("migrations failed");
@@ -155,7 +156,7 @@ if (!ghOk) {
     run("gh", ["secret", "set", name, "--repo", repo], { input: value }).ok
       ? ok(`GitHub secret ${name} set on ${repo}`)
       : warn(`could not set GitHub secret ${name}`);
-  setGh("NOVA_WORKER_URL", URL_);
+  setGh("NIVA_WORKER_URL", URL_);
   if (newInternal) {
     setGh("INTERNAL_HMAC_SECRET", newInternal);
   } else {
@@ -185,10 +186,17 @@ healthy ? ok(`${URL_}/healthz responds`) : warn("health check not answering yet 
 
 // ---------------------------------------------------------------- summary
 const haveOAuth = (p) => have.has(`${p}_CLIENT_ID`) || !!process.env[`${p}_CLIENT_ID`];
-console.log(`\n${c("32;1", `Nova is live: ${URL_}`)}\n`);
+console.log(`\n${c("32;1", `Niva is live: ${URL_}`)}\n`);
 if (!haveOAuth("GOOGLE") || !haveOAuth("GITHUB")) {
   console.log("  Click-auth: provider dashboards can't be created by script. One-time step:");
-  console.log(`    redirect URIs:  ${URL_}/auth/google/callback`);
-  console.log(`                    ${URL_}/auth/github/callback`);
+  console.log(`    Google redirect URIs:  ${URL_}/auth/google/callback`);
+  console.log(`                           ${URL_}/auth/drive/callback   (for Drive storage)`);
+  console.log(`    GitHub callback URL:   ${URL_}/auth/github/callback`);
   console.log("    then put the client id/secret in .env.deploy and re-run `npm run go`.\n");
 }
+console.log("  Storage = your Google Drive. One-time, after the OAuth step above:");
+console.log(`    1. open ${URL_} and sign in (the first account becomes the library owner,`);
+console.log("       or set ADMIN_EMAIL in .env.deploy)");
+console.log(`    2. open ${URL_}/auth/drive and allow access (stores media in a \"Niva Media\" folder)`);
+console.log("    Google Cloud console -> OAuth consent screen -> set to \"In production\"");
+console.log("    (in Testing mode Google expires the Drive login every 7 days).\n");

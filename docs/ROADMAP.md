@@ -1,12 +1,12 @@
-# Nova Roadmap — 11-phase build order
+# Niva Roadmap — 11-phase build order
 
 Status legend: [x] shipped in this repository · [~] scaffolded · [ ] planned
 
 ## Phase 1 — Contract & skeleton [x]
 
-- [x] `proto/nova/v1/nova.proto`: 17 unary RPCs + `WatchJob` (server-streaming)
-- [x] Worker skeleton: routing, Connect-JSON unary dispatch, D1 schema (7 tables)
-- [x] Wrangler config with ASSETS + D1 + R2 bindings
+- [x] `proto/niva/v1/niva.proto`: 17 unary RPCs + `WatchJob` (server-streaming)
+- [x] Worker skeleton: routing, Connect-JSON unary dispatch, D1 schema (9 tables after 0002; 20+ after UPDATEs 0-13 — see backend/migrations)
+- [x] Wrangler config with ASSETS + D1 bindings
 
 ## Phase 2 — Auth [x]
 
@@ -32,9 +32,9 @@ Status legend: [x] shipped in this repository · [~] scaffolded · [ ] planned
 
 ## Phase 5 — Acquire pipeline [x]
 
-- [x] Knaben search + Nova scoring (HEVC 0.40 / 1080p 0.25 / seeders 0.20 /
+- [x] Knaben search + Niva scoring (HEVC 0.40 / 1080p 0.25 / seeders 0.20 /
       size 0.15, ≤ 8 GiB, top 10)
-- [x] `acquire.yml` runner: aria2c → remux → R2 upload → Drive mirror → finalize
+- [x] `acquire.yml` runner: aria2c → remux → Google Drive upload → finalize
 
 ## Phase 6 — Subtitle pipeline [x]
 
@@ -44,7 +44,7 @@ Status legend: [x] shipped in this repository · [~] scaffolded · [ ] planned
 
 ## Phase 7 — Streaming [x]
 
-- [x] R2 streaming with HMAC-SHA256 signed 1-hour tokens
+- [x] Google Drive streaming (Worker proxy) with HMAC-SHA256 signed 1-hour tokens
 - [x] HTTP Range seeking (206/416, suffix ranges)
 - [x] Web player with resume (watch history upsert every 5 s)
 - [x] SRT → WebVTT conversion in the browser; signed tokens cover subtitle
@@ -54,7 +54,7 @@ Status legend: [x] shipped in this repository · [~] scaffolded · [ ] planned
 
 - [x] `ci.yml`: typecheck, unit tests (backend · Rust core · subtitle
       pipeline), 120 KB payload budget, wrangler dry-run, artifact upload
-- [x] `deploy.yml`: provision D1/R2 → migrations → deploy → secret sync on
+- [x] `deploy.yml`: provision D1 → migrations → deploy → secret sync on
       every push to main (only `CLOUDFLARE_API_TOKEN` required)
 - [x] `release.yml`: tagged releases publish worker bundle + website + proto
       contract as assets
@@ -64,8 +64,8 @@ Status legend: [x] shipped in this repository · [~] scaffolded · [ ] planned
 ## Phase 8 — Sync engine [ ]
 
 - [ ] Offline-first client cache with LWW (last-write-wins) merge
-- [ ] `nova-core` (Rust) download manager: multi-connection Range + `.part` resume
-- [ ] WASM build of nova-core for the PWA
+- [ ] `niva-core` (Rust) download manager: multi-connection Range + `.part` resume
+- [ ] WASM build of niva-core for the PWA
 
 ## Phase 9 — Desktop client [~]
 
@@ -83,3 +83,20 @@ Status legend: [x] shipped in this repository · [~] scaffolded · [ ] planned
 - [ ] Library metadata enrichment (posters, descriptions) via allowlisted image proxy
 - [ ] e2e tests for the OAuth flow and the runner callback signature
 - [ ] Optional protobuf-binary Connect mode via `buf generate`
+
+---
+
+## UPDATE-driven additions (2026-12-21)
+
+- [x] Durable Object JobHub for /ws/jobs (UPDATE 8)
+- [x] Multi-indexer + Usenet acquisition (UPDATE 9)
+- [x] Transcript search over FTS5 (UPDATE 10) — if transcripts grows large,
+      archive older rows to Drive ("Niva Backups/transcripts/") and drop them
+      from D1; a slower Drive-fetched fallback search is a FUTURE update —
+      do not build it now.
+- [ ] Workers AI frame-sampling scene detection (explicitly out of scope for
+      this pass; scene-skip is manual-import only — see docs/DECISIONS.md)
+- [ ] RARBG adapter once a maintained public mirror exists
+- [ ] simkl per-user calendar (needs a simkl OAuth token dance)
+- [ ] QR rendering on the web player for handoff codes (currently code + link;
+      native desktop renders QR via the qrcode crate)

@@ -58,13 +58,48 @@ class SrtTests(unittest.TestCase):
         import tempfile
 
         cues = PIPE.parse_srt(SAMPLE_SRT)
-        path = os.path.join(tempfile.gettempdir(), "nova_test_out.srt")
+        path = os.path.join(tempfile.gettempdir(), "niva_test_out.srt")
         PIPE.write_srt(path, cues, ["Salut.", "General Kenobi !"])
         with open(path, encoding="utf-8") as f:
             text = f.read()
         self.assertIn("1\n00:00:01,000 --> 00:00:03,500\nSalut.", text)
         self.assertIn("2\n00:00:04,250 --> 00:00:06,000\nGeneral Kenobi !", text)
         os.unlink(path)
+
+
+
+
+
+# ---------------------------------------------------------------- UPDATE 10/12
+
+class TranscriptRowsTest(unittest.TestCase):
+    """UPDATE 10 — one {time_ms, text} row per ~10-minute ASR chunk."""
+
+    def test_chunk_transcript_rows_buckets_by_ten_minutes(self):
+        cues = [
+            (0, 2000, "hello"),          # chunk 0 (0-10 min)
+            (5_000, 7000, "world"),
+            (600_000, 602_000, "second"),  # chunk 1 (10-20 min)
+            (605_000, 606_000, "minute"),
+            (1_200_000, 1_202_000, "third"),  # chunk 2
+        ]
+        rows = PIPE.chunk_transcript_rows(cues)
+        self.assertEqual([r["time_ms"] for r in rows], [0, 600_000, 1_200_000])
+        self.assertEqual(rows[0]["text"], "hello world")
+        self.assertEqual(rows[1]["text"], "second minute")
+
+    def test_empty_cues_produce_no_rows(self):
+        self.assertEqual(PIPE.chunk_transcript_rows([]), [])
+
+    def test_write_orig_srt_matches_translated_timings(self):
+        import tempfile, os
+        cues = [(1000, 3000, "bonjour"), (4000, 6000, "monde")]
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "orig.srt")
+            PIPE.write_orig_srt(p, cues)
+            content = open(p, encoding="utf-8").read()
+        self.assertIn("bonjour", content)
+        self.assertIn("00:00:01,000 --> 00:00:03,000", content)
 
 
 if __name__ == "__main__":

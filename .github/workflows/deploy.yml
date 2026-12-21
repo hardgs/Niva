@@ -6,7 +6,7 @@ name: Deploy
 # Wrangler handles the Cloudflare login — the only repository secret you need
 # is CLOUDFLARE_API_TOKEN (optionally CLOUDFLARE_ACCOUNT_ID when your token
 # spans multiple accounts). The workflow:
-#   1. provisions D1 + R2 if missing (idempotent) and wires the D1 id
+#   1. provisions D1 if missing (idempotent) and wires the D1 id
 #   2. applies D1 migrations
 #   3. deploys the Worker
 #   4. syncs secrets (internal HMAC keys auto-generate on first deploy)
@@ -37,14 +37,14 @@ jobs:
       - name: Install dependencies
         run: npm ci --no-audit --no-fund
 
-      - name: Provision Cloudflare resources (D1 + R2, idempotent)
+      - name: Provision Cloudflare resources (D1, idempotent)
         run: node scripts/provision.mjs
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
 
       - name: Apply D1 migrations
-        run: echo y | npx wrangler d1 migrations apply nova-db --remote
+        run: echo y | npx wrangler d1 migrations apply niva-db --remote
         working-directory: backend
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
@@ -55,8 +55,8 @@ jobs:
         run: |
           node scripts/sync-ui.mjs
           set -o pipefail
-          npx wrangler deploy --var "github_repo:${{ github.repository }}" | tee /tmp/nova-deploy.log
-          URL=$(grep -oE 'https://[a-zA-Z0-9.-]+\.workers\.dev' /tmp/nova-deploy.log | head -1 || true)
+          npx wrangler deploy --var "github_repo:${{ github.repository }}" | tee /tmp/niva-deploy.log
+          URL=$(grep -oE 'https://[a-zA-Z0-9.-]+\.workers\.dev' /tmp/niva-deploy.log | head -1 || true)
           echo "url=${URL:-}" >> "$GITHUB_OUTPUT"
         working-directory: backend
         env:
@@ -75,13 +75,14 @@ jobs:
           GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
           GH_OAUTH_CLIENT_ID: ${{ secrets.GH_OAUTH_CLIENT_ID }}
           GH_OAUTH_CLIENT_SECRET: ${{ secrets.GH_OAUTH_CLIENT_SECRET }}
+          ADMIN_EMAIL: ${{ secrets.ADMIN_EMAIL }}
           GHA_TOKEN: ${{ secrets.GHA_TOKEN }}
 
       - name: Deployment summary
         if: always()
         run: |
           {
-            echo "## Nova deployment"
+            echo "## Niva deployment"
             echo ""
             if [ -n "${{ steps.deploy.outputs.url }}" ]; then
               echo "- Live at **${{ steps.deploy.outputs.url }}**"

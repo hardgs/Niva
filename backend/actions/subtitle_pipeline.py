@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Nova subtitle pipeline: Groq Whisper ASR + agentic line-by-line translation.
+"""Niva subtitle pipeline: Groq Whisper ASR + agentic line-by-line translation.
 
 Non-negotiable rule: the LLM NEVER sees timestamps. The pipeline strips SRT
 cues to numbered plain-text lines, translates them in batches, then re-attaches
@@ -86,7 +86,7 @@ def extract_audio(media: str, workdir: str) -> str:
 
 
 def transcribe_chunk(api_key: str, wav_path: str) -> str:
-    boundary = "nova" + os.urandom(12).hex()
+    boundary = "niva" + os.urandom(12).hex()
     with open(wav_path, "rb") as f:
         audio = f.read()
 
@@ -173,12 +173,51 @@ def write_srt(path: str, cues, texts) -> None:
         f.write("\n".join(blocks))
 
 
+def write_orig_srt(path: str, cues) -> None:
+    """Original-language SRT (ASR output before translation) — powers dual
+    subtitles (UPDATE 12a). Same timings as the translated file."""
+    blocks = []
+    for i, (start, end, text) in enumerate(cues, start=1):
+        blocks.append(f"{i}\n{ms_to_ts(start)} --> {ms_to_ts(end)}\n{text}\n")
+    with open(path, "w", encoding="utf-8") as f:
+        f.write("\n".join(blocks))
+
+
+def chunk_transcript_rows(cues, chunk_seconds: int = CHUNK_SECONDS):
+    """One {time_ms, text} row per ASR chunk (~10 min) for transcript search
+    (UPDATE 10). Pure function so it stays unit-testable."""
+    rows = []
+    current = None
+    for start, _end, text in cues:
+        bucket = (start // (chunk_seconds * 1000)) * chunk_seconds * 1000
+        if current is None or current["time_ms"] != bucket:
+            if current is not None:
+                rows.append(current)
+            current = {"time_ms": bucket, "text": text}
+        else:
+            current["text"] += " " + text
+    if current is not None:
+        rows.append(current)
+    return rows
+
+
+def write_transcript_jsonl(path: str, cues) -> None:
+    import json as _json
+    with open(path, "w", encoding="utf-8") as f:
+        for row in chunk_transcript_rows(cues):
+            f.write(_json.dumps(row) + "\n")
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--media", required=True)
     ap.add_argument("--out", required=True)
     ap.add_argument("--groq-key", required=True)
     ap.add_argument("--target", default="English")
+    ap.add_argument("--orig-out", default=None,
+                    help="also write the original-language SRT to this path (dual subtitles)")
+    ap.add_argument("--transcript-out", default=None,
+                    help="also write {time_ms, text} JSONL per ASR chunk (transcript search)")
     args = ap.parse_args()
 
     workdir = os.path.dirname(os.path.abspath(args.out))
@@ -187,6 +226,13 @@ def main() -> int:
     chunk_dir = extract_audio(args.media, workdir)
     cues = transcribe_all(args.groq_key, chunk_dir)
     say(f"{len(cues)} cues transcribed")
+
+    if args.orig_out:
+        write_orig_srt(args.orig_out, cues)
+        say(f"wrote original SRT {args.orig_out}")
+    if args.transcript_out:
+        write_transcript_jsonl(args.transcript_out, cues)
+        say(f"wrote transcript {args.transcript_out}")
 
     texts = translate(args.groq_key, cues, args.target)
     write_srt(args.out, cues, texts)

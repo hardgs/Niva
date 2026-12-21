@@ -1,8 +1,8 @@
-// Nova Worker configuration.
+// Niva Worker configuration.
 // Deploy from backend/:  npm run deploy  (wrangler handles Cloudflare login)
 {
   "$schema": "node_modules/wrangler/config-schema.json",
-  "name": "nova",
+  "name": "niva",
   "main": "src/index.ts",
   "compatibility_date": "2026-01-15",
 
@@ -18,23 +18,39 @@
   "d1_databases": [
     {
       "binding": "DB",
-      "database_name": "nova-db",
+      "database_name": "niva-db",
       "database_id": "REPLACE_WITH_D1_ID",
       "migrations_dir": "migrations"
     }
   ],
 
-  "r2_buckets": [
+  // UPDATE 8 — JobHub Durable Object: one instance per user, SQLite-backed
+  // (Workers Free plan compatible). In-memory fan-out + D1 as source of truth.
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "JOB_HUB",
+        "class_name": "JobHub"
+      }
+    ]
+  },
+  "migrations": [
     {
-      "binding": "MEDIA",
-      "bucket_name": "nova-media"
+      "tag": "v1-jobhub",
+      "new_sqlite_classes": ["JobHub"]
     }
   ],
+
+  // Scheduled jobs (UPDATE 0/7/3h): hourly kv sweep + ops prune, 15-minute
+  // Trakt sync, nightly D1 → Drive backup + leaving-soon auto-download queue.
+  "triggers": {
+    "crons": ["0 * * * *", "*/15 * * * *", "30 2 * * *"]
+  },
 
   "vars": {
     // GitHub repo that receives repository_dispatch events for job runners.
     // bootstrap/setup.sh replaces this placeholder automatically.
-    "github_repo": "your-org/nova"
+    "github_repo": "your-org/niva"
   },
 
   "observability": {

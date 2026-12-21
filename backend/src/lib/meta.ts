@@ -1,0 +1,228 @@
+// External metadata resolution (UPDATE 1d / 3f / 5a), all cached in the D1 kv
+// table via the UPDATE 4 cache layer:
+//
+//  - IMDb Suggestion (keyless) — canonical tt… ids + alternate titles (aliases).
+//  - OMDb (Worker secret OMDB_API_KEY) — MPAA rating, genres, director, cast,
+//    runtime. Powers fingerprints (UPDATE 5) and the MPAA hard gate.
+//  - IMDb Parents Guide via imdbapi.dev (keyless) — hard gate for Kids/Moral.
+//  - Screenwise (keyless) — safe / wholesome / recommendedAge scores.
+//
+// Failures return null (never throw past the caller) so gates can fail closed.
+
+import type { Env } from "../env";
+import { getOrFetch } from "./cache";
+
+const IMDB_SUGGESTION = "https://v3.sg.media-imdb.com/suggestion/x";
+const OMDB = "https://www.omdbapi.com";
+const PARENTS = "https://imdbapi.dev/imdbapi/titles";
+const SCREENWISE = "https://api.screenwise.ai/api/v1/media/search";
+
+// ------------------------------------------------------------------ IMDb Suggestion
+
+export interface ImdbSuggestion {
+  imdbId: string;
+  title: string;
+  year: number;
+  kind: "movie" | "series" | "other";
+  aliases: string[];
+  image?: string;
+}
+
+interface SuggestionRaw {
+  d?: {
+    id?: string;
+    l?: string;
+    y?: number;
+    qid?: string;
+    s?: string;
+    aka?: string;
+  }[];
+}
+
+export async function imdbSuggest(env: Env, query: string, execCtx?: ExecutionContext): Promise<ImdbSuggestion[]> {
+  const clean = query.trim().toLowerCase().replace(/[^a-z0-9 ]+/g, " ").replace(/\s+/g, "-").slice(0, 60);
+  if (!clean) return [];
+  const key = `v1:search:imdb:${clean}`;
+  return getOrFetch(
+    env,
+    key,
+    86400,
+    async () => {
+      try {
+        const res = await fetch(`${IMDB_SUGGESTION}/${encodeURIComponent(clean)}.json`, {
+          signal: AbortSignal.timeout(8000),
+          headers: { accept: "application/json" },
+        });
+        if (!res.ok) return [];
+        const data = (await res.json()) as SuggestionRaw;
+        return (data.d ?? [])
+          .filter((d) => d.id?.startsWith("tt") && d.l)
+          .slice(0, 10)
+          .map((d) => ({
+            imdbId: d.id as string,
+            title: d.l as string,
+            year: Number(d.y ?? 0),
+            kind: d.qid === "tvSeries" ? ("series" as const) : d.qid === "movie" ? ("movie" as const) : ("other" as const),
+            aliases: d.aka ? String(d.aka).split(",").map((s) => s.trim()).filter(Boolean) : [],
+          }));
+      } catch {
+        return [];
+      }
+    },
+    { swr: true, waitUntil: execCtx ? (p) => execCtx.waitUntil(p) : undefined },
+  );
+}
+
+// ------------------------------------------------------------------ OMDb (MPAA + fingerprint data)
+
+export interface TitleMeta {
+  mpaa: string; // "R", "PG-13", "G", "PG", "NC-17", "Unrated", ...
+  genres: string[];
+  director: string;
+  cast: string[];
+  runtimeMinutes: number;
+  imdbRating: number;
+  plot: string;
+}
+
+export async function fetchTitleMeta(env: Env, imdbId: string, execCtx?: ExecutionContext): Promise<TitleMeta | null> {
+  if (!env.OMDB_API_KEY || !/^tt\d+$/.test(imdbId)) return null;
+  return getOrFetch(
+    env,
+    `v1:title:${imdbId}`,
+    86400,
+    async () => {
+      try {
+        const res = await fetch(
+          `${OMDB}/?apikey=${encodeURIComponent(env.OMDB_API_KEY as string)}&i=${encodeURIComponent(imdbId)}&plot=short`,
+          { signal: AbortSignal.timeout(8000) },
+        );
+        if (!res.ok) return null;
+        const d = (await res.json()) as Record<string, string>;
+        if (d.Response === "False") return null;
+        const runtime = /^(\d+) min$/.exec(d.Runtime ?? "");
+        return {
+          mpaa: (d.Rated ?? "Unrated").slice(0, 12),
+          genres: (d.Genre ?? "").split(",").map((g) => g.trim()).filter(Boolean),
+          director: (d.Director ?? "").split(",")[0]?.trim() ?? "",
+          cast: (d.Actors ?? "").split(",").map((c) => c.trim()).filter(Boolean).slice(0, 8),
+          runtimeMinutes: runtime ? Number(runtime[1]) : 0,
+          imdbRating: Number(d.imdbRating) || 0,
+          plot: (d.Plot ?? "").slice(0, 500),
+        } satisfies TitleMeta;
+      } catch {
+        return null;
+      }
+    },
+    { swr: true, waitUntil: execCtx ? (p) => execCtx.waitUntil(p) : undefined },
+  );
+}
+
+// ------------------------------------------------------------------ Parents Guide
+
+export interface ParentsGuide {
+  nuditySeverity: "none" | "mild" | "moderate" | "severe" | "unknown";
+  goreAdvisory: boolean;
+}
+
+const SEVERITY_ORDER = ["none", "mild", "moderate", "severe"];
+
+export function parseParentsGuide(data: unknown): ParentsGuide {
+  const out: ParentsGuide = { nuditySeverity: "unknown", goreAdvisory: false };
+  if (!data || typeof data !== "object") return out;
+  const obj = data as Record<string, unknown>;
+  const items = (Array.isArray(obj.items) ? obj.items : []) as Record<string, unknown>[];
+  for (const item of items) {
+    const label = String(item.label ?? item.title ?? "").toLowerCase();
+    const severity = String(item.severity ?? item.status ?? "").toLowerCase();
+    const rank = SEVERITY_ORDER.indexOf(severity as (typeof SEVERITY_ORDER)[number]);
+    if (label.includes("nudity") && rank >= 0) {
+      const current = SEVERITY_ORDER.indexOf(out.nuditySeverity);
+      if (out.nuditySeverity === "unknown" || rank > current) {
+        out.nuditySeverity = severity as ParentsGuide["nuditySeverity"];
+      }
+    }
+    if (label.includes("frightening") || label.includes("gore") || label.includes("violence")) {
+      if (rank >= SEVERITY_ORDER.indexOf("moderate")) out.goreAdvisory = true;
+    }
+  }
+  return out;
+}
+
+export async function fetchParentsGuide(env: Env, imdbId: string, execCtx?: ExecutionContext): Promise<ParentsGuide | null> {
+  if (!/^tt\d+$/.test(imdbId)) return null;
+  return getOrFetch(
+    env,
+    `v1:parents:${imdbId}`,
+    86400,
+    async () => {
+      try {
+        const res = await fetch(`${PARENTS}/${encodeURIComponent(imdbId)}/parentsGuide`, {
+          signal: AbortSignal.timeout(8000),
+          headers: { accept: "application/json" },
+        });
+        if (!res.ok) return null;
+        return parseParentsGuide(await res.json());
+      } catch {
+        return null;
+      }
+    },
+    { swr: true, waitUntil: execCtx ? (p) => execCtx.waitUntil(p) : undefined },
+  );
+}
+
+// ------------------------------------------------------------------ Screenwise
+
+export interface ScreenwiseScores {
+  safe: number;          // 0–100
+  wholesome: number;     // 0–100
+  recommendedAge: number;
+}
+
+export function parseScreenwise(data: unknown): ScreenwiseScores | null {
+  if (!data || typeof data !== "object") return null;
+  const obj = data as Record<string, unknown>;
+  const pick = (k: string): number => {
+    const v = obj[k];
+    return typeof v === "number" ? v : Number(v ?? NaN);
+  };
+  const safe = pick("safe");
+  const wholesome = pick("wholesome");
+  if (!Number.isFinite(safe) && !Number.isFinite(wholesome)) return null;
+  return {
+    safe: Number.isFinite(safe) ? safe : -1,
+    wholesome: Number.isFinite(wholesome) ? wholesome : -1,
+    recommendedAge: pick("recommendedAge") || pick("recommended_age") || 18,
+  };
+}
+
+export async function fetchScreenwise(env: Env, imdbId: string, execCtx?: ExecutionContext): Promise<ScreenwiseScores | null> {
+  if (!/^tt\d+$/.test(imdbId)) return null;
+  return getOrFetch(
+    env,
+    `v1:screenwise:${imdbId}`,
+    86400,
+    async () => {
+      try {
+        const res = await fetch(`${SCREENWISE}?imdb_id=${encodeURIComponent(imdbId)}`, {
+          signal: AbortSignal.timeout(8000),
+          headers: { accept: "application/json" },
+        });
+        if (!res.ok) return null;
+        return parseScreenwise(await res.json());
+      } catch {
+        return null;
+      }
+    },
+    { swr: true, waitUntil: execCtx ? (p) => execCtx.waitUntil(p) : undefined },
+  );
+}
+
+// ------------------------------------------------------------------ transliteration (UPDATE 1d)
+
+/** Unicode NFKD + strip diacritics for index comparison. Intl.Segmenter where
+ *  available, regex fallback — same output either way. */
+export function foldDiacritics(input: string): string {
+  const normalized = input.normalize("NFKD").replace(/[\u0300-\u036f]/g, "");
+  return normalized.toLowerCase();
+}

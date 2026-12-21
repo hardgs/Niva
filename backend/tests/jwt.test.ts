@@ -11,8 +11,8 @@ describe("signJwt / verifyJwt", () => {
     expect(payload).not.toBeNull();
     expect(payload!.sub).toBe("user-1");
     expect(payload!.email).toBe("a@b.c");
-    expect(payload!.iss).toBe("nova");
-    expect(payload!.aud).toBe("nova-api");
+    expect(payload!.iss).toBe("niva");
+    expect(payload!.aud).toBe("niva-api");
     expect(payload!.exp).toBeGreaterThan(payload!.iat);
   });
 
@@ -24,7 +24,7 @@ describe("signJwt / verifyJwt", () => {
   it("rejects tampered payloads", async () => {
     const token = await signJwt({ sub: "user-1" }, SECRET, 900);
     const parts = token.split(".");
-    const forged = JSON.stringify({ sub: "admin", iss: "nova", aud: "nova-api", iat: 1, exp: 2 ** 40 });
+    const forged = JSON.stringify({ sub: "admin", iss: "niva", aud: "niva-api", iat: 1, exp: 2 ** 40 });
     const tampered = `${parts[0]}.${btoa(forged).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "")}.${parts[2]}`;
     expect(await verifyJwt(tampered, SECRET)).toBeNull();
   });

@@ -13,6 +13,28 @@ export function randomToken(bytes = 32): string {
   return b64u(b);
 }
 
+const B32_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+
+/** RFC 4648 base32 (no padding) of `bytes` random bytes. Share tokens use
+ *  base32 (not base64url) so they match the /p/{token} route charset exactly
+ *  and stay unambiguous when read aloud. 16 bytes → 26 chars. */
+export function randomTokenBase32(bytes = 16): string {
+  const buf = crypto.getRandomValues(new Uint8Array(bytes));
+  let bits = 0;
+  let value = 0;
+  let out = "";
+  for (const b of buf) {
+    value = (value << 8) | b;
+    bits += 8;
+    while (bits >= 5) {
+      out += B32_ALPHABET[(value >>> (bits - 5)) & 31];
+      bits -= 5;
+    }
+  }
+  if (bits > 0) out += B32_ALPHABET[(value << (5 - bits)) & 31];
+  return out;
+}
+
 export function randomHex(bytes = 16): string {
   return [...crypto.getRandomValues(new Uint8Array(bytes))]
     .map((b) => b.toString(16).padStart(2, "0"))

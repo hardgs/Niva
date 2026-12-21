@@ -1,0 +1,428 @@
+syntax = "proto3";
+
+// Niva API contract — niva.v1
+//
+// Transport: Connect protocol (https://connectrpc.com).
+// The Worker implements every unary RPC in Connect-JSON mode:
+//   POST /niva.v1.Api/<MethodName>
+//   Headers: content-type: application/json, connect-protocol-version: 1
+//            authorization: Bearer <access token>
+//   Body:    JSON-encoded request message
+//   Errors:  {"code": "not_found", "message": "..."} with the matching
+//            Connect HTTP status mapping.
+//
+// WatchJob is declared as a server-streaming RPC and is delivered over
+// WebSocket frames (JSON-encoded JobProgress) at /ws/jobs — same message
+// schema, different transport, so mobile/desktop clients can consume it.
+
+package niva.v1;
+
+option go_package = "github.com/your-org/niva/gen/niva/v1;nivav1";
+
+// ---------------------------------------------------------------- enums
+
+enum JobStatus {
+  JOB_STATUS_UNSPECIFIED = 0;
+  JOB_STATUS_QUEUED = 1;
+  JOB_STATUS_RUNNING = 2;
+  JOB_STATUS_DONE = 3;
+  JOB_STATUS_FAILED = 4;
+  JOB_STATUS_CANCELLED = 5;
+}
+
+enum JobStage {
+  JOB_STAGE_UNSPECIFIED = 0;
+  JOB_STAGE_SEARCH = 1;     // picking a release
+  JOB_STAGE_ACQUIRE = 2;    // magnet -> downloaded media
+  JOB_STAGE_TRANSCRIBE = 3; // audio -> original-language transcript (ASR)
+  JOB_STAGE_TRANSLATE = 4;  // agentic translation of lines (LLM never sees timestamps)
+  JOB_STAGE_SYNC = 5;       // cue timing checks / fixups
+  JOB_STAGE_MIRROR = 6;     // upload to Google Drive (storage + streaming source)
+  JOB_STAGE_FINALIZE = 7;   // library metadata + job completion
+}
+
+enum StreamMode {
+  STREAM_MODE_UNSPECIFIED = 0;
+  STREAM_MODE_DIRECT = 1;   // client streams via the Worker with a signed token (Worker proxies Google Drive)
+  STREAM_MODE_PROXY = 2;    // worker proxies the bytes (reserved)
+}
+
+// ---------------------------------------------------------------- core messages
+
+message Empty {}
+
+message User {
+  string id = 1;
+  string email = 2;
+  string name = 3;
+  string avatar_url = 4;
+  string provider = 5; // "google" | "github"
+  int64 created_at = 6;
+}
+
+message Profile {
+  string id = 1;
+  string user_id = 2;
+  string name = 3;
+  string avatar = 4;
+  bool is_kid = 5;
+  int64 created_at = 6;
+}
+
+message Release {
+  string release_name = 1;  // full scene/release name
+  string source = 2;        // "knaben" | ...
+  int64 size_bytes = 3;
+  int32 seeders = 4;
+  string magnet = 5;
+  string infohash = 6;
+  double score = 7;         // Niva pick score (see search/knaben scoring)
+  repeated string reasons = 8;
+  string file = 9;          // Drive file name, set once FINALIZE completed
+  bool has_subtitle = 10;   // .srt/.vtt mirrored alongside the media
+}
+
+message Title {
+  string id = 1;
+  string name = 2;
+  int32 year = 3;
+  string kind = 4;          // "movie" | "series"
+  repeated Release releases = 5;
+  int64 created_at = 6;
+}
+
+message ReleaseList {
+  repeated Release releases = 1;  // scored candidates (top 10)
+}
+
+message Job {
+  string id = 1;
+  string user_id = 2;
+  string kind = 3;          // "acquire" | "subtitle"
+  JobStatus status = 4;
+  JobStage stage = 5;
+  double progress = 6;      // 0..1
+  string detail = 7;        // human-readable last line of progress
+  string error = 8;
+  string title_id = 9;
+  string release_name = 10;
+  int64 created_at = 11;
+  int64 updated_at = 12;
+}
+
+message JobProgress {
+  string job_id = 1;
+  JobStatus status = 2;
+  JobStage stage = 3;
+  double progress = 4;
+  string detail = 5;
+  int64 updated_at = 6;
+}
+
+message StreamToken {
+  string url = 1;           // /stream/{title_id}/{file}
+  string token = 2;         // HMAC-SHA256 signed, append as ?t=
+  StreamMode mode = 3;
+  int64 expires_at = 4;
+}
+
+// ---------------------------------------------------------------- requests
+
+message ListProfilesRequest {}
+message CreateProfileRequest {
+  string name = 1;
+  string avatar = 2;
+  bool is_kid = 3;
+}
+message DeleteProfileRequest { string id = 1; }
+
+message ListTitlesRequest { int32 limit = 1; }
+message GetTitleRequest { string id = 1; }
+message SearchTitlesRequest { string query = 1; }
+
+message StartJobRequest {
+  string kind = 1;              // "acquire" | "subtitle"
+  string magnet = 2;            // required for kind = acquire
+  string release_name = 3;
+  string title_name = 4;
+  int32 year = 5;
+  bool make_subtitle = 6;       // acquire + full subtitle pipeline
+  string title_id = 7;          // required for kind = subtitle (re-run)
+}
+message GetJobRequest { string id = 1; }
+message ListJobsRequest { int32 limit = 1; }
+message CancelJobRequest { string id = 1; }
+message WatchJobRequest { string job_id = 1; }
+
+message GetStreamTokenRequest {
+  string title_id = 1;
+  string file = 2;              // media file name inside the title prefix
+}
+
+message ProfileScope { string profile_id = 1; } // "" = main profile
+message AddFavoriteRequest { string title_id = 1; string profile_id = 2; }
+message RemoveFavoriteRequest { string title_id = 1; string profile_id = 2; }
+message ListFavoritesRequest { string profile_id = 1; }
+
+message UpsertHistoryRequest {
+  string title_id = 1;
+  string file = 2;
+  double position_seconds = 3;
+  double duration_seconds = 4;
+  string profile_id = 5;
+}
+message ListHistoryRequest { string profile_id = 1; int32 limit = 2; }
+
+// ---------------------------------------------------------------- UPDATE 1-13 requests
+
+message UpdateWatchPositionRequest {
+  string profile_id = 1;
+  string title_id = 2;
+  int32 season = 3;
+  int32 episode = 4;
+  double position_seconds = 5;
+  double duration_seconds = 6;
+  int64 event_at = 7;            // epoch ms; last-write-wins per (profile,title,season,episode)
+  string event_id = 8;           // idempotency key (offline queue retries)
+  string device_id = 9;
+  int64 since_event_at = 10;     // "what did I miss?" watermark
+}
+message WatchPositionResult {
+  WatchRow row = 1;
+  repeated WatchEvent missed_events = 2;
+  bool deduplicated = 3;
+}
+message WatchRow {
+  string title_id = 1;
+  int32 season = 2;
+  int32 episode = 3;
+  double position_seconds = 4;
+  double duration_seconds = 5;
+  double progress_fraction = 6;
+  int64 updated_at = 7;
+  int64 completed_at = 8;
+  int64 last_watched_at = 9;
+  int32 watch_count = 10;
+  bool manual_mark_watched = 11;
+}
+message WatchEvent {
+  string event_id = 1;
+  double position_seconds = 2;
+  double progress_fraction = 3;
+  int64 event_at = 4;
+  string device_id = 5;
+}
+
+message SetWatchlistRequest { string title_id = 1; string profile_id = 2; bool on = 3; }
+message WatchlistList { repeated WatchlistItem items = 1; }
+message WatchlistItem {
+  string title_id = 1;
+  int64 added_at = 2;
+  string name = 3;
+  int32 year = 4;
+  string kind = 5;
+  int64 leaving_soon_at = 6;
+}
+
+message SwitchProfileRequest { string id = 1; string pin = 2; }  // PIN checked server-side (PBKDF2)
+message SetProfilePinRequest { string id = 1; string pin = 2; string current_pin = 3; }
+message SetProfileVisibilityRequest { string id = 1; string visibility = 2; string public_username = 3; }
+
+message CreatePlaylistRequest { string name = 1; string description = 2; string visibility = 3; string profile_id = 4; }
+message UpdatePlaylistRequest { string id = 1; string name = 2; string description = 3; string visibility = 4; }
+message DeletePlaylistRequest { string id = 1; }
+message ListPlaylistsRequest { string profile_id = 1; }
+message AddToPlaylistRequest { string playlist_id = 1; string title_id = 2; int32 season = 3; int32 episode = 4; }
+message RemoveFromPlaylistRequest { string playlist_id = 1; string title_id = 2; }
+message ReorderPlaylistItemRequest { string playlist_id = 1; string title_id = 2; string direction = 3; }
+message GetSharedPlaylistRequest { string share_token = 1; }
+message PlaylistList {
+  message PlaylistItem {
+    string title_id = 1;
+    string name = 2;
+    int32 year = 3;
+    string kind = 4;
+    int32 season = 5;
+    int32 episode = 6;
+  }
+  message Playlist {
+    string id = 1;
+    string name = 2;
+    string description = 3;
+    string visibility = 4;
+    string share_token = 5;
+    bool smart = 6;                 // "auto" badge — read-only virtual playlists
+    repeated PlaylistItem items = 7;
+    int64 updated_at = 8;
+  }
+  repeated Playlist playlists = 1;
+}
+
+message SetTitleRatingRequest { string title_id = 1; int32 rating = 2; string profile_id = 3; string source = 4; }
+message RecommendMoreRequest { string title_id = 1; string profile_id = 2; }
+message SimilarList {
+  message Similar { string title_id = 1; string name = 2; int32 year = 3; double similarity = 4; string reason = 5; }
+  repeated Similar similar = 1;
+}
+message NeverShowAgainRequest { string title_id = 1; string profile_id = 2; }
+
+message SeedProfileRequest { string profile_id = 1; repeated string picks = 2; }
+message SuggestTitlesRequest { string query = 1; }
+message SuggestTitlesResponse {
+  message Suggestion { string imdb_id = 1; string title = 2; int32 year = 3; string kind = 4; repeated string aliases = 5; }
+  message LocalHit { string title_id = 1; string name = 2; int32 year = 3; string kind = 4; double score = 5; }
+  repeated Suggestion suggestions = 1;   // IMDb Suggestion (canonical tt ids)
+  repeated LocalHit local = 2;           // local library fuzzy hits
+}
+message ListHomeRowsRequest { string profile_id = 1; }
+message HomeRows {
+  repeated RowCard continue_watching = 1;
+  repeated RowCard watch_next = 2;       // TV only, never autoplay
+  repeated RowCard recently_watched = 3;
+}
+message RowCard {
+  string title_id = 1;
+  string name = 2;
+  int32 year = 3;
+  string kind = 4;
+  int32 season = 5;
+  int32 episode = 6;
+  double progress_fraction = 7;
+  double position_seconds = 8;
+  double duration_seconds = 9;
+  int64 updated_at = 10;
+  int32 watch_count = 11;
+}
+message MarkWatchedRequest { string title_id = 1; string profile_id = 2; bool watched = 3; bool clear = 4; }
+
+message ImportLetterboxdRequest { string csv = 1; string profile_id = 2; }
+message ImportResult { int32 imported = 1; int32 rated = 2; int32 wanted = 3; }
+message ImportTraktRequest { string profile_id = 1; }
+message TraktSyncResult { int32 pushed = 1; int32 pulled = 2; }
+message ExportProfileRequest { string profile_id = 1; }
+
+message CreateHandoffRequest {
+  string title_id = 1;
+  string profile_id = 2;
+  string device_id = 3;
+  HandoffState state = 4;
+}
+message HandoffState {
+  double position_seconds = 1;
+  string audio_track = 2;
+  string subtitle_track = 3;
+  double speed = 4;
+  string quality_ceiling = 5;
+  bool chapters_visible = 6;
+}
+message HandoffCreated { string code = 1; string qr_payload = 2; int64 expires_at = 3; }
+message ClaimHandoffRequest { string code = 1; string device_id = 2; }
+message HandoffClaimed { string title_id = 1; HandoffState state = 2; }
+
+message GetPlayerSettingsRequest { string profile_id = 1; }
+message SetPlayerSettingsRequest { string profile_id = 1; map<string, string> settings = 2; }
+message PlayerSettingsResult { map<string, string> settings = 1; }
+
+message ListPendingDownloadsRequest { string profile_id = 1; }
+message PendingDownloadList {
+  message Item { string id = 1; string title_id = 2; string name = 3; string reason = 4; int64 created_at = 5; }
+  repeated Item items = 1;
+}
+message ListNotificationsRequest { string profile_id = 1; }
+message NotificationList {
+  message Item { string id = 1; string kind = 2; string title_id = 3; int64 created_at = 4; bool read = 5; }
+  repeated Item notifications = 1;
+}
+message DecideForMeRequest { string profile_id = 1; }
+message DecideResult { string title_id = 1; string reason = 2; }
+
+// ---------------------------------------------------------------- responses
+
+message ProfileList { repeated Profile profiles = 1; }
+message TitleList { repeated Title titles = 1; }
+message JobList { repeated Job jobs = 1; }
+message FavoriteList {
+  message Favorite {
+    string title_id = 1;
+    int64 added_at = 2;
+    string name = 3;
+    int32 year = 4;
+    string kind = 5;
+  }
+  repeated Favorite favorites = 1;
+}
+message HistoryList {
+  message HistoryItem {
+    string title_id = 1;
+    string file = 2;
+    double position_seconds = 3;
+    double duration_seconds = 4;
+    int64 updated_at = 5;
+    string name = 6;
+    int32 year = 7;
+  }
+  repeated HistoryItem items = 1;
+}
+
+// ---------------------------------------------------------------- service
+
+service Api {
+  // --- account / profiles (5)
+  rpc GetMe(Empty) returns (User);
+  rpc ListProfiles(ListProfilesRequest) returns (ProfileList);
+  rpc CreateProfile(CreateProfileRequest) returns (Profile);
+  rpc DeleteProfile(DeleteProfileRequest) returns (Empty);
+  rpc GetStreamToken(GetStreamTokenRequest) returns (StreamToken);
+
+  // --- library (3)
+  rpc ListTitles(ListTitlesRequest) returns (TitleList);
+  rpc GetTitle(GetTitleRequest) returns (Title);
+  rpc SearchTitles(SearchTitlesRequest) returns (ReleaseList);
+
+  // --- jobs (5)
+  rpc StartJob(StartJobRequest) returns (Job);
+  rpc GetJob(GetJobRequest) returns (Job);
+  rpc ListJobs(ListJobsRequest) returns (JobList);
+  rpc CancelJob(CancelJobRequest) returns (Job);
+  rpc WatchJob(WatchJobRequest) returns (stream JobProgress);
+
+  // --- favorites + history (4... total unary = 17)
+  rpc AddFavorite(AddFavoriteRequest) returns (Empty);
+  rpc RemoveFavorite(RemoveFavoriteRequest) returns (Empty);
+  rpc ListFavorites(ListFavoritesRequest) returns (FavoriteList);
+  rpc UpsertHistory(UpsertHistoryRequest) returns (Empty);
+  rpc ListHistory(ListHistoryRequest) returns (HistoryList);
+
+  // --- UPDATE 1-13 additions (unary, same Connect-JSON transport)
+  rpc UpdateWatchPosition(UpdateWatchPositionRequest) returns (WatchPositionResult);
+  rpc SetWatchlist(SetWatchlistRequest) returns (SetWatchlistRequest);   // echoes {on}
+  rpc ListWatchlist(ListPlaylistsRequest) returns (WatchlistList);
+  rpc SwitchProfile(SwitchProfileRequest) returns (Profile);
+  rpc SetProfilePin(SetProfilePinRequest) returns (Empty);
+  rpc SetProfileVisibility(SetProfileVisibilityRequest) returns (Empty);
+  rpc CreatePlaylist(CreatePlaylistRequest) returns (Empty);
+  rpc UpdatePlaylist(UpdatePlaylistRequest) returns (Empty);
+  rpc DeletePlaylist(DeletePlaylistRequest) returns (Empty);
+  rpc ListPlaylists(ListPlaylistsRequest) returns (PlaylistList);
+  rpc AddToPlaylist(AddToPlaylistRequest) returns (Empty);
+  rpc RemoveFromPlaylist(RemoveFromPlaylistRequest) returns (Empty);
+  rpc ReorderPlaylistItem(ReorderPlaylistItemRequest) returns (Empty);
+  rpc GetSharedPlaylist(GetSharedPlaylistRequest) returns (PlaylistList.Playlist);
+  rpc SetTitleRating(SetTitleRatingRequest) returns (Empty);
+  rpc RecommendMore(RecommendMoreRequest) returns (SimilarList);
+  rpc NeverShowAgain(NeverShowAgainRequest) returns (Empty);
+  rpc ImportLetterboxd(ImportLetterboxdRequest) returns (ImportResult);
+  rpc ImportTrakt(ImportTraktRequest) returns (TraktSyncResult);
+  rpc ExportProfile(ExportProfileRequest) returns (Empty);   // full JSON bundle
+  rpc CreateHandoff(CreateHandoffRequest) returns (HandoffCreated);
+  rpc ClaimHandoff(ClaimHandoffRequest) returns (HandoffClaimed);
+  rpc GetPlayerSettings(GetPlayerSettingsRequest) returns (PlayerSettingsResult);
+  rpc SetPlayerSettings(SetPlayerSettingsRequest) returns (PlayerSettingsResult);
+  rpc SeedProfile(SeedProfileRequest) returns (Empty);
+  rpc SuggestTitles(SuggestTitlesRequest) returns (SuggestTitlesResponse);
+  rpc ListHomeRows(ListHomeRowsRequest) returns (HomeRows);
+  rpc MarkWatched(MarkWatchedRequest) returns (Empty);
+  rpc ListPendingDownloads(ListPendingDownloadsRequest) returns (PendingDownloadList);
+  rpc ListNotifications(ListNotificationsRequest) returns (NotificationList);
+  rpc DecideForMe(DecideForMeRequest) returns (DecideResult);
+}

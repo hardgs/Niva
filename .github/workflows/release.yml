@@ -1,7 +1,7 @@
 name: Release
 
 # Tag a version (git tag v0.1.0 && git push --tags) to publish a GitHub Release with:
-#   - nova-worker-bundle.zip, nova-website.zip, nova-api-contract.zip
+#   - niva-worker-bundle.zip, niva-website.zip, niva-api-contract.zip
 #   - desktop installers: Linux (.deb, .AppImage), Windows (.exe), macOS (.dmg, universal)
 #   - Android APK (signed when ANDROID_KEYSTORE_* secrets exist: `node scripts/android-keystore.mjs`)
 
@@ -40,16 +40,16 @@ jobs:
 
       - name: Package artifacts
         run: |
-          (cd backend && zip -qr nova-worker-bundle.zip dist)
-          zip -qr nova-website.zip ui/public
-          (cd proto && zip -qr nova-api-contract.zip nova)
+          (cd backend && zip -qr niva-worker-bundle.zip dist)
+          zip -qr niva-website.zip ui/public
+          (cd proto && zip -qr niva-api-contract.zip niva)
 
       - name: Create release + upload
         run: |
           gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1 \
             || gh release create "$TAG" --repo "$REPO" --title "$TAG" --generate-notes
           gh release upload "$TAG" --repo "$REPO" --clobber \
-            backend/nova-worker-bundle.zip nova-website.zip proto/nova-api-contract.zip
+            backend/niva-worker-bundle.zip niva-website.zip proto/niva-api-contract.zip
 
   desktop:
     name: desktop (${{ matrix.name }})
@@ -131,26 +131,26 @@ jobs:
           KS_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           KS_KEYPASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
-          echo "$KS_B64" | base64 -d > "$RUNNER_TEMP/nova.jks"
+          echo "$KS_B64" | base64 -d > "$RUNNER_TEMP/niva.jks"
           {
-            echo "NOVA_KEYSTORE_FILE=$RUNNER_TEMP/nova.jks"
-            echo "NOVA_KEYSTORE_PASSWORD=$KS_PASS"
-            echo "NOVA_KEY_ALIAS=$KS_ALIAS"
-            echo "NOVA_KEY_PASSWORD=$KS_KEYPASS"
+            echo "NIVA_KEYSTORE_FILE=$RUNNER_TEMP/niva.jks"
+            echo "NIVA_KEYSTORE_PASSWORD=$KS_PASS"
+            echo "NIVA_KEY_ALIAS=$KS_ALIAS"
+            echo "NIVA_KEY_PASSWORD=$KS_KEYPASS"
           } >> "$GITHUB_ENV"
 
       - name: Build APK
         run: |
-          export NOVA_VERSION_NAME="${TAG#v}" NOVA_VERSION_CODE="${{ github.run_number }}"
+          export NIVA_VERSION_NAME="${TAG#v}" NIVA_VERSION_CODE="${{ github.run_number }}"
           if [ -n "$KS_B64" ]; then
             gradle assembleRelease --no-daemon --stacktrace
-            cp app/build/outputs/apk/release/app-release.apk nova-android.apk
+            cp app/build/outputs/apk/release/app-release.apk niva-android.apk
           else
             echo "No signing key configured — shipping the debug-signed APK."
             gradle assembleDebug --no-daemon --stacktrace
-            cp app/build/outputs/apk/debug/app-debug.apk nova-android-debug.apk
+            cp app/build/outputs/apk/debug/app-debug.apk niva-android-debug.apk
           fi
         working-directory: clients/mobile
 
       - name: Upload to release
-        run: gh release upload "$TAG" --repo "$REPO" --clobber clients/mobile/nova-android*.apk
+        run: gh release upload "$TAG" --repo "$REPO" --clobber clients/mobile/niva-android*.apk

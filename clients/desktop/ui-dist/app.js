@@ -1,4 +1,4 @@
-// Nova desktop UI — vanilla JS, no build step.
+// Niva desktop UI — vanilla JS, no build step.
 //
 // Runs inside the Tauri webview (window.__TAURI__ present) where native
 // commands are used for token refresh, mpv playback, resumable downloads
@@ -8,9 +8,9 @@
 
 const $ = (id) => document.getElementById(id);
 const state = {
-  server: localStorage.getItem("nova_server") || "",
-  access: localStorage.getItem("nova_at") || "",
-  refresh: localStorage.getItem("nova_rt") || "",
+  server: localStorage.getItem("niva_server") || "",
+  access: localStorage.getItem("niva_at") || "",
+  refresh: localStorage.getItem("niva_rt") || "",
   titles: [],
   current: null,
 };
@@ -29,7 +29,7 @@ function toast(msg, isError = false) {
 // ---------------------------------------------------------------- transport
 
 async function rpc(method, body = {}) {
-  const res = await fetch(`${state.server.replace(/\/$/, "")}/nova.v1.Api/${method}`, {
+  const res = await fetch(`${state.server.replace(/\/$/, "")}/niva.v1.Api/${method}`, {
     method: "POST",
     headers: {
       "content-type": "application/json",
@@ -48,6 +48,27 @@ async function rpc(method, body = {}) {
   return data;
 }
 
+/** Authenticated GET on a REST route (e.g. /api/skip/tt123). */
+async function rest(path) {
+  const res = await fetch(`${state.server.replace(/\/$/, "")}${path}`, {
+    headers: state.access ? { authorization: `Bearer ${state.access}` } : {},
+  });
+  if (res.status === 401) {
+    if (await tryRefresh()) return rest(path);
+  }
+  if (!res.ok) throw new Error(`GET ${path} failed (HTTP ${res.status})`);
+  return res.json().catch(() => ({}));
+}
+
+const DEVICE_ID = (() => {
+  let id = localStorage.getItem("niva_device");
+  if (!id) {
+    id = `desktop-${Math.random().toString(36).slice(2, 10)}`;
+    localStorage.setItem("niva_device", id);
+  }
+  return id;
+})();
+
 // Native commands don't auto-refresh (refresh tokens rotate), so make sure the
 // access JWT is valid for at least another minute before invoking them.
 async function ensureAccess() {
@@ -64,27 +85,27 @@ async function tryRefresh() {
   if (!state.refresh) return false;
   try {
     if (native) {
-      const out = await native.invoke("nova_refresh", { server: state.server, refresh: state.refresh });
+      const out = await native.invoke("niva_refresh", { server: state.server, refresh: state.refresh });
       state.access = out.accessToken;
       if (out.refreshToken) {
         state.refresh = out.refreshToken;
-        localStorage.setItem("nova_rt", state.refresh);
+        localStorage.setItem("niva_rt", state.refresh);
       }
-      localStorage.setItem("nova_at", state.access);
+      localStorage.setItem("niva_at", state.access);
       return true;
     }
     const res = await fetch(`${state.server.replace(/\/$/, "")}/api/refresh`, {
       method: "POST",
-      headers: { "x-nova-refresh": state.refresh },
+      headers: { "x-niva-refresh": state.refresh },
     });
     if (!res.ok) return false;
     const data = await res.json();
     state.access = data.access_token || "";
     if (data.refresh_token) {
       state.refresh = data.refresh_token;
-      localStorage.setItem("nova_rt", state.refresh);
+      localStorage.setItem("niva_rt", state.refresh);
     }
-    localStorage.setItem("nova_at", state.access);
+    localStorage.setItem("niva_at", state.access);
     return Boolean(state.access);
   } catch {
     return false;
@@ -106,9 +127,9 @@ async function saveSettings() {
   state.access = $("in-at").value.trim();
   state.refresh = $("in-rt").value.trim();
   if (!state.server) return toast("server URL required", true);
-  localStorage.setItem("nova_server", state.server);
-  localStorage.setItem("nova_at", state.access);
-  localStorage.setItem("nova_rt", state.refresh);
+  localStorage.setItem("niva_server", state.server);
+  localStorage.setItem("niva_at", state.access);
+  localStorage.setItem("niva_rt", state.refresh);
   $("dlg-settings").close();
   await bootstrap();
 }
@@ -116,8 +137,8 @@ async function saveSettings() {
 function logout() {
   state.access = "";
   state.refresh = "";
-  localStorage.removeItem("nova_at");
-  localStorage.removeItem("nova_rt");
+  localStorage.removeItem("niva_at");
+  localStorage.removeItem("niva_rt");
   $("dlg-settings").close();
   $("user-chip").hidden = true;
   $("grid").innerHTML = "";
@@ -212,6 +233,12 @@ async function openTitle(id) {
 async function onReleaseAction(title, release, act) {
   try {
     if (act === "play") {
+      // Skip segments (UPDATE 3c) + resume position (UPDATE 3a) + player
+      // settings (UPDATE 6) — hydrated before playback starts.
+      const segments = await fetchSegments(title);
+      const history = await resumePosition(title);
+      const settings = await rpc("GetPlayerSettings", {}).catch(() => ({}));
+      const startAt = (history && history.positionSeconds > 5 && history.positionSeconds < (history.durationSeconds || 1e9) - 10) ? history.positionSeconds : 0;
       if (native) {
         await ensureAccess();
         const url = await native.invoke("get_stream_url", {
@@ -221,23 +248,48 @@ async function onReleaseAction(title, release, act) {
           access: state.access || null,
           refresh: state.refresh || null,
         });
-        const ok = await native.invoke("play_with_mpv", { url, title: title.name }).catch(() => false);
-        if (!ok) playInline(url);
+        // Native path: mpv with the per-profile options (skip silence,
+        // loudness, speed, subtitle offset, dual subs, bandwidth cap).
+        const ok = await native
+          .invoke("play_with_options", {
+            url,
+            title: title.name,
+            options: {
+              skipSilence: settings.skip_silence === true,
+              loudnessNormalize: settings.loudness_normalize === true,
+              speed: settings.default_speed || null,
+              subOffset: null,
+              secondarySub: null,
+              maxBandwidthKbps: settings.max_bandwidth_kbps || null,
+            },
+          })
+          .catch(() => false);
+        if (!ok) playInline(url, title, startAt, segments);
+        if (startAt > 0) toast(`resuming at ${Math.floor(startAt / 60)}:${String(Math.floor(startAt % 60)).padStart(2, "0")}`);
       } else {
         const data = await rpc("GetStreamToken", { titleId: title.id, file: release.file });
-        playInline(`${state.server}${data.url}?t=${data.token}`);
+        playInline(`${state.server}${data.url}?t=${data.token}`, title, startAt, segments);
       }
     } else if (act === "dl") {
       const data = await rpc("GetStreamToken", { titleId: title.id, file: release.file });
       const url = `${state.server}${data.url}?t=${data.token}`;
+      // Skip segments hydrated at download time so offline intro-skip works
+      // (UPDATE 2a) + the download.json sidecar is written next to the media.
+      const segments = await fetchSegments(title);
+      const history = await resumePosition(title);
       if (native) {
         $("dl-progress").textContent = "downloading…";
-        const out = await native.invoke("download_release", {
+        const out = await native.invoke("download_title", {
           url,
           outDir: (await defaultOutDir()) || ".",
+          title: title.name,
+          imdbId: title.imdbId || "",
+          durationSeconds: (title.runtimeMinutes || 0) * 60,
+          segmentsJson: JSON.stringify(segments),
+          watchedAtDownload: history ? history.progressFraction || 0 : 0,
           connections: 6,
         });
-        $("dl-progress").textContent = `saved → ${out.path}`;
+        $("dl-progress").textContent = `saved → ${out.path} (+ download.json sidecar)`;
       } else {
         window.open(url, "_blank");
       }
@@ -247,11 +299,71 @@ async function onReleaseAction(title, release, act) {
   }
 }
 
-function playInline(url) {
+/** SkipDB/IntroDB segments for the title (graceful miss → []). */
+async function fetchSegments(title) {
+  if (!title.imdbId) return [];
+  try {
+    const duration = (title.runtimeMinutes || 90) * 60;
+    const skip = await rest(`/api/skip/${title.imdbId}?duration=${duration}`);
+    return skip.segments || [];
+  } catch {
+    return [];
+  }
+}
+
+/** Last watch position (ListHistory) for resume. */
+async function resumePosition(title) {
+  try {
+    const data = await rpc("ListHistory", { limit: 100 });
+    return (data.items || []).find((x) => x.titleId === title.id) || null;
+  } catch {
+    return null;
+  }
+}
+
+/** Inline playback with a Skip Intro button (UPDATE 3c) and watch-position
+ *  events (UPDATE 3a — idempotent, offline queue is a PWA/native concern;
+ *  the desktop inline player simply posts every 15 s). */
+function playInline(url, title, startAt, segments) {
   const player = $("player");
+  let skipBtn = document.getElementById("skip-btn");
+  if (!skipBtn) {
+    skipBtn = document.createElement("button");
+    skipBtn.id = "skip-btn";
+    skipBtn.textContent = "Skip Intro ⏭";
+    skipBtn.style.cssText =
+      "position:absolute;left:1rem;bottom:4.5rem;display:none;padding:.6rem 1.1rem;border-radius:999px;border:1px solid #555;background:rgba(0,0,0,.8);color:#fff;cursor:pointer";
+    skipBtn.addEventListener("click", () => {
+      const seg = skipBtn._seg;
+      if (seg) player.currentTime = seg.endSeconds;
+    });
+    player.parentElement.appendChild(skipBtn);
+  }
   player.src = url;
   player.hidden = false;
   player.play().catch(() => toast("webview cannot decode this codec — install mpv", true));
+  player.onloadedmetadata = () => {
+    if (startAt > 0) player.currentTime = Math.min(startAt, Math.max(0, player.duration - 5));
+  };
+  let lastSave = 0;
+  player.ontimeupdate = () => {
+    const now = Date.now();
+    if (now - lastSave > 15000 && player.duration) {
+      lastSave = now;
+      rpc("UpdateWatchPosition", {
+        titleId: title.id,
+        positionSeconds: player.currentTime,
+        durationSeconds: player.duration,
+        eventAt: Date.now(),
+        deviceId: DEVICE_ID,
+      }).catch(() => {});
+    }
+    const seg = (segments || []).find((s) => player.currentTime >= s.startSeconds && player.currentTime < s.endSeconds);
+    skipBtn._seg = seg || null;
+    skipBtn.style.display = seg ? "block" : "none";
+    if (seg && seg.type !== "intro") skipBtn.textContent = `Skip ${seg.type.replace("_", " ")} ⏭`;
+    else skipBtn.textContent = "Skip Intro ⏭";
+  };
 }
 
 async function defaultOutDir() {

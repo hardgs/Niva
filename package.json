@@ -1,8 +1,8 @@
 {
-  "name": "nova",
+  "name": "niva",
   "version": "0.1.0",
   "private": true,
-  "description": "Nova \u2014 ultra-optimized media platform: Cloudflare Worker control plane + web client, monorepo.",
+  "description": "Niva \u2014 ultra-optimized media platform: Cloudflare Worker control plane + web client, monorepo.",
   "type": "module",
   "workspaces": [
     "backend"
@@ -17,6 +17,12 @@
     "deploy": "node scripts/deploy.mjs",
     "typecheck": "npm run typecheck --workspace backend",
     "test": "npm run test --workspace backend",
-    "budget": "node scripts/budget.mjs"
+    "budget": "node scripts/budget.mjs",
+    "a11y": "node scripts/a11y.mjs",
+    "cache-audit": "node scripts/cache-audit.mjs"
+  },
+  "devDependencies": {
+    "@axe-core/playwright": "^4.10.2",
+    "@playwright/test": "^1.49.1"
   }
 }

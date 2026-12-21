@@ -1,6 +1,6 @@
 // Job dispatch: hands a queued job to the GitHub Actions runner via
 // repository_dispatch. The runner downloads, transcribes, translates,
-// mirrors to Drive + R2, then reports back on POST /internal/job-update.
+// uploads to Google Drive, then reports back on POST /internal/job-update.
 
 import type { Env } from "../env";
 
@@ -28,14 +28,14 @@ export async function dispatchJob(env: Env, job: DispatchJob): Promise<void> {
     }
 
     const payload = JSON.parse(job.payload) as Record<string, unknown>;
-    const eventType = job.kind === "subtitle" ? "nova-subtitle" : "nova-acquire";
+    const eventType = job.kind === "subtitle" ? "niva-subtitle" : "niva-acquire";
 
     const res = await fetch(`https://api.github.com/repos/${env.github_repo}/dispatches`, {
       method: "POST",
       headers: {
         authorization: `Bearer ${env.GHA_TOKEN}`,
         accept: "application/vnd.github+json",
-        "user-agent": "nova-worker",
+        "user-agent": "niva-worker",
         "content-type": "application/json",
       },
       body: JSON.stringify({

@@ -21,6 +21,7 @@ const OPTIONAL = [
   "GITHUB_CLIENT_ID",
   "GITHUB_CLIENT_SECRET",
   "GHA_TOKEN",
+  "ADMIN_EMAIL", // library owner who may connect Google Drive (default: first user to sign in)
 ];
 
 function wranglerOut(args) {

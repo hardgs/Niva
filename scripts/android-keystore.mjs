@@ -4,7 +4,7 @@
 //
 //   node scripts/android-keystore.mjs        (needs JDK `keytool` + logged-in `gh`)
 //
-// The keystore is also written to ./nova-release.jks — BACK IT UP and never commit
+// The keystore is also written to ./niva-release.jks — BACK IT UP and never commit
 // it (it is git-ignored). Losing it means users must uninstall to update.
 
 import { spawnSync } from "node:child_process";
@@ -19,18 +19,18 @@ if (!repo) {
   console.error("gh not logged in / not in a GitHub repo — run `gh auth login` first");
   process.exit(1);
 }
-if (existsSync("nova-release.jks")) {
-  console.error("nova-release.jks already exists — refusing to overwrite your signing key");
+if (existsSync("niva-release.jks")) {
+  console.error("niva-release.jks already exists — refusing to overwrite your signing key");
   process.exit(1);
 }
 
 const pass = randomBytes(18).toString("base64url");
-const alias = "nova";
+const alias = "niva";
 const kt = run("keytool", [
-  "-genkeypair", "-v", "-keystore", "nova-release.jks", "-alias", alias,
+  "-genkeypair", "-v", "-keystore", "niva-release.jks", "-alias", alias,
   "-keyalg", "RSA", "-keysize", "4096", "-validity", "10000",
   "-storepass", pass, "-keypass", pass,
-  "-dname", "CN=Nova, OU=Nova, O=Nova, C=US",
+  "-dname", "CN=Niva, OU=Niva, O=Niva, C=US",
 ]);
 if (kt.status !== 0) {
   console.error(kt.stderr || kt.stdout);
@@ -38,7 +38,7 @@ if (kt.status !== 0) {
 }
 
 const secrets = {
-  ANDROID_KEYSTORE_BASE64: readFileSync("nova-release.jks").toString("base64"),
+  ANDROID_KEYSTORE_BASE64: readFileSync("niva-release.jks").toString("base64"),
   ANDROID_KEYSTORE_PASSWORD: pass,
   ANDROID_KEY_ALIAS: alias,
   ANDROID_KEY_PASSWORD: pass,
@@ -47,4 +47,4 @@ for (const [k, v] of Object.entries(secrets)) {
   const r = run("gh", ["secret", "set", k, "--repo", repo], v);
   console.log(r.status === 0 ? `set ${k} on ${repo}` : `FAILED ${k}: ${r.stderr}`);
 }
-console.log("\nDone. Back up nova-release.jks (and the password in your password manager).");
+console.log("\nDone. Back up niva-release.jks (and the password in your password manager).");

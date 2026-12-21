@@ -1,54 +1,68 @@
+/* ============================================================================
+   Niva desktop (Tauri 2) — reskinned to the v5 "Cinema" design system.
+   Same structural class names as before; only the visual language changed.
+   ============================================================================ */
+
 :root {
-  --bg: #0b0f19;
-  --panel: #131a2a;
-  --panel-2: #1a2336;
-  --line: #232e47;
-  --text: #e7ecf5;
-  --muted: #8b97ad;
-  --accent: #6c8cff;
-  --danger: #ff6c7a;
+  --bg: #0a0e14;
+  --bg-soft: #0d121b;
+  --panel: #111722;
+  --panel-2: #151c2a;
+  --panel-3: #1a2231;
+  --line: #1e2634;
+  --line-soft: #182030;
+  --text: #e8eef7;
+  --muted: #8b98ab;
+  --accent: #5eead4;
+  --accent-2: #818cf8;
+  --danger: #f87171;
+  --grad: linear-gradient(135deg, #5eead4, #818cf8);
+  --radius: 16px;
+  --radius-sm: 10px;
 }
 
 * { box-sizing: border-box; }
 
 body {
   margin: 0;
-  font: 14px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  font: 14px/1.55 system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
   background: var(--bg);
   color: var(--text);
+  -webkit-font-smoothing: antialiased;
 }
 
 .topbar {
   display: flex;
   align-items: center;
   gap: 12px;
-  padding: 10px 16px;
-  background: var(--panel);
-  border-bottom: 1px solid var(--line);
+  padding: 10px 18px;
+  background: rgba(10, 14, 20, 0.92);
+  backdrop-filter: blur(10px);
+  border-bottom: 1px solid var(--line-soft);
   position: sticky;
   top: 0;
   z-index: 5;
 }
-.brand { font-weight: 700; letter-spacing: 0.02em; display: flex; align-items: center; gap: 8px; }
+.brand { font-weight: 700; letter-spacing: 0.02em; display: flex; align-items: center; gap: 9px; font-size: 15px; }
 .logo {
   display: inline-grid;
   place-items: center;
-  width: 26px;
-  height: 26px;
-  border-radius: 8px;
-  background: var(--accent);
-  color: #0b0f19;
+  width: 30px;
+  height: 30px;
+  border-radius: 9px;
+  background: var(--grad);
+  color: #07211c;
   font-weight: 800;
 }
 .search {
   flex: 1;
   max-width: 420px;
   margin-left: auto;
-  background: var(--panel-2);
+  background: var(--panel);
   border: 1px solid var(--line);
   color: var(--text);
-  border-radius: 8px;
-  padding: 8px 12px;
+  border-radius: 999px;
+  padding: 8px 14px;
   outline: none;
 }
 .search:focus { border-color: var(--accent); }
@@ -68,71 +82,92 @@ body {
 
 .grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
-  gap: 14px;
-  padding: 18px;
+  grid-template-columns: repeat(auto-fill, minmax(158px, 1fr));
+  gap: 16px 14px;
+  padding: 20px;
+  max-width: 1500px;
+  margin: 0 auto;
 }
 .card {
   background: var(--panel);
   border: 1px solid var(--line);
-  border-radius: 12px;
+  border-radius: var(--radius);
   overflow: hidden;
   cursor: pointer;
-  transition: transform 0.12s ease, border-color 0.12s ease;
+  transition: transform 0.22s cubic-bezier(.22, 1, .36, 1), border-color 0.22s, box-shadow 0.22s;
 }
-.card:hover { transform: translateY(-2px); border-color: var(--accent); }
+.card:hover, .card:focus-visible {
+  transform: translateY(-3px);
+  border-color: #2a3548;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.35);
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
 .card .poster {
   aspect-ratio: 2 / 3;
-  background: var(--panel-2);
+  background:
+    radial-gradient(120% 120% at 20% 10%, #1a2334 0%, #0d121b 60%);
   display: grid;
   place-items: center;
-  color: var(--muted);
+  color: var(--accent);
   font-size: 34px;
   font-weight: 800;
+  letter-spacing: .04em;
 }
-.card .meta { padding: 8px 10px; }
-.card .name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.card .meta { padding: 9px 11px 12px; }
+.card .name { font-weight: 650; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .card .sub { color: var(--muted); font-size: 12px; margin-top: 2px; }
 .empty { color: var(--muted); text-align: center; padding: 40px; }
 
 .btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
   border: 1px solid var(--line);
-  background: var(--panel-2);
+  background: var(--panel);
   color: var(--text);
-  border-radius: 8px;
-  padding: 7px 14px;
+  border-radius: 999px;
+  padding: 7px 15px;
   cursor: pointer;
   font-weight: 600;
   font-size: 13px;
+  font-family: inherit;
+  transition: background 0.15s ease, border-color 0.15s ease, filter 0.15s ease;
 }
-.btn.primary { background: var(--accent); border-color: var(--accent); color: #0b0f19; }
-.btn.danger { color: var(--danger); }
-.btn.ghost:hover, .btn:hover { border-color: var(--accent); }
+.btn.primary { background: var(--grad); border-color: transparent; color: #07211c; }
+.btn.primary:hover { filter: brightness(1.08); }
+.btn.danger { color: var(--danger); border-color: rgba(248, 113, 113, 0.35); }
+.btn.ghost { background: transparent; }
+.btn.ghost:hover, .btn:hover { border-color: var(--accent); background: var(--panel-2); }
 
 dialog {
   background: var(--panel);
   color: var(--text);
   border: 1px solid var(--line);
-  border-radius: 14px;
+  border-radius: var(--radius);
   padding: 20px;
   width: min(520px, 92vw);
+  box-shadow: 0 18px 50px rgba(0, 0, 0, 0.5);
 }
-dialog::backdrop { background: rgba(4, 6, 12, 0.7); }
-dialog h2 { margin: 0 0 14px; }
+dialog::backdrop { background: rgba(4, 6, 12, 0.72); }
+dialog h2 { margin: 0 0 14px; letter-spacing: -0.02em; }
 dialog label { display: block; margin: 10px 0; color: var(--muted); font-size: 12px; }
 dialog input[type="text"], dialog input[type="url"], dialog input[type="password"], dialog input[type="number"] {
   width: 100%;
   margin-top: 4px;
-  background: var(--panel-2);
+  background: var(--panel);
   border: 1px solid var(--line);
   color: var(--text);
-  border-radius: 8px;
+  border-radius: var(--radius-sm);
   padding: 9px 12px;
   outline: none;
   font-size: 13px;
+  font-family: inherit;
 }
-dialog input:focus { border-color: var(--accent); }
+dialog input:focus { border-color: var(--accent-2); }
 label.check { display: flex; align-items: center; gap: 8px; color: var(--text); font-size: 13px; }
+input[type="checkbox"] { accent-color: var(--accent); }
 .row { display: flex; align-items: center; gap: 10px; margin-top: 14px; }
 .spacer { flex: 1; }
 .hint { color: var(--muted); font-size: 12px; }
@@ -146,17 +181,17 @@ code { background: var(--panel-2); padding: 2px 6px; border-radius: 6px; }
   gap: 10px;
   background: var(--panel-2);
   border: 1px solid var(--line);
-  border-radius: 10px;
+  border-radius: var(--radius-sm);
   padding: 10px 12px;
 }
 .release .rname { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
 .release .rmeta { color: var(--muted); font-size: 12px; white-space: nowrap; }
 .release button { min-width: 64px; }
 
-.progress { height: 10px; background: var(--panel-2); border-radius: 999px; overflow: hidden; flex: 1; }
-.bar { height: 100%; width: 0%; background: var(--accent); transition: width 0.3s ease; }
+.progress { height: 8px; background: var(--panel-2); border-radius: 999px; overflow: hidden; flex: 1; border: 1px solid var(--line-soft); }
+.bar { height: 100%; width: 0%; background: var(--grad); transition: width 0.3s ease; }
 
-#player { width: 100%; border-radius: 10px; background: #000; margin-top: 8px; max-height: 60vh; }
+#player { width: 100%; border-radius: var(--radius); background: #000; margin-top: 8px; max-height: 60vh; }
 
 .toast {
   position: fixed;
@@ -165,10 +200,17 @@ code { background: var(--panel-2); padding: 2px 6px; border-radius: 6px; }
   transform: translateX(-50%);
   background: var(--panel-2);
   border: 1px solid var(--line);
+  border-left: 3px solid var(--accent);
   color: var(--text);
-  border-radius: 10px;
+  border-radius: var(--radius-sm);
   padding: 10px 18px;
   box-shadow: 0 8px 30px rgba(0, 0, 0, 0.5);
   z-index: 50;
 }
-.toast.error { border-color: var(--danger); color: var(--danger); }
+.toast.error { border-left-color: var(--danger); color: var(--danger); }
+
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
+
+@media (prefers-reduced-motion: reduce) {
+  * { animation: none !important; transition: none !important; }
+}

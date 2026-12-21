@@ -1,4 +1,4 @@
-// Connect error mapping + R2 stream token + HTTP Range parsing tests.
+// Connect error mapping + stream token + HTTP Range parsing tests.
 import { describe, expect, it } from "vitest";
 import { connectErrorResponse, ConnectError } from "../src/http";
 import { parseRange, signStreamToken, verifyStreamToken } from "../src/stream";

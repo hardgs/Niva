@@ -1,4 +1,4 @@
-// Release scoring tests — the Nova pick formula (mirrors core/src/scoring.rs).
+// Release scoring tests — the Niva pick formula (mirrors core/src/scoring.rs).
 import { describe, expect, it } from "vitest";
 import { scoreRelease } from "../src/search/knaben";
 

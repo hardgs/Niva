@@ -5,7 +5,7 @@
 //              -> 302 to provider authorize URL + HttpOnly state cookie
 //              -> provider -> GET /auth/{provider}/callback?code&state
 //              -> code exchange, profile fetch, D1 upsert
-//              -> 302 to /#/auth with nova_at / nova_rt cookies set
+//              -> 302 to /#/auth with niva_at / niva_rt cookies set
 //   The web client then reads GET /api/session (cookie-authenticated) and
 //   holds the access token for Bearer calls.
 //
@@ -19,7 +19,7 @@ import { issueSessionResponse } from "./session";
 
 export type Provider = "google" | "github";
 
-const STATE_COOKIE = "nova_oauth_state";
+const STATE_COOKIE = "niva_oauth_state";
 const STATE_TTL = 600; // 10 minutes
 
 function authorizeUrl(provider: Provider, env: Env, origin: string, state: string): string {
@@ -108,7 +108,7 @@ async function exchangeGitHub(env: Env, redirectUri: string, code: string): Prom
   const headers = {
     authorization: `Bearer ${tok.access_token}`,
     accept: "application/vnd.github+json",
-    "user-agent": "nova-worker",
+    "user-agent": "niva-worker",
   };
   const userRes = await fetch("https://api.github.com/user", { headers });
   if (!userRes.ok) throw new Error(`github user fetch failed (${userRes.status})`);

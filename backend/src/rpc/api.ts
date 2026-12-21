@@ -1,4 +1,4 @@
-// The 17 unary RPCs of nova.v1.Api, implemented on D1 (+ Knaben + R2 token signing).
+// The 17 unary RPCs of niva.v1.Api, implemented on D1 (+ Knaben + stream token signing).
 // Responses are JSON in proto-JSON shape (camelCase keys, enum value names),
 // so a buf-generated Connect client can consume them unchanged later.
 
@@ -13,6 +13,7 @@ import {
   unary,
 } from "./connect";
 import { searchReleases, type CandidateRelease } from "../search/knaben";
+import { searchAllSources, type MergedResult } from "../adapters";
 import { dispatchJob } from "../jobs/pipeline";
 import { signStreamToken } from "../stream";
 
@@ -53,7 +54,12 @@ function toProfileJSON(row: Record<string, unknown>) {
     userId: String(row.user_id),
     name: String(row.name),
     avatar: String(row.avatar ?? ""),
-    isKid: Number(row.is_kid) === 1,
+    isKid: Number(row.is_kid) === 1 || String(row.kind ?? "adult") === "kids",
+    kind: String(row.kind ?? (Number(row.is_kid) === 1 ? "kids" : "adult")),
+    timezone: String(row.timezone ?? "UTC"),
+    pinLocked: !!row.pin_hash,
+    visibility: String(row.visibility ?? "private"),
+    publicUsername: row.public_username ? String(row.public_username) : "",
     createdAt: Number(row.created_at),
   };
 }
@@ -79,15 +85,37 @@ export interface ReleaseJSON {
   reasons: string[];
   file?: string;
   hasSubtitle?: boolean;
+  runtimeMinutes?: number;
 }
 
 function toTitleJSON(row: Record<string, unknown>) {
+  let chapters: unknown[] = [];
+  try {
+    const parsed = JSON.parse(String(row.chapters ?? "[]"));
+    if (Array.isArray(parsed)) chapters = parsed;
+  } catch {
+    /* optional */
+  }
   return {
     id: String(row.id),
     name: String(row.name),
     year: Number(row.year ?? 0),
     kind: String(row.kind ?? "movie"),
     releases: parseReleases(row.releases),
+    posterUrl: row.poster_url ? String(row.poster_url) : "",
+    imdbId: row.imdb_id ? String(row.imdb_id) : "",
+    mpaa: String(row.mpaa ?? ""),
+    runtimeMinutes: Number(row.runtime_minutes ?? 0),
+    aliases: parseReleases(row.aliases) as unknown as string[],
+    followed: Number(row.followed ?? 0) === 1,
+    leavingSoonAt: row.leaving_soon_at ? Number(row.leaving_soon_at) : null,
+    parsedSeason: row.parsed_season ? Number(row.parsed_season) : null,
+    parsedEpisode: row.parsed_episode ? Number(row.parsed_episode) : null,
+    episodeNumbering: String(row.episode_numbering ?? "seasonal"),
+    chapters,
+    hdrFormat: row.hdr_format ? String(row.hdr_format) : null,
+    sourceHealth: row.source_health ? String(row.source_health) : null,
+    lastSourceCheckAt: row.last_source_check_at ? Number(row.last_source_check_at) : null,
     createdAt: Number(row.created_at),
   };
 }
@@ -173,6 +201,8 @@ function registerApiRoutes(): void {
     const name = requireStr(c.body, "name");
     const avatar = getStr(c.body, "avatar");
     const isKid = getBool(c.body, "isKid", "is_kid");
+    const kindParam = getStr(c.body, "kind");
+    const kind = kindParam === "kids" || kindParam === "moral" ? kindParam : isKid ? "kids" : "adult";
     const countRow = await c.env.DB.prepare("SELECT COUNT(*) AS n FROM profiles WHERE user_id = ?")
       .bind(c.user.id)
       .first<{ n: number }>();
@@ -181,11 +211,11 @@ function registerApiRoutes(): void {
     }
     const id = uuid();
     await c.env.DB.prepare(
-      "INSERT INTO profiles (id, user_id, name, avatar, is_kid, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+      "INSERT INTO profiles (id, user_id, name, avatar, is_kid, kind, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
     )
-      .bind(id, c.user.id, name, avatar, isKid ? 1 : 0, Date.now())
+      .bind(id, c.user.id, name, avatar, kind === "kids" ? 1 : 0, kind, Date.now())
       .run();
-    return { id, userId: c.user.id, name, avatar, isKid, createdAt: Date.now() };
+    return { id, userId: c.user.id, name, avatar, isKid: kind === "kids", kind, createdAt: Date.now() };
   });
 
   unary("DeleteProfile", async (c) => {
@@ -198,6 +228,10 @@ function registerApiRoutes(): void {
       c.env.DB.prepare("DELETE FROM profiles WHERE id = ?").bind(id),
       c.env.DB.prepare("DELETE FROM favorites WHERE user_id = ? AND profile_id = ?").bind(c.user.id, id),
       c.env.DB.prepare("DELETE FROM watch_history WHERE user_id = ? AND profile_id = ?").bind(c.user.id, id),
+      c.env.DB.prepare("DELETE FROM watchlist WHERE user_id = ? AND profile_id = ?").bind(c.user.id, id),
+      c.env.DB.prepare("DELETE FROM playlist_items WHERE playlist_id IN (SELECT id FROM playlists WHERE user_id = ? AND profile_id = ?)").bind(c.user.id, id),
+      c.env.DB.prepare("DELETE FROM playlists WHERE user_id = ? AND profile_id = ?").bind(c.user.id, id),
+      c.env.DB.prepare("DELETE FROM profile_suppressions WHERE profile_id = ?").bind(id),
     ]);
     return {};
   });
@@ -246,6 +280,25 @@ function registerApiRoutes(): void {
 
   unary("SearchTitles", async (c) => {
     const query = requireStr(c.body, "query");
+    // Multi-indexer merge (UPDATE 9): knaben + yts + torrentgalaxy + 1337x
+    // (+ newznab when flag_usenet_enabled), deduped, scored with the source
+    // confirmation bonus. One dead indexer fails soft to [].
+    const merged: MergedResult[] = await searchAllSources(c.env, query, {}, c.execCtx).catch(() => []);
+    if (merged.length > 0) {
+      return {
+        releases: merged.map((m) => ({
+          releaseName: m.releaseName,
+          source: m.sources.join("+"),
+          sizeBytes: m.sizeBytes,
+          seeders: m.seeders,
+          magnet: m.magnetOrUrl,
+          infohash: m.infoHash,
+          score: m.score,
+          reasons: m.reasons,
+        })),
+      };
+    }
+    // Fallback: the original Knaben-only path (also used by tests).
     const candidates = await searchReleases(query);
     return { releases: candidates.map(toReleaseJSON) };
   });
@@ -262,18 +315,22 @@ function registerApiRoutes(): void {
     let magnet = "";
     let titleName = "";
     let year = 0;
+    let source = "torrent";
     let titleId = getStr(c.body, "titleId", "title_id");
     let releaseName = getStr(c.body, "releaseName", "release_name");
 
     if (kind === "acquire") {
-      magnet = requireStr(c.body, "magnet");
-      if (!magnet.startsWith("magnet:")) {
-        throw new ConnectError("invalid_argument", "magnet must be a magnet: URI");
+      magnet = getStr(c.body, "magnet");
+      // UPDATE 9b: source selects the runner path — torrent (aria2c) or
+      // newznab (Usenet). Usenet creds live in Actions secrets, never here.
+      source = getStr(c.body, "source") === "newznab" ? "newznab" : "torrent";
+      if (!magnet.startsWith("magnet:") && !magnet.startsWith("http")) {
+        throw new ConnectError("invalid_argument", "magnet must be a magnet: URI (or an NZB url for newznab)");
       }
       titleName = requireStr(c.body, "titleName", "title_name");
       year = Math.trunc(getNum(c.body, "year", 0));
-      // Pre-create (or reuse) the library entry so the runner knows the R2
-      // key prefix `titleId/...` before it reports back.
+      // Pre-create (or reuse) the library entry so the runner knows the
+      // title id before it reports back.
       titleId = await upsertTitleShell(c.env, titleName, year);
     } else {
       titleId = requireStr(c.body, "titleId", "title_id");
@@ -290,6 +347,7 @@ function registerApiRoutes(): void {
       year,
       makeSubtitle,
       titleId,
+      source,
     };
     await c.env.DB.prepare(
       "INSERT INTO jobs (id, user_id, kind, status, stage, progress, payload, result, error, title_id, release_name, created_at, updated_at) VALUES (?, ?, ?, 'queued', 'search', 0, ?, '{}', '', ?, ?, ?, ?)",
@@ -383,14 +441,25 @@ function registerApiRoutes(): void {
 
   unary("UpsertHistory", async (c) => {
     const titleId = requireStr(c.body, "titleId", "title_id");
-    const file = requireStr(c.body, "file");
+    const file = getStr(c.body, "file");
     const position = getNum(c.body, "positionSeconds", 0);
     const duration = getNum(c.body, "durationSeconds", 0);
     const profileId = await ownProfileId(c);
+    const fraction = duration > 0 ? Math.min(position / duration, 1) : 0;
+    // Episode-aware PK (UPDATE 3a migration): legacy file-keyed calls land on
+    // season_key = episode_key = 0 with the file name preserved.
     await c.env.DB.prepare(
-      "INSERT INTO watch_history (user_id, profile_id, title_id, file, position_seconds, duration_seconds, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (user_id, profile_id, title_id, file) DO UPDATE SET position_seconds = excluded.position_seconds, duration_seconds = excluded.duration_seconds, updated_at = excluded.updated_at",
+      `INSERT INTO watch_history (user_id, profile_id, title_id, season_key, episode_key, file, position_seconds, duration_seconds, progress_fraction, updated_at, last_watched_at)
+       VALUES (?, ?, ?, 0, 0, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT (profile_id, title_id, season_key, episode_key) DO UPDATE SET
+         position_seconds = excluded.position_seconds,
+         duration_seconds = excluded.duration_seconds,
+         progress_fraction = excluded.progress_fraction,
+         file = excluded.file,
+         updated_at = excluded.updated_at,
+         last_watched_at = excluded.last_watched_at`,
     )
-      .bind(c.user.id, profileId, titleId, file, position, duration, Date.now())
+      .bind(c.user.id, profileId, titleId, file, position, duration, fraction, Date.now(), Date.now())
       .run();
     return {};
   });
@@ -399,16 +468,21 @@ function registerApiRoutes(): void {
     const profileId = await ownProfileId(c);
     const limit = Math.min(Math.max(getNum(c.body, "limit", 50), 1), 200);
     const rows = await c.env.DB.prepare(
-      "SELECT h.title_id, h.file, h.position_seconds, h.duration_seconds, h.updated_at, t.name, t.year FROM watch_history h LEFT JOIN titles t ON t.id = h.title_id WHERE h.user_id = ? AND h.profile_id = ? ORDER BY h.updated_at DESC LIMIT ?",
+      "SELECT h.title_id, h.file, h.season, h.episode, h.position_seconds, h.duration_seconds, h.progress_fraction, h.updated_at, h.completed_at, h.watch_count, t.name, t.year FROM watch_history h LEFT JOIN titles t ON t.id = h.title_id WHERE h.user_id = ? AND h.profile_id = ? ORDER BY h.updated_at DESC LIMIT ?",
     )
       .bind(c.user.id, profileId, limit)
       .all();
     return {
       items: (rows.results ?? []).map((r) => ({
         titleId: String(r.title_id),
-        file: String(r.file),
+        file: String(r.file ?? ""),
+        season: r.season ?? null,
+        episode: r.episode ?? null,
         positionSeconds: Number(r.position_seconds ?? 0),
         durationSeconds: Number(r.duration_seconds ?? 0),
+        progressFraction: Number(r.progress_fraction ?? 0),
+        watchCount: Number(r.watch_count ?? 0),
+        completedAt: r.completed_at ? Number(r.completed_at) : null,
         updatedAt: Number(r.updated_at),
         name: String(r.name ?? ""),
         year: Number(r.year ?? 0),

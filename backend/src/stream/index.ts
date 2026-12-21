@@ -1,12 +1,13 @@
-// R2 streaming layer.
+// Streaming layer: Google Drive behind the Worker.
 //
-// Rule (non-negotiable): Google Drive is the cold archive — it is NEVER used
-// for playback. Streaming always reads from R2 (MEDIA binding) through
-// short-lived HMAC-SHA256 signed tokens. The Worker verifies the token and
-// serves HTTP Range requests so players can seek.
+// Clients never talk to Google. They present a short-lived HMAC-SHA256 signed
+// token; the Worker verifies it, maps (titleId, file) -> Drive file id (D1
+// `drive_files`) and proxies `files.get?alt=media` with HTTP Range so players
+// can seek.
 
 import type { Env } from "../env";
-import { ConnectError, connectErrorResponse } from "../http";
+import { connectErrorResponse } from "../http";
+import { fetchDriveMedia } from "../drive";
 import { b64u, b64uDecode, dec, enc, hmacB64u, timingSafeEq } from "../util";
 
 const TOKEN_TTL_SECONDS = 3600;
@@ -89,10 +90,11 @@ export async function handleStream(req: Request, env: Env, url: URL): Promise<Re
     return connectErrorResponse("unauthenticated", "invalid or expired stream token");
   }
 
-  const key = `${titleId}/${file}`;
-  const head = await env.MEDIA.head(key);
-  if (!head) return connectErrorResponse("not_found", "object not found");
-  const size = head.size;
+  const row = await env.DB.prepare("SELECT drive_id, size FROM drive_files WHERE title_id = ? AND file = ?")
+    .bind(titleId, file)
+    .first<{ drive_id: string; size: number }>();
+  if (!row) return connectErrorResponse("not_found", "file not found");
+  const size = Number(row.size);
 
   const rangeHeader = req.headers.get("range");
   let range: RangeSpec | null = null;
@@ -111,19 +113,20 @@ export async function handleStream(req: Request, env: Env, url: URL): Promise<Re
   const headers = new Headers();
   headers.set("content-type", MIME[ext] ?? "application/octet-stream");
   headers.set("accept-ranges", "bytes");
-  headers.set("etag", head.httpEtag);
+  headers.set("etag", `"${row.drive_id}-${size}"`);
   headers.set("cache-control", "private, max-age=3600");
+  headers.set("content-length", String(range ? range.end - range.start + 1 : size));
+  if (range) headers.set("content-range", `bytes ${range.start}-${range.end}/${size}`);
+  const status = range ? 206 : 200;
 
-  const obj = range
-    ? await env.MEDIA.get(key, { range: { offset: range.start, length: range.end - range.start + 1 } })
-    : await env.MEDIA.get(key);
-  if (!obj || !obj.body) return connectErrorResponse("not_found", "object not found");
+  if (req.method === "HEAD") return new Response(null, { status, headers });
 
-  if (range) {
-    headers.set("content-range", `bytes ${range.start}-${range.end}/${size}`);
-    headers.set("content-length", String(range.end - range.start + 1));
-    return new Response(obj.body, { status: 206, headers });
+  const upstream = await fetchDriveMedia(env, row.drive_id, range ?? undefined);
+  if (upstream.status === 404) return connectErrorResponse("not_found", "file was removed from Google Drive");
+  if (upstream.status === 403 || upstream.status === 429) {
+    return connectErrorResponse("resource_exhausted", "Google Drive rate limit or quota reached — try again later");
   }
-  headers.set("content-length", String(size));
-  return new Response(obj.body, { status: 200, headers });
+  if (!upstream.ok || !upstream.body) return connectErrorResponse("unavailable", `Google Drive error (HTTP ${upstream.status})`);
+
+  return new Response(upstream.body, { status, headers });
 }

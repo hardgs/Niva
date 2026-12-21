@@ -14,5 +14,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "Nova"
+rootProject.name = "Niva"
 include(":app")

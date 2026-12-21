@@ -54,14 +54,14 @@ describe("hmacB64u + timingSafeEq", () => {
 
 describe("cookies", () => {
   it("parses multiple cookies and url-decodes values", () => {
-    const req = new Request("https://nova.test/", {
-      headers: { cookie: "nova_at=abc.def; nova_oauth_state=hello%20world" },
+    const req = new Request("https://niva.test/", {
+      headers: { cookie: "niva_at=abc.def; niva_oauth_state=hello%20world" },
     });
-    expect(parseCookies(req)).toEqual({ nova_at: "abc.def", nova_oauth_state: "hello world" });
+    expect(parseCookies(req)).toEqual({ niva_at: "abc.def", niva_oauth_state: "hello world" });
   });
 
   it("serialises with attributes", () => {
-    const out = cookie("nova_at", "t", { maxAge: 900, httpOnly: true, secure: true, sameSite: "Lax" });
-    expect(out).toBe("nova_at=t; Path=/; Max-Age=900; HttpOnly; Secure; SameSite=Lax");
+    const out = cookie("niva_at", "t", { maxAge: 900, httpOnly: true, secure: true, sameSite: "Lax" });
+    expect(out).toBe("niva_at=t; Path=/; Max-Age=900; HttpOnly; Secure; SameSite=Lax");
   });
 });

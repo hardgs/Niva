@@ -1,9 +1,9 @@
 [package]
-name = "nova-core"
+name = "niva-core"
 version = "0.1.0"
 edition = "2021"
 rust-version = "1.75"
-description = "Nova core library: Connect client, multi-connection downloader, cache index, LWW sync, subtitle parsing, release scoring, stream tokens. Shared by the desktop client (Tauri), mobile tooling and CI."
+description = "Niva core library: Connect client, multi-connection downloader, cache index, LWW sync, subtitle parsing, release scoring, stream tokens. Shared by the desktop client (Tauri), mobile tooling and CI."
 license = "MIT"
 
 [dependencies]
@@ -16,6 +16,6 @@ ureq = { version = "2", default-features = true, features = ["json"] }
 rusqlite = { version = "0.31", features = ["bundled"] }
 
 [lib]
-name = "nova_core"
+name = "niva_core"
 path = "src/lib.rs"
 crate-type = ["rlib", "cdylib"]

@@ -1,0 +1,9 @@
+CREATE TABLE IF NOT EXISTS user_passwords (
+  user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  salt TEXT NOT NULL, hash TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS user_secrets (
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  provider TEXT NOT NULL, iv TEXT NOT NULL, cipher TEXT NOT NULL, last4 TEXT NOT NULL,
+  PRIMARY KEY (user_id, provider)
+);

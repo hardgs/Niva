@@ -1,4 +1,4 @@
-# Nova Mobile — Android
+# Niva Mobile — Android
 
 Native Android client (Kotlin + Media3/ExoPlayer). One-click OAuth sign-in
 in an embedded WebView, library browsing, native playback with signed
@@ -8,7 +8,7 @@ stream URLs and background watch-position sync.
 
 | Piece | Where | Notes |
 | --- | --- | --- |
-| Connect-JSON API | `app/src/main/java/app/nova/mobile/NovaApi.kt` | OkHttp; bearer access token; `/api/refresh` rotation via `x-nova-refresh` |
+| Connect-JSON API | `app/src/main/java/app/niva/mobile/NivaApi.kt` | OkHttp; bearer access token; `/api/refresh` rotation via `x-niva-refresh` |
 | One-click sign-in | `WebViewLoginActivity.kt` | Loads `/auth/{google\|github}?flow=device`; intercepts the `device.html?at=…&rt=…` redirect and stores the token pair |
 | Library | `MainActivity.kt` | `ListTitles` + release readiness in one list; hands the first stream-ready release to the player |
 | Player | `PlayerActivity.kt` | Media3 `ExoPlayer`, progressive + HLS (`MimeTypes.APPLICATION_M3U8`); persists `UpsertHistory` every 10 s |
@@ -20,7 +20,7 @@ stream URLs and background watch-position sync.
 gradle assembleDebug        # or ./gradlew after running `gradle wrapper`
 ```
 
-CI builds a debug APK on every push and uploads it as the `nova-mobile-apk`
+CI builds a debug APK on every push and uploads it as the `niva-mobile-apk`
 artifact (see `.github/workflows/ci.yml`).
 
 Requirements: JDK 17, Android SDK 34 (Android Studio bundles both).
@@ -42,7 +42,7 @@ MP4 for exactly this reason.
 
 ## Non-negotiables honored
 
-- Client holds only Nova session tokens — never OAuth client secrets,
-  Drive credentials, or R2 keys.
-- Playback uses short-lived HMAC stream tokens against R2, never Drive.
+- Client holds only Niva session tokens — never OAuth client secrets,
+  or any Google credentials.
+- Playback uses short-lived HMAC stream tokens against the Worker, which streams from Google Drive; the app never talks to Google.
 - Mobile playback is native (Media3), satisfying the platform-player rule.

@@ -1,4 +1,4 @@
-// Knaben search + Nova pick scoring.
+// Knaben search + Niva pick scoring.
 //
 // API (verified 2026-12): POST https://api.knaben.org/v1
 //   request : { search_type, search_field, query, categories, order_by,
@@ -6,7 +6,7 @@
 //   response: { hits: [{ title, hash, magnetUrl, details, tracker, date,
 //                        bytes, seeders }] }
 //
-// Nova scoring (non-negotiable formula, weights sum to 1.0):
+// Niva scoring (non-negotiable formula, weights sum to 1.0):
 //   HEVC/x265        0.40
 //   1080p            0.25
 //   seeders          0.20  (seeders/100, capped at 1)
@@ -72,7 +72,7 @@ export async function searchReleases(query: string): Promise<CandidateRelease[]>
   try {
     const res = await fetch(KNABEN_URL, {
       method: "POST",
-      headers: { "content-type": "application/json", "user-agent": "nova-worker" },
+      headers: { "content-type": "application/json", "user-agent": "niva-worker" },
       body: JSON.stringify({
         search_type: "100%", // every word must match the title
         search_field: "title",

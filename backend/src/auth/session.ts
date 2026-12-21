@@ -1,16 +1,16 @@
 // Session lifecycle: issue (OAuth callback), refresh (rotation), logout.
 //
-// Access token : JWT HS256, 15 min, Bearer header or nova_at cookie.
+// Access token : JWT HS256, 15 min, Bearer header or niva_at cookie.
 // Refresh token: 32 random bytes, 30 days, stored SHA-256-hashed in D1,
-//                HttpOnly nova_rt cookie (Path=/api) for the web client.
+//                HttpOnly niva_rt cookie (Path=/api) for the web client.
 
 import { cookie, parseCookies, randomToken, sha256Hex, uuid } from "../util";
 import type { Env, UserRow } from "../env";
 import { ConnectError, json } from "../http";
 import { signJwt, verifyJwt } from "./jwt";
 
-export const AT_COOKIE = "nova_at";
-export const RT_COOKIE = "nova_rt";
+export const AT_COOKIE = "niva_at";
+export const RT_COOKIE = "niva_rt";
 export const AT_TTL_SECONDS = 15 * 60;
 export const RT_TTL_SECONDS = 30 * 24 * 3600;
 
@@ -110,11 +110,11 @@ export async function handleSession(req: Request, env: Env): Promise<Response> {
 }
 
 // POST /api/refresh — rotates the refresh token, returns a new access token.
-// Web clients send the nova_rt cookie; native clients (desktop/mobile) send
-// the refresh token in the x-nova-refresh header (or as a Bearer token).
+// Web clients send the niva_rt cookie; native clients (desktop/mobile) send
+// the refresh token in the x-niva-refresh header (or as a Bearer token).
 export async function handleRefresh(req: Request, env: Env): Promise<Response> {
   const cookieRefresh = tokenFromRequest(req).refresh;
-  const refresh = cookieRefresh ?? req.headers.get("x-nova-refresh")?.trim() ?? bearerToken(req);
+  const refresh = cookieRefresh ?? req.headers.get("x-niva-refresh")?.trim() ?? bearerToken(req);
   if (!refresh) return json({ code: "unauthenticated", message: "missing refresh token" }, 401);
 
   const hash = await sha256Hex(refresh);
@@ -131,11 +131,27 @@ export async function handleRefresh(req: Request, env: Env): Promise<Response> {
   // Rotation: revoke the old token, issue a new pair.
   await env.DB.prepare("UPDATE refresh_tokens SET revoked_at = ? WHERE id = ?").bind(Date.now(), row.id).run();
   const newRefresh = randomToken(32);
+  const newTokenId = uuid();
   await env.DB.prepare(
     "INSERT INTO refresh_tokens (id, user_id, token_hash, expires_at, created_at) VALUES (?, ?, ?, ?, ?)",
   )
-    .bind(uuid(), user.id, await sha256Hex(newRefresh), Date.now() + RT_TTL_SECONDS * 1000, Date.now())
+    .bind(newTokenId, user.id, await sha256Hex(newRefresh), Date.now() + RT_TTL_SECONDS * 1000, Date.now())
     .run();
+  // Session list (UPDATE 7c): a session row per device, refreshed on every
+  // rotation. ip_hash is keyed off JWT_SECRET (unsalted SHA-256 of an IP is
+  // trivially reversible; the raw IP is never stored).
+  const ua = req.headers.get("user-agent") ?? "";
+  const ip = req.headers.get("cf-connecting-ip") ?? "";
+  await env.DB.prepare(
+    `INSERT INTO sessions (id, user_id, ua, ip_hash, created_at, last_seen_at)
+     VALUES (?, ?, ?, ?, ?, ?)
+     ON CONFLICT(id) DO UPDATE SET last_seen_at = excluded.last_seen_at, ua = excluded.ua`,
+  )
+    .bind(newTokenId, user.id, ua.slice(0, 200), await sha256Hex(`${env.JWT_SECRET}:ip:${ip}`), Date.now(), Date.now())
+    .run()
+    .catch(() => {
+      /* pre-migration deploys have no sessions table — non-fatal */
+    });
   const access = await signJwt({ sub: user.id, email: user.email, name: user.name }, env.JWT_SECRET, AT_TTL_SECONDS);
 
   const secure = new URL(req.url).protocol === "https:";
@@ -157,7 +173,7 @@ export async function handleRefresh(req: Request, env: Env): Promise<Response> {
   // Native clients carry no cookie jar and the old token is now revoked, so they
   // must receive the rotated refresh token in the body. Web clients keep it in
   // the HttpOnly cookie only (never exposed to page JS).
-  const body: Record<string, unknown> = { user: toUser(user), access_token: access, expires_in: AT_TTL_SECONDS };
+  const body: Record<string, unknown> = { user: toUser(user), access_token: access, expires_in: AT_TTL_SECONDS, session_id: newTokenId };
   if (!cookieRefresh) body.refresh_token = newRefresh;
   return json(body, 200, headers);
 }

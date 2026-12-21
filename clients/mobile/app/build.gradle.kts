@@ -4,28 +4,28 @@ plugins {
 }
 
 android {
-    namespace = "app.nova.mobile"
+    namespace = "app.niva.mobile"
     compileSdk = 34
 
     defaultConfig {
-        applicationId = "app.nova.mobile"
+        applicationId = "app.niva.mobile"
         minSdk = 26
         targetSdk = 34
-        versionCode = (System.getenv("NOVA_VERSION_CODE") ?: "1").toInt()
-        versionName = System.getenv("NOVA_VERSION_NAME") ?: "0.1.0"
+        versionCode = (System.getenv("NIVA_VERSION_CODE") ?: "1").toInt()
+        versionName = System.getenv("NIVA_VERSION_NAME") ?: "0.1.0"
     }
 
     // Stable signing so CI builds can be installed over each other (updates).
-    // Provide NOVA_KEYSTORE_FILE / NOVA_KEYSTORE_PASSWORD / NOVA_KEY_ALIAS /
-    // NOVA_KEY_PASSWORD (CI: `node scripts/android-keystore.mjs` sets the secrets).
+    // Provide NIVA_KEYSTORE_FILE / NIVA_KEYSTORE_PASSWORD / NIVA_KEY_ALIAS /
+    // NIVA_KEY_PASSWORD (CI: `node scripts/android-keystore.mjs` sets the secrets).
     // Without them: debug builds use the throwaway debug key, release is unsigned.
-    val ksPath = System.getenv("NOVA_KEYSTORE_FILE")
-    val novaSigning = if (!ksPath.isNullOrBlank() && file(ksPath).exists()) {
-        signingConfigs.create("nova") {
+    val ksPath = System.getenv("NIVA_KEYSTORE_FILE")
+    val nivaSigning = if (!ksPath.isNullOrBlank() && file(ksPath).exists()) {
+        signingConfigs.create("niva") {
             storeFile = file(ksPath)
-            storePassword = System.getenv("NOVA_KEYSTORE_PASSWORD")
-            keyAlias = System.getenv("NOVA_KEY_ALIAS")
-            keyPassword = System.getenv("NOVA_KEY_PASSWORD")
+            storePassword = System.getenv("NIVA_KEYSTORE_PASSWORD")
+            keyAlias = System.getenv("NIVA_KEY_ALIAS")
+            keyPassword = System.getenv("NIVA_KEY_PASSWORD")
         }
     } else null
 
@@ -33,10 +33,10 @@ android {
         release {
             isMinifyEnabled = false
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
-            if (novaSigning != null) signingConfig = novaSigning
+            if (nivaSigning != null) signingConfig = nivaSigning
         }
         debug {
-            if (novaSigning != null) signingConfig = novaSigning
+            if (nivaSigning != null) signingConfig = nivaSigning
         }
     }
 

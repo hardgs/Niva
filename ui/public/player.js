@@ -1,0 +1,1060 @@
+/* Niva player — the #/watch view and every player extra (UPDATEs 3, 6, 11, 12).
+   Loaded after app.js; registers itself on window.NivaCore. */
+(function () {
+  "use strict";
+  var C = window.NivaCore;
+  if (!C) return; // app.js missing — nothing to do
+
+  var h = C.h, btn = C.btn, chip = C.chip, toast = C.toast, t = C.t, rpc = C.rpc, rest = C.rest, restJson = C.restJson;
+  var state = C.state;
+
+  var videoSingleton = null; // keep one element alive for the mini-player
+  var currentPlayback = null; // { titleId, file, title, stop() }
+
+  // ------------------------------------------------------------------ utils
+
+  /** One Web Audio graph per <video>: a media element can only be connected once. */
+  function audioGraph(video) {
+    if (!video._audio) {
+      var ctx = new (window.AudioContext || window.webkitAudioContext)();
+      var source = ctx.createMediaElementSource(video);
+      var analyser = ctx.createAnalyser();
+      analyser.fftSize = 2048;
+      var comp = ctx.createDynamicsCompressor();
+      comp.threshold.value = -35;
+      comp.ratio.value = 6;
+      var gain = ctx.createGain();
+      gain.gain.value = 1.6;
+      source.connect(analyser);
+      analyser.connect(ctx.destination);
+      comp.connect(gain);
+      video._audio = { ctx: ctx, analyser: analyser, comp: comp, gain: gain };
+    }
+    if (video._audio.ctx.state === "suspended") video._audio.ctx.resume();
+    return video._audio;
+  }
+
+  function setNight(video, on) {
+    try {
+      var g = audioGraph(video);
+      g.analyser.disconnect();
+      g.gain.disconnect();
+      if (on) { g.analyser.connect(g.comp); g.gain.connect(g.ctx.destination); }
+      else g.analyser.connect(g.ctx.destination);
+    } catch (e) { /* Web Audio unavailable: normal sound */ }
+  }
+
+  function fmtTime(sec) {
+    sec = Math.max(0, Math.floor(sec));
+    var m = Math.floor(sec / 60);
+    var s = sec % 60;
+    return m + ":" + (s < 10 ? "0" : "") + s;
+  }
+
+  function typingInInput() {
+    var el = document.activeElement;
+    return !!el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.tagName === "SELECT" || el.isContentEditable);
+  }
+
+  function b64uFromU8(u8) {
+    return btoa(String.fromCharCode.apply(null, u8)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  }
+
+  // ------------------------------------------------------------------ render
+
+  C.registerView("watch", renderWatch);
+
+  async function renderWatch(r, seq) {
+    var titleId = r.parts[1];
+    var query = r.query;
+    if (!titleId) { location.hash = "#/library"; return; }
+
+    var content = h("div", null, h("p", { class: "muted" }, "Loading player…"));
+    C.shell(content, "library");
+
+    var title;
+    try {
+      title = await rpc("GetTitle", { id: titleId });
+      C.titleCache([title]);
+    } catch (err) {
+      if (seq !== state.routeSeq) return;
+      content.replaceChildren(C.errorBox(err));
+      return;
+    }
+    if (seq !== state.routeSeq) return;
+
+    var releases = title.releases || [];
+    var ready = releases.filter(function (x) { return x.file; });
+    var wantedFile = query.get("file");
+    // ?release=<idx> selects a specific cut; only when the param is present —
+    // Number(null) is 0 and would silently override ?file=.
+    var releaseParam = query.get("release");
+    var releaseIdx = releaseParam === null ? NaN : Number(releaseParam);
+    var file;
+    if (Number.isFinite(releaseIdx) && ready[releaseIdx]) file = ready[releaseIdx].file;
+    else file = wantedFile || (ready.length ? ready[0].file : null);
+
+    if (!file) {
+      content.replaceChildren(
+        h("div", { class: "player-head" }, h("h1", null, title.name), h("a", { href: "#/library" }, "Back to library")),
+        h("div", { class: "empty" }, "This title has not finished downloading yet. Check the Jobs page."),
+      );
+      return;
+    }
+
+    var current = releases.filter(function (x) { return x.file === file; })[0] || {};
+    var offline = query.get("offline") === "1";
+
+    // --- deep links (UPDATE 6c/6d/6q) ---
+    var deepT = Number(query.get("t")) || 0;
+    var deepSkip = query.get("skip") || "";
+    var deepMute = query.get("mute") === "1";
+
+    // --- video ---
+    var video = videoSingleton || h("video", { controls: true, playsinline: true, preload: "metadata" });
+    videoSingleton = video;
+    var subNote = h("p", { class: "muted small" });
+    var hdrNote = h("p", { class: "muted small" });
+
+    var playback = {
+      titleId: titleId,
+      file: file,
+      title: title,
+      stop: function () {
+        savePosition(true);
+        video.pause();
+      },
+    };
+    currentPlayback = playback;
+
+    async function resolveSource() {
+      if (offline) {
+        var dl = C.downloadsStore().find(function (d) { return d.titleId === titleId && d.file === file && d.status === "done"; });
+        if (dl && "caches" in window) {
+          var cache = await caches.open("niva-media-v1");
+          var hit = await cache.match(dl.cacheUrl);
+          if (hit) return { src: dl.cacheUrl, note: "Playing from your offline download." };
+        }
+        throw new Error("Offline copy not found — connect once to download it");
+      }
+      var tok = await rpc("GetStreamToken", { titleId: titleId, file: file });
+      return { src: tok.url + "?t=" + encodeURIComponent(tok.token), note: "" };
+    }
+
+    try {
+      var src = await resolveSource();
+      video.src = src.src;
+      if (src.note) subNote.textContent = src.note;
+    } catch (err) {
+      content.replaceChildren(C.errorBox(err));
+      return;
+    }
+
+    // HDR badge + device decode check (UPDATE 6o) — non-blocking banner.
+    if (title.hdrFormat) {
+      var can = false;
+      try { can = MediaSource.isTypeSupported("video/mp4; codecs=" + (title.hdrFormat === "dolby_vision" ? '"dvh1.05.06"' : '"hvc1.2.4.L153.B0"')); } catch (e) { can = false; }
+      if (!can) {
+        hdrNote.textContent = t("hdr_notice", "This title is {format} but your device may not decode it correctly.").replace("{format}", title.hdrFormat.toUpperCase());
+        try {
+          fetch("/healthz", { method: "HEAD" }); // no-op keepalive; log lives in structured logs
+        } catch (e) { /* ignore */ }
+      }
+    }
+
+    // --- skip segments (UPDATE 3c/3d) ---
+    var segments = [];
+    var scenes = [];
+    if (title.imdbId && !offline) {
+      try {
+        var durGuess = 5400;
+        var skip = await restJson("/api/skip/" + title.imdbId +
+          "?duration=" + (title.runtimeMinutes ? title.runtimeMinutes * 60 : durGuess) +
+          (title.parsedSeason ? "&s=" + title.parsedSeason : "") +
+          (title.parsedEpisode ? "&e=" + title.parsedEpisode : "") +
+          "&numbering=" + (title.episodeNumbering || "seasonal"));
+        segments = skip.segments || [];
+      } catch (e) { /* graceful miss: no button */ }
+      try {
+        var sc = await restJson("/api/scenes/" + title.imdbId);
+        scenes = sc.scenes || [];
+      } catch (e) { /* none */ }
+    }
+
+    // --- watch position + events (UPDATE 3a) ---
+    var lastSave = 0;
+    var deviceId = localStorage.getItem("niva.device") || (function () {
+      var id = "web-" + Math.random().toString(36).slice(2, 10);
+      localStorage.setItem("niva.device", id);
+      return id;
+    })();
+
+    function savePosition(final) {
+      if (!video.duration || !video.currentTime) return;
+      var evt = {
+        profileId: state.activeProfile,
+        titleId: titleId,
+        season: current.season || title.parsedSeason || null,
+        episode: current.episode || title.parsedEpisode || null,
+        positionSeconds: video.currentTime,
+        durationSeconds: video.duration,
+        eventAt: Date.now(),
+        deviceId: deviceId,
+      };
+      var fraction = video.duration ? video.currentTime / video.duration : 0;
+      if (!navigator.onLine) {
+        C.queueWatchEvent(evt);
+        return;
+      }
+      rpc("UpdateWatchPosition", evt).catch(function () { C.queueWatchEvent(evt); });
+      if (final && fraction >= 0.9) {
+        // Watchlist auto-removal on watch start (>90 s or manual) — 2c.
+        if (state.watchlist[titleId]) {
+          rpc("SetWatchlist", { titleId: titleId, on: false, profileId: state.activeProfile }).catch(function () { /* best effort */ });
+          delete state.watchlist[titleId];
+        }
+      }
+    }
+
+    video.addEventListener("loadedmetadata", function () {
+      // Deep link ?t= — clamp to runtime - 5 (UPDATE 6c).
+      if (deepT > 0) video.currentTime = Math.min(deepT, Math.max(0, video.duration - 5));
+      // Resume position from history.
+      if (deepT <= 0) {
+        rpc("ListHistory", { profileId: state.activeProfile, limit: 100 })
+          .then(function (data) {
+            var hit = (data.items || []).filter(function (x) { return x.titleId === titleId; })[0];
+            if (hit && hit.positionSeconds > 5 && hit.positionSeconds < (hit.durationSeconds || 1e9) - 10) {
+              video.currentTime = hit.positionSeconds;
+            }
+            // Smart speed rewatch (UPDATE 6l): watch_count >= 1 → 1.5× when enabled.
+            if (state.playerSettings.smart_speed_rewatch && hit && (hit.watchCount || 0) >= 1) {
+              setSpeed(1.5);
+              toast("Rewatch — starting at 1.5×", "ok");
+            }
+          })
+          .catch(function () { /* resume is best-effort */ });
+      }
+      if (deepMute) video.muted = true;
+      if (deepSkip) autoSkipCategory(deepSkip, true);
+    });
+    video.addEventListener("timeupdate", function () {
+      var now = Date.now();
+      if (now - lastSave < 15000) return;
+      lastSave = now;
+      savePosition(false);
+      updateSkipButton();
+      updateRewatchMarkers();
+    });
+    video.addEventListener("pause", function () { savePosition(false); });
+    setInterval(function () {
+      if (!video.paused && !video.ended) savePosition(false);
+    }, 60000);
+    window.addEventListener("beforeunload", function () { savePosition(true); });
+
+    // Dropped connection or expired stream link: get a new one and resume.
+    var played = false, retries = 0, lastTime = 0, retryTimer = null;
+    video.addEventListener("playing", function () { played = true; retries = 0; });
+    video.addEventListener("timeupdate", function () { if (video.currentTime > 0) lastTime = video.currentTime; });
+    function recover() {
+      if (!video.isConnected) return;
+      if (retries >= 6) { subNote.textContent = "Connection lost. Reload the page to try again."; return; }
+      subNote.textContent = "Reconnecting…";
+      clearTimeout(retryTimer);
+      retryTimer = setTimeout(async function () {
+        try {
+          var next = await resolveSource();
+          var at = lastTime;
+          video.addEventListener("loadedmetadata", function () {
+            video.currentTime = at;
+            video.play().catch(function () { /* user can press play */ });
+            subNote.textContent = "";
+          }, { once: true });
+          video.src = next.src;
+        } catch (e) { recover(); }
+      }, Math.min(1000 * Math.pow(2, retries++), 15000));
+    }
+    video.addEventListener("error", function () {
+      var code = video.error && video.error.code;
+      if (played || code === 2) recover();
+      else subNote.textContent = "Could not load this video. Check your connection; some MKV files also don't play in browsers.";
+    });
+
+    // --- subtitles (translated + original + dual mode UPDATE 12a) ---
+    var subtitleOffset = 0; // seconds
+    var dualMode = false;
+    var pairs = [];
+    var activeCues = []; // current pair/cue for word lookup + replay
+    var dualOverlay = h("div", { class: "dual-subs", "aria-live": "off" });
+    var knownWords = {};
+
+    function loadKnownWords() {
+      try { knownWords = JSON.parse(localStorage.getItem("niva.vocab") || "{}"); } catch (e) { knownWords = {}; }
+    }
+    loadKnownWords();
+
+    function wordCard(word, cuePair) {
+      var cardEl = h("div", { class: "word-card card", role: "dialog" });
+      var close = btn("✕", null, { class: "btn btn-ghost btn-small", "aria-label": "Close", onclick: function () { cardEl.remove(); } });
+      cardEl.append(h("div", { class: "player-head" }, h("strong", null, word), close));
+      var defEl = h("div", { class: "muted small" }, "Looking up…");
+      cardEl.append(defEl);
+      var lemma = "";
+      restJson("/api/dict/lookup?word=" + encodeURIComponent(word) + "&lang=" + (cuePair && cuePair.lang || "en"))
+        .then(function (d) {
+          lemma = d.lemma || word;
+          defEl.replaceChildren(
+            h("div", null, d.partOfSpeech ? "(" + d.partOfSpeech + ")" : ""),
+            h("div", null, d.definition || "No definition found."),
+            h("div", { class: "muted small" }, "via " + d.source));
+        })
+        .catch(function (e) { defEl.textContent = e.message; });
+      var stateBtn = h("div", { class: "tile-meta" },
+        btn("Known", "check", {
+          class: "btn btn-ghost btn-small",
+          onclick: function () { setVocab(word, lemma, "known"); cardEl.remove(); renderDualCue(); },
+        }),
+        btn("Learning", "refresh", {
+          class: "btn btn-ghost btn-small",
+          onclick: function () { setVocab(word, lemma, "learning"); cardEl.remove(); renderDualCue(); },
+        }));
+      cardEl.append(stateBtn);
+      document.body.append(cardEl);
+      setTimeout(function () { cardEl.remove(); }, 12000);
+    }
+
+    function setVocab(word, lemma, wordState) {
+      knownWords[word.toLowerCase()] = wordState;
+      if (lemma && lemma !== word.toLowerCase()) knownWords[lemma] = wordState;
+      localStorage.setItem("niva.vocab", JSON.stringify(knownWords));
+      rest("/api/vocab", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ profileId: state.activeProfile, lemma: lemma || word.toLowerCase(), state: wordState }),
+      }).catch(function () { /* offline — localStorage is the fallback */ });
+    }
+
+    function wordify(text, lang) {
+      var wrap = h("span", null);
+      String(text).split(/(\s+)/).forEach(function (piece) {
+        if (/^[A-Za-zÀ-ÿ'-]+$/.test(piece)) {
+          var known = knownWords[piece.toLowerCase()];
+          var cls = known === "known" ? " w-known" : known === "learning" ? " w-learning" : "";
+          var w = h("span", { class: "w" + cls, role: "button", tabindex: "0" }, piece);
+          var open = function () { wordCard(piece, { lang: lang }); };
+          w.addEventListener("click", open);
+          w.addEventListener("keydown", function (ev) { if (ev.key === "Enter") open(); });
+          wrap.append(w);
+        } else {
+          wrap.append(document.createTextNode(piece));
+        }
+      });
+      return wrap;
+    }
+
+    function renderDualCue() {
+      if (!dualMode) return;
+      var nowMs = video.currentTime * 1000 - subtitleOffset * 1000;
+      var pair = null;
+      for (var i = 0; i < pairs.length; i++) {
+        if (nowMs >= pairs[i].startMs && nowMs <= pairs[i].endMs) { pair = pairs[i]; break; }
+      }
+      dualOverlay.replaceChildren();
+      if (!pair) return;
+      activeCues = [pair];
+      var dim = state.playerSettings.dim_known_words;
+      dualOverlay.append(
+        h("div", { class: "dual-src" }, wordify(pair.srcText, "en")),
+        h("div", { class: "dual-dst" }, pair.dstText),
+      );
+      if (!dim) dualOverlay.classList.remove("dim");
+      else dualOverlay.classList.add("dim");
+    }
+
+    function attachSubtitles() {
+      var base = String(file).replace(/\.[^.]+$/, "");
+      var hasSub = !!(current && current.hasSubtitle);
+      if (!hasSub || offline) return;
+      rpc("GetStreamToken", { titleId: titleId, file: base + ".srt" })
+        .then(function (st) { return fetch(st.url + "?t=" + encodeURIComponent(st.token)); })
+        .then(function (res) {
+          if (!res.ok) throw new Error("subtitles HTTP " + res.status);
+          return res.text();
+        })
+        .then(function (srt) {
+          var track = video.querySelector("track");
+          if (track) track.remove();
+          var el = h("track", { kind: "subtitles", label: "Niva subtitles", srclang: "en", default: true });
+          video.append(el);
+          el.src = URL.createObjectURL(new Blob([srtToVtt(srt, subtitleOffset)], { type: "text/vtt" }));
+          if (subNote && !subNote.textContent) subNote.textContent = "Auto-generated subtitles attached.";
+        })
+        .catch(function () { /* subtitles are optional — never break playback */ });
+
+      // Dual subtitles (UPDATE 12a): fetch pairs; disable the toggle when absent.
+      restJson("/api/subtitle-pairs?title_id=" + encodeURIComponent(titleId) + "&file=" + encodeURIComponent(file))
+        .then(function (p) {
+          pairs = p.pairs || [];
+          dualBtn.disabled = pairs.length === 0;
+          dualBtn.title = pairs.length ? "Dual subtitles" : "Dual subtitles not available for this title";
+        })
+        .catch(function () { dualBtn.disabled = true; });
+    }
+    attachSubtitles();
+
+    function refreshSubtitles() {
+      var track = video.querySelector("track");
+      if (track) {
+        rpc("GetStreamToken", { titleId: titleId, file: String(file).replace(/\.[^.]+$/, "") + ".srt" })
+          .then(function (st) { return fetch(st.url + "?t=" + encodeURIComponent(st.token)); })
+          .then(function (res) { return res.text(); })
+          .then(function (srt) {
+            track.src = URL.createObjectURL(new Blob([srtToVtt(srt, subtitleOffset)], { type: "text/vtt" }));
+            video.textTracks[0].mode = "showing";
+          })
+          .catch(function () { /* keep old */ });
+      }
+    }
+
+    function srtToVtt(srt, offset) {
+      function shift(matched) {
+        var h = Number(matched.slice(0, 2)), m = Number(matched.slice(3, 5)), s = Number(matched.slice(6, 8)), ms = Number(matched.slice(9, 12));
+        var total = h * 3600 + m * 60 + s + ms / 1000 + (offset || 0);
+        if (total < 0) total = 0;
+        var hh = Math.floor(total / 3600), mm = Math.floor((total % 3600) / 60), ss = Math.floor(total % 60), mmm = Math.round((total % 1) * 1000);
+        return String(hh).padStart(2, "0") + ":" + String(mm).padStart(2, "0") + ":" + String(ss).padStart(2, "0") + "." + String(mmm).padStart(3, "0");
+      }
+      var shifted = String(srt).replace(/\r/g, "").replace(/(\d{2}:\d{2}:\d{2}),(\d{3})/g, function (m) { return shift(m.replace(",", ".")); });
+      return "WEBVTT\n\n" + shifted;
+    }
+
+    var dualBtn = btn(t("dual_subtitles"), "cc", {
+      class: "btn btn-ghost btn-small",
+      disabled: true,
+      onclick: function () {
+        dualMode = !dualMode;
+        dualOverlay.classList.toggle("on", dualMode);
+        dualBtn.classList.toggle("on", dualMode);
+        if (dualMode) {
+          var track = video.querySelector("track");
+          if (track) video.textTracks[0].mode = "hidden";
+          renderDualCue();
+        } else {
+          var tr = video.querySelector("track");
+          if (tr) video.textTracks[0].mode = "showing";
+        }
+      },
+    });
+
+    // --- skip buttons + auto-skip (UPDATE 3c) ---
+    var skipBtn = h("button", { class: "skip-btn", "aria-live": "polite" });
+    skipBtn.addEventListener("click", function () {
+      var seg = skipBtn._seg;
+      if (seg) {
+        video.currentTime = seg.endSeconds;
+        toast("Skipped " + seg.label, "ok");
+      }
+    });
+
+    var autoSkipOn = !!state.playerSettings.auto_skip_intro;
+    function updateSkipButton() {
+      var now = video.currentTime;
+      var seg = null;
+      for (var i = 0; i < segments.length; i++) {
+        if (now >= segments[i].startSeconds && now < segments[i].endSeconds) { seg = segments[i]; break; }
+      }
+      if (seg) {
+        seg.label = seg.type === "intro" ? t("skip_intro") : seg.type === "recap" ? t("skip_recap") : seg.type === "outro" ? t("skip_outro") : t("skip_preview");
+        skipBtn.textContent = seg.label + " ⏭";
+        skipBtn._seg = seg;
+        skipBtn.classList.add("on");
+        if (autoSkipOn && seg.source !== "skipdb_estimate") {
+          video.currentTime = seg.endSeconds;
+          toast("Auto-skipped " + seg.label, "ok");
+        }
+      } else {
+        skipBtn.classList.remove("on");
+        skipBtn._seg = null;
+      }
+    }
+
+    function autoSkipCategory(category, immediate) {
+      var seg = segments.filter(function (s) { return s.type === category; })[0];
+      if (seg && (!immediate || video.currentTime < seg.startSeconds + 30)) {
+        video.currentTime = seg.endSeconds;
+        toast("Skipped " + category, "ok");
+      }
+    }
+
+    // --- chapters drawer (UPDATE 3g + 6g) ---
+    var chapterDrawer = h("div", { class: "chapters card", "aria-label": t("chapters") });
+    var allChapters = (title.chapters || []).map(function (c) {
+      return { startSeconds: (c.start_ms || 0) / 1000, endSeconds: (c.end_ms || 0) / 1000, label: c.title || "Chapter", source: "file" };
+    });
+    segments.forEach(function (s) {
+      var label = s.type === "intro" ? "Intro" : s.type === "recap" ? "Recap" : s.type === "outro" ? "Outro" : "Preview";
+      allChapters.push({ startSeconds: s.startSeconds, endSeconds: s.endSeconds, label: label + " " + fmtTime(s.startSeconds) + " → " + fmtTime(s.endSeconds), source: "skipdb" });
+    });
+    allChapters.sort(function (a, b) { return a.startSeconds - b.startSeconds; });
+    allChapters.forEach(function (c) {
+      chapterDrawer.append(h("button", {
+        class: "ctx-item",
+        onclick: function () { video.currentTime = Math.max(0, c.startSeconds + 0.01); video.play(); },
+      }, (c.source === "skipdb" ? "⏭ " : "◉ ") + c.label));
+    });
+
+    // --- rewatch markers (UPDATE 6k) ---
+    var timelineMarkers = h("div", { class: "timeline-markers", "aria-hidden": "true" });
+    var priorRanges = [];
+    function updateRewatchMarkers() {
+      var hist = state.progress[titleId];
+      timelineMarkers.replaceChildren();
+      if (!hist || !hist.positionSeconds || !video.duration) return;
+      if ((hist.watchCount || 0) >= 1 || hist.progressFraction >= 0.9) {
+        // Mark the range watched in the previous sitting.
+        var el = h("span", { class: "marker" });
+        el.style.left = "0%";
+        el.style.width = Math.min(100, (hist.positionSeconds / video.duration) * 100) + "%";
+        timelineMarkers.append(el);
+      }
+    }
+
+    // --- speed (UPDATE 6h) with pitch preservation ---
+    function setSpeed(rate) {
+      video.playbackRate = rate;
+      try {
+        video.preservesPitch = true;
+        video.mozPreservesPitch = true;
+        video.webkitPreservesPitch = true;
+      } catch (e) { /* older browsers */ }
+      speedLabel.textContent = rate + "×";
+    }
+    var speedLabel = h("span", { class: "muted small" }, "1×");
+    var speedCtl = h("div", { class: "tile-meta" },
+      btn("−", null, { class: "btn btn-ghost btn-small", "aria-label": "Slower", onclick: function () { setSpeed(Math.max(0.5, Math.round((video.playbackRate - 0.25) * 100) / 100)); } }),
+      speedLabel,
+      btn("+", null, { class: "btn btn-ghost btn-small", "aria-label": "Faster", onclick: function () { setSpeed(Math.min(3, Math.round((video.playbackRate + 0.25) * 100) / 100)); } }));
+
+    // --- skip silence (UPDATE 6a) — AudioContext + AnalyserNode RMS ---
+    var silenceOn = false;
+    var silenceCtx = null;
+    var silenceRaf = null;
+    var silenceSince = 0;
+    function toggleSilence() {
+      silenceOn = !silenceOn;
+      silenceBtn.classList.toggle("on", silenceOn);
+      if (silenceOn) {
+        try {
+          var graph = audioGraph(video);
+          silenceCtx = graph.ctx;
+          var analyser = graph.analyser;
+          var buf = new Uint8Array(analyser.fftSize);
+          var loop = function () {
+            analyser.getByteTimeDomainData(buf);
+            var sum = 0;
+            for (var i = 0; i < buf.length; i++) { var v = (buf[i] - 128) / 128; sum += v * v; }
+            var rms = Math.sqrt(sum / buf.length);
+            var now = performance.now();
+            if (rms < 0.0035) { // ≈ -50 dB
+              if (silenceSince && now - silenceSince > 500) video.currentTime += 0.1; // nudge forward
+              if (!silenceSince) silenceSince = now;
+            } else {
+              silenceSince = 0;
+            }
+            silenceRaf = requestAnimationFrame(loop);
+          };
+          loop();
+          toast("Skip silence on — mutes are nudged past", "ok");
+        } catch (e) {
+          toast("Skip silence needs direct audio access", "error");
+          silenceOn = false;
+        }
+      } else {
+        if (silenceRaf) cancelAnimationFrame(silenceRaf);
+        silenceCtx = null;
+      }
+    }
+    var silenceBtn = btn(t("skip_silence"), "close", { class: "btn btn-ghost btn-small", onclick: toggleSilence });
+
+    // --- subtitle sync ±0.5s (UPDATE 6b) ---
+    function nudgeSubs(delta) {
+      subtitleOffset = Math.max(-30, Math.min(30, subtitleOffset + delta));
+      syncLabel.textContent = (subtitleOffset > 0 ? "+" : "") + subtitleOffset.toFixed(1) + "s";
+      refreshSubtitles();
+      rpc("SetPlayerSettings", { profileId: state.activeProfile, settings: { subtitle_offset: subtitleOffset } }).catch(function () { });
+    }
+    var syncLabel = h("span", { class: "muted small" }, "0.0s");
+    var syncCtl = h("div", { class: "tile-meta", title: t("subtitle_sync") + " — [ and ] keys" },
+      btn("−0.5s", null, { class: "btn btn-ghost btn-small", onclick: function () { nudgeSubs(-0.5); } }),
+      syncLabel,
+      btn("+0.5s", null, { class: "btn btn-ghost btn-small", onclick: function () { nudgeSubs(0.5); } }),
+      btn("reset", null, { class: "btn btn-ghost btn-small", onclick: function () { subtitleOffset = 0; syncLabel.textContent = "0.0s"; refreshSubtitles(); } }));
+
+    // --- sentence replay (UPDATE 12c) ---
+    function replayCue(previous) {
+      var list = pairs.length ? pairs : [];
+      var nowMs = video.currentTime * 1000;
+      var idx = -1;
+      for (var i = 0; i < list.length; i++) {
+        if (nowMs >= list[i].startMs && nowMs <= list[i].endMs) { idx = i; break; }
+        if (nowMs > list[i].endMs) idx = i; // last passed cue
+      }
+      if (previous) idx = Math.max(0, idx - 1);
+      var cue = list[idx];
+      if (!cue) return;
+      var behavior = state.playerSettings.replay_behavior || "seek_and_pause";
+      var prevRate = video.playbackRate;
+      video.currentTime = cue.startMs / 1000 + (subtitleOffset || 0) * -1;
+      video.play();
+      if (behavior === "slow_replay") setSpeed(0.75);
+      var end = cue.endMs / 1000;
+      var watch = function () {
+        if (video.currentTime >= end) {
+          if (behavior === "seek_and_pause") video.pause();
+          if (behavior === "slow_replay") setSpeed(prevRate || 1);
+          video.removeEventListener("timeupdate", watch);
+        }
+      };
+      video.addEventListener("timeupdate", watch);
+    }
+
+    // --- gestures (UPDATE 1a) ---
+    var gestureHost = h("div", { class: "gesture-host" });
+    var lastTap = 0;
+    var lastTapX = 0;
+    var longPressTimer = null;
+    var preLongPressRate = 1;
+    var seekFlash = null;
+    function flashSeek(text) {
+      if (seekFlash) seekFlash.remove();
+      seekFlash = h("div", { class: "seek-flash" }, text);
+      gestureHost.append(seekFlash);
+      setTimeout(function () { if (seekFlash) seekFlash.remove(); }, 700);
+    }
+    gestureHost.addEventListener("touchstart", function (ev) {
+      if (ev.touches.length !== 1) return;
+      var x = ev.touches[0].clientX;
+      longPressTimer = setTimeout(function () {
+        preLongPressRate = video.playbackRate;
+        setSpeed(2);
+        flashSeek("2×");
+      }, 600);
+      lastTapX = x;
+    }, { passive: true });
+    gestureHost.addEventListener("touchend", function (ev) {
+      clearTimeout(longPressTimer);
+      if (video.playbackRate === 2 && preLongPressRate !== 2) {
+        setSpeed(preLongPressRate || 1);
+        flashSeek("1×");
+        return;
+      }
+      var now = Date.now();
+      var x = ev.changedTouches[0].clientX;
+      var w = window.innerWidth;
+      if (now - lastTap < 320 && Math.abs(x - lastTapX) < 60) {
+        // double tap: left/right zones ±10 s, center play/pause
+        if (x < w * 0.35) { video.currentTime = Math.max(0, video.currentTime - 10); flashSeek("« 10s"); }
+        else if (x > w * 0.65) { video.currentTime = video.currentTime + 10; flashSeek("10s »"); }
+        else { video.paused ? video.play() : video.pause(); }
+        lastTap = 0;
+      } else {
+        lastTap = now;
+      }
+      lastTapX = x;
+    }, { passive: true });
+
+    // --- keyboard (UPDATE 1a) ---
+    function keyHandler(ev) {
+      if (typingInInput()) return; // shortcuts disabled while sidebar/search focused
+      if (state.view !== "library" || !document.body.contains(video)) return;
+      switch (ev.key) {
+        case " ":
+        case "k": ev.preventDefault(); video.paused ? video.play() : video.pause(); break;
+        case "j": video.currentTime = Math.max(0, video.currentTime - 10); break;
+        case "l": video.currentTime = video.currentTime + 10; break;
+        case "ArrowLeft": video.currentTime = Math.max(0, video.currentTime - 5); break;
+        case "ArrowRight": video.currentTime = video.currentTime + 5; break;
+        case "[": nudgeSubs(-0.5); break;
+        case "]": nudgeSubs(0.5); break;
+        case "r": replayCue(false); break;
+        case "R": replayCue(true); break;
+        case "?": toggleHelp(); break;
+        default: return;
+      }
+    }
+    document.addEventListener("keydown", keyHandler);
+
+    var helpOverlay = h("div", { class: "help-overlay card", role: "dialog", "aria-label": t("help_shortcuts") },
+      h("h3", null, t("help_shortcuts")),
+      h("div", { class: "small" },
+        "Space / K — play/pause", h("br"),
+        "J / L — ±10 s", h("br"),
+        "← / → — ±5 s", h("br"),
+        "[ / ] — subtitle sync ±0.5 s", h("br"),
+        "R — replay sentence · Shift+R — previous", h("br"),
+        "? — this help"),
+      h("div", { style: "margin-top:.75rem" }, btn("Close", "close", { class: "btn btn-ghost btn-small", onclick: toggleHelp })));
+    function toggleHelp() {
+      helpOverlay.classList.toggle("on");
+    }
+
+    // --- share + handoff (UPDATE 6c / 11) ---
+    var shareBtn = btn(t("share"), "share", {
+      class: "btn btn-ghost btn-small",
+      onclick: function () {
+        var url = location.origin + "/#/watch/" + titleId + "?file=" + encodeURIComponent(file) + "&t=" + Math.floor(video.currentTime);
+        navigator.clipboard && navigator.clipboard.writeText(url);
+        toast("Link copied (no tracking parameters)", "ok");
+      },
+    });
+
+    var handoffBtn = btn(t("continue_elsewhere"), "user", {
+      class: "btn btn-ghost btn-small",
+      onclick: async function () {
+        try {
+          var r = await restJson("/api/handoff/create", {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({
+              titleId: titleId,
+              profileId: state.activeProfile,
+              deviceId: deviceId,
+              state: {
+                position_seconds: video.currentTime,
+                audio_track: "",
+                subtitle_track: dualMode ? "dual" : "en",
+                speed: video.playbackRate,
+                quality_ceiling: "1080p",
+                chapters_visible: chapterDrawer.classList.contains("on"),
+              },
+            }),
+          });
+          toast("Handoff code " + r.code + " — valid 90 s. Target device: Settings → " + t("claim_handoff"), "ok");
+        } catch (e) { toast(e.message, "error"); }
+      },
+    });
+
+    // --- cinematic mode ---
+    var cinemaBtn = btn(t("cinematic"), "film", {
+      class: "btn btn-ghost btn-small",
+      onclick: function () {
+        document.body.classList.toggle("cinema");
+      },
+    });
+
+    // --- time machine (UPDATE 13b) ---
+    var timeBtn = btn(t("time_machine"), "refresh", {
+      class: "btn btn-ghost btn-small",
+      onclick: function () {
+        restJson("/api/time-machine?profile_id=" + encodeURIComponent(state.activeProfile) + "&title_id=" + encodeURIComponent(titleId) + "&days=30")
+          .then(function (data) {
+            var dlg = h("div", { class: "card", style: "max-width:520px;margin:1rem auto" },
+              h("h3", null, t("time_machine")),
+              h("p", { class: "muted small" }, "Position changes over the last 30 days."));
+            (data.events || []).slice().reverse().forEach(function (ev) {
+              dlg.append(h("div", { class: "row-item", style: "padding:.4rem .6rem" },
+                h("div", { class: "row-main" },
+                  h("div", { class: "row-title" }, fmtTime(ev.position_seconds) + " · " + (ev.progress_fraction * 100).toFixed(0) + "%"),
+                  h("div", { class: "row-sub" }, new Date(ev.event_at).toLocaleString() + " · " + (ev.device_id || "?"))),
+                btn(t("restore"), "refresh", {
+                  class: "btn btn-ghost btn-small",
+                  onclick: function () {
+                    restJson("/api/time-machine/restore", {
+                      method: "POST",
+                      headers: { "content-type": "application/json" },
+                      body: JSON.stringify({ profileId: state.activeProfile, eventId: ev.event_id }),
+                    }).then(function () {
+                      dlg.remove();
+                      video.currentTime = ev.position_seconds;
+                      toast("Restored ✓", "ok");
+                    }).catch(function (e) { toast(e.message, "error"); });
+                  },
+                })));
+            });
+            if (!(data.events || []).length) dlg.append(h("p", { class: "muted" }, "No events yet."));
+            dlg.append(btn("Close", "close", { class: "btn btn-ghost btn-small", onclick: function () { dlg.remove(); } }));
+            content.prepend(dlg);
+          })
+          .catch(function (e) { toast(e.message, "error"); });
+      },
+    });
+
+    // --- ratings + more like this (UPDATE 2d / 5b) ---
+    var ratingBox = h("div", { class: "tile-meta" });
+    [1, 2, 3, 4, 5].forEach(function (n) {
+      ratingBox.append(btn("★", "star", {
+        class: "btn btn-ghost btn-small rate",
+        "aria-label": n + " stars",
+        onclick: function () {
+          rpc("SetTitleRating", { titleId: titleId, rating: n, profileId: state.activeProfile })
+            .then(function () {
+              Array.prototype.forEach.call(ratingBox.children, function (c, i) { c.classList.toggle("rated", i < n); });
+              toast("Rated " + n + "★", "ok");
+            })
+            .catch(function (e) { toast(e.message, "error"); });
+        },
+      }));
+    });
+    ratingBox.append(
+      btn(t("recommend_more"), "star", {
+        class: "btn btn-ghost btn-small",
+        onclick: function () {
+          rpc("RecommendMore", { titleId: titleId, profileId: state.activeProfile })
+            .then(function (r) { showSimilar(r.similar || []); })
+            .catch(function (e) { toast(e.message, "error"); });
+        },
+      }),
+      btn(t("never_show"), "close", {
+        class: "btn btn-danger btn-small",
+        onclick: function () {
+          rpc("NeverShowAgain", { titleId: titleId, profileId: state.activeProfile })
+            .then(function () { toast("Hidden from your recommendations", "ok"); })
+            .catch(function (e) { toast(e.message, "error"); });
+        },
+      }));
+
+    var similarBox = h("div", { class: "row-list" });
+    function showSimilar(items) {
+      similarBox.replaceChildren();
+      if (!items.length) { similarBox.append(h("p", { class: "muted" }, "Not enough metadata yet — rate a few titles first.")); return; }
+      items.forEach(function (s) {
+        similarBox.append(h("div", { class: "row-item" },
+          h("div", { class: "row-main" },
+            h("div", { class: "row-title" }, s.name + (s.year ? " (" + s.year + ")" : "")),
+            h("div", { class: "row-sub muted" }, s.reason)),
+          btn(t("play"), "play", { class: "btn btn-ghost btn-small", onclick: function () { location.hash = "#/watch/" + s.titleId; } })));
+      });
+    }
+
+    // --- notifications chip (UPDATE 6n): better subtitles available ---
+    if (!offline) {
+      rpc("ListNotifications", { profileId: state.activeProfile })
+        .then(function (data) {
+          var note = (data.notifications || []).find(function (n) { return n.kind === "subtitle_update_available" && n.titleId === titleId && !n.read; });
+          if (!note) return;
+          var chipEl = chip("Better subtitles available · Update", "accent", "cc");
+          chipEl.setAttribute("role", "button");
+          chipEl.addEventListener("click", function () {
+            attachSubtitles();
+            refreshSubtitles();
+            rest("/api/notifications/read", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ profileId: state.activeProfile }) }).catch(function () { });
+            chipEl.remove();
+            toast("Subtitles updated ✓", "ok");
+          });
+          subNote.append(" ", chipEl);
+        })
+        .catch(function () { /* optional */ });
+    }
+
+    // --- multi-cut chooser (UPDATE 6q) ---
+    var runtimes = ready.map(function (x) { return x.runtimeMinutes || 0; }).filter(Boolean);
+    var uniqueRuntimes = Array.from(new Set(runtimes));
+    var cutsPill = null;
+    if (uniqueRuntimes.length >= 2) {
+      cutsPill = h("div", { class: "card", style: "margin:.75rem 0;padding:.75rem" },
+        chip(t("multi_cuts"), "accent"),
+        h("div", { class: "row-list", style: "margin-top:.5rem" }));
+      ready.forEach(function (x, i) {
+        if (!x.runtimeMinutes) return;
+        cutsPill.lastChild.append(h("div", { class: "row-item", style: "padding:.4rem .6rem" },
+          h("div", { class: "row-main" },
+            h("div", { class: "row-title" }, x.releaseName),
+            h("div", { class: "row-sub" }, x.runtimeMinutes + " min")),
+          x.file === file ? chip("playing", "ok") : btn(t("play_this_cut"), "play", {
+            class: "btn btn-ghost btn-small",
+            onclick: function () { location.hash = "#/watch/" + titleId + "?release=" + i; },
+          })));
+      });
+    }
+
+    // --- download (UPDATE 2a) ---
+    var downloadBtn = btn(t("download"), "download", {
+      class: "btn btn-primary btn-small",
+      onclick: function () { C.startPwaDownload(title, file, current); },
+    });
+
+    // --- subtitle style quick picker (UPDATE 6p, now in-player too) ---
+    var styleSel = h("select", { "aria-label": t("subtitle_style"), style: "width:auto;padding:.34rem .6rem" },
+      h("option", { value: "" }, t("style_default", "Default style")),
+      h("option", { value: "minimal" }, "Minimal"),
+      h("option", { value: "cinema" }, "Cinema"),
+      h("option", { value: "accessible" }, "Accessible"),
+      h("option", { value: "custom" }, "Custom"));
+    styleSel.value = state.playerSettings.subtitle_style || "";
+    styleSel.addEventListener("change", function () {
+      rpc("SetPlayerSettings", { profileId: state.activeProfile, settings: { subtitle_style: styleSel.value || null } })
+        .then(function (s) {
+          state.playerSettings = s;
+          if (C.applySubtitleStyle) C.applySubtitleStyle(styleSel.value);
+          toast(t("subtitle_style") + ": " + (styleSel.value || "default"), "ok");
+        })
+        .catch(function (e) { toast(e.message, "error"); });
+    });
+
+    var chaptersBtn = h("button", {
+      class: "btn btn-ghost btn-small",
+      onclick: function () { chapterDrawer.classList.toggle("on"); },
+    }, t("chapters"));
+
+    // --- night mode: lift quiet dialogue, tame loud effects ---
+    var nightOn = localStorage.getItem("niva.night") === "1";
+    var nightBtn = btn("Night audio", null, {
+      class: "btn btn-ghost btn-small", "aria-pressed": String(nightOn),
+      onclick: function () {
+        nightOn = !nightOn;
+        localStorage.setItem("niva.night", nightOn ? "1" : "0");
+        nightBtn.setAttribute("aria-pressed", String(nightOn));
+        setNight(video, nightOn);
+      },
+    });
+    // The player element is reused, so apply the saved choice once playback starts.
+    video.addEventListener("playing", function () { if (nightOn || video._audio) setNight(video, nightOn); }, { once: true });
+
+    // --- assemble: grouped control clusters ---
+    var controls = h("div", { class: "player-controls" },
+      h("div", { class: "ctl-group", role: "group", "aria-label": t("speed") },
+        h("span", { class: "ctl-label" }, t("speed")), speedCtl, silenceBtn, cinemaBtn),
+      h("div", { class: "ctl-group", role: "group", "aria-label": t("subtitles") },
+        h("span", { class: "ctl-label" }, t("subtitles")), syncCtl, dualBtn, styleSel, chaptersBtn),
+      h("div", { class: "ctl-group", role: "group", "aria-label": t("extras", "Extras") },
+        h("span", { class: "ctl-label" }, t("extras", "Extras")), nightBtn, shareBtn, handoffBtn, timeBtn, downloadBtn));
+
+    var headMeta = h("div", { class: "tile-meta" });
+    if (title.runtimeMinutes) headMeta.append(chip(title.runtimeMinutes + " " + (C.t("min_short", "min")), ""));
+    if (title.mpaa) headMeta.append(chip(title.mpaa, ""));
+    if (title.hdrFormat) headMeta.append(chip(title.hdrFormat.toUpperCase(), "accent"));
+
+    var videoWrap = h("div", { class: "video-wrap" }, video, gestureHost, skipBtn, dualOverlay, timelineMarkers, chapterDrawer, helpOverlay);
+    content.replaceChildren(
+      h("div", { class: "player-shell" },
+        h("div", { class: "player-head" },
+          h("a", { href: "#/library", class: "btn btn-ghost btn-small back-chip" }, "← " + t("nav_library")),
+          h("h1", null, title.name + (title.year ? " (" + title.year + ")" : "")),
+          headMeta),
+        videoWrap,
+        hdrNote,
+        subNote,
+        controls,
+        ratingBox,
+        cutsPill || h("span"),
+        h("h2", { class: "section-title" }, t("more_like_this")),
+        similarBox,
+        (function () {
+          var box = h("div", { class: "card" }, h("h3", null, "Downloads & subtitles"));
+          releases.forEach(function (x) {
+            var line = h("div", { class: "row-item", style: "padding:.5rem .75rem" });
+            var left = h("div", { class: "row-main" },
+              h("div", { class: "row-title" }, x.releaseName),
+              h("div", { class: "row-sub" }, C.fmtBytes(x.sizeBytes) + " · score " + x.score +
+                (x.file ? " · downloaded" : " · not downloaded") + (x.hasSubtitle ? " · subtitles" : "") +
+                (title.sourceHealth ? " · source: " + title.sourceHealth : "")));
+            line.append(left);
+            if (x.file && x.file !== file) {
+              line.append(btn(t("play"), "play", {
+                class: "btn btn-ghost",
+                onclick: function () { location.hash = "#/watch/" + titleId + "?file=" + encodeURIComponent(x.file); },
+              }));
+            }
+            box.append(line);
+          });
+          return box;
+        })(),
+      ),
+    );
+
+    if (allChapters.length === 0) chapterDrawer.classList.remove("on");
+
+    // Rating stars reflect existing rating.
+    rpc("ListHistory", { profileId: state.activeProfile, limit: 1 }).catch(function () { });
+  }
+
+  // ------------------------------------------------------------------ mini-player (UPDATE 1a)
+
+  /** When the user navigates away while playing, dock the video into a
+   *  floating mini-player with snap-to-corner physics. */
+  function dock(activeView) {
+    if (!videoSingleton || !currentPlayback) return;
+    var playing = !videoSingleton.paused && !videoSingleton.ended;
+    var inWatch = activeView === "library" && document.querySelector(".video-wrap") && document.body.contains(videoSingleton);
+    if (inWatch || !playing) {
+      var existing = document.getElementById("mini-player");
+      if (existing && !inWatch) existing.remove();
+      return;
+    }
+    var mini = document.getElementById("mini-player");
+    if (!mini) {
+      mini = h("div", { id: "mini-player", class: "mini-player", role: "complementary", "aria-label": "Mini player" },
+        videoSingleton,
+        h("div", { class: "mini-bar" },
+          h("span", { class: "mini-title" }, currentPlayback.title ? currentPlayback.title.name : ""),
+          h("button", {
+            class: "btn btn-ghost btn-small", "aria-label": "Back to player",
+            onclick: function () { location.hash = "#/watch/" + currentPlayback.titleId + "?file=" + encodeURIComponent(currentPlayback.file); },
+          }, "⤢"),
+          h("button", {
+            class: "btn btn-ghost btn-small", "aria-label": "Close",
+            onclick: function () {
+              currentPlayback.stop();
+              mini.remove();
+            },
+          }, "✕")));
+      document.body.append(mini);
+      // Drag with snap-to-corner spring physics (simplified spring: ease-out).
+      var drag = null;
+      mini.addEventListener("pointerdown", function (ev) {
+        if (ev.target === videoSingleton) return;
+        drag = { x: ev.clientX, y: ev.clientY, left: mini.offsetLeft, top: mini.offsetTop };
+        mini.setPointerCapture(ev.pointerId);
+      });
+      mini.addEventListener("pointermove", function (ev) {
+        if (!drag) return;
+        mini.style.left = Math.max(8, Math.min(window.innerWidth - 120, drag.left + ev.clientX - drag.x)) + "px";
+        mini.style.top = Math.max(8, Math.min(window.innerHeight - 90, drag.top + ev.clientY - drag.y)) + "px";
+        mini.style.right = "auto";
+        mini.style.bottom = "auto";
+      });
+      mini.addEventListener("pointerup", function () {
+        if (!drag) return;
+        drag = null;
+        // Snap to the nearest corner with a spring-ish transition.
+        mini.style.transition = "left .25s cubic-bezier(.2,1.4,.4,1), top .25s cubic-bezier(.2,1.4,.4,1)";
+        var left = mini.offsetLeft, top = mini.offsetTop;
+        var goLeft = left < window.innerWidth / 2;
+        var goTop = top < window.innerHeight / 2;
+        mini.style.left = goLeft ? "16px" : "auto";
+        mini.style.right = goLeft ? "auto" : "16px";
+        mini.style.top = goTop ? "16px" : "auto";
+        mini.style.bottom = goTop ? "auto" : "16px";
+        setTimeout(function () { mini.style.transition = ""; }, 300);
+      });
+    }
+  }
+
+  // Handoff claim dialog reachable everywhere (UPDATE 11).
+  document.addEventListener("click", function (ev) {
+    var el = ev.target.closest && ev.target.closest("[data-handoff-claim]");
+    if (!el) return;
+    var input = h("input", { type: "text", inputmode: "numeric", maxlength: "6", placeholder: "123456", "aria-label": t("handoff_code") });
+    var dlg = h("div", { class: "card", style: "max-width:420px;margin:1rem auto" },
+      h("h3", null, t("claim_handoff")),
+      h("div", { class: "field" }, h("label", null, t("handoff_code")), input),
+      btn("Continue", "user", {
+        class: "btn btn-primary",
+        onclick: function () {
+          restJson("/api/handoff/claim", {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ code: input.value.trim() }),
+          }).then(function (r) {
+            dlg.remove();
+            toast("Continued from another device ✓", "ok");
+            location.hash = "#/watch/" + r.titleId + (r.state && r.state.position_seconds ? "?t=" + Math.floor(r.state.position_seconds) : "");
+          }).catch(function (e) { toast(e.message, "error"); });
+        },
+      }));
+    document.querySelector("#main .wrap").prepend(dlg);
+    input.focus();
+  });
+
+  window.NivaPlayer = { renderWatch: renderWatch, dock: dock };
+})();

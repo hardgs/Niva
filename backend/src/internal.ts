@@ -1,8 +1,8 @@
 // POST /internal/job-update — runner -> worker callback.
 //
-// Auth: HMAC-SHA256 over the raw body in base64url, header x-nova-signature.
+// Auth: HMAC-SHA256 over the raw body in base64url, header x-niva-signature.
 // Runners compute:  printf '%s' "$body" | openssl dgst -sha256 -binary
-//                     -hmac "$NOVA_INTERNAL_SECRET" | openssl base64 -A
+//                     -hmac "$NIVA_INTERNAL_SECRET" | openssl base64 -A
 //                     | tr '+/' '-_' | tr -d '='
 //
 // Body (camelCase):
@@ -13,6 +13,7 @@
 //              "releases": [{ releaseName, source, sizeBytes, seeders,
 //                             magnet, infohash, score, reasons,
 //                             file?, hasSubtitle? }] },
+//   "files": [{ "name": "Movie.2021.mp4", "driveId": "<Google Drive file id>", "size": 123 }],
 //   "result": { ... }   // stored verbatim on the job row
 // }
 
@@ -29,12 +30,20 @@ interface InternalUpdate {
   detail?: string;
   error?: string;
   titleId?: string;
+  files?: { name?: string; driveId?: string; size?: number }[];
   result?: Record<string, unknown>;
   title?: {
     name?: string;
     year?: number;
     kind?: string;
     releases?: ReleaseJSON[];
+    imdbId?: string;
+    mpaa?: string;
+    runtimeMinutes?: number;
+    parsedSeason?: number | null;
+    parsedEpisode?: number | null;
+    chapters?: { start_ms?: number; end_ms?: number; title?: string }[];
+    hdrFormat?: "hdr10" | "hdr10+" | "dolby_vision" | null;
   };
 }
 
@@ -67,29 +76,78 @@ async function upsertTitle(env: Env, title: NonNullable<InternalUpdate["title"]>
     if (!dupe) releases.push(r);
   }
 
+  // Extra metadata the runner reports from ffprobe (UPDATE 6g/6o/3b): MKV
+  // chapters, HDR format, season/episode parsed from the release name.
+  // Built as {col, val} pairs with every value bound as a parameter, so the
+  // UPDATE and INSERT paths share one code path and the bind count always
+  // matches the placeholder count (a literal like 'release_name' is a bound
+  // value, never inlined SQL).
+  const extra: { col: string; val: string | number | null }[] = [];
+  if (typeof title.imdbId === "string" && /^tt\d+$/.test(title.imdbId)) {
+    extra.push({ col: "imdb_id", val: title.imdbId });
+  }
+  if (typeof title.mpaa === "string" && title.mpaa) {
+    extra.push({ col: "mpaa", val: title.mpaa });
+  }
+  if (typeof title.runtimeMinutes === "number" && title.runtimeMinutes > 0) {
+    extra.push({ col: "runtime_minutes", val: Math.trunc(title.runtimeMinutes) });
+  }
+  if (title.parsedSeason != null || title.parsedEpisode != null) {
+    extra.push({ col: "parsed_season", val: title.parsedSeason ?? null });
+    extra.push({ col: "parsed_episode", val: title.parsedEpisode ?? null });
+    extra.push({ col: "season_episode_source", val: "release_name" });
+  }
+  if (Array.isArray(title.chapters) && title.chapters.length > 0) {
+    const chapters = title.chapters
+      .filter((c) => Number.isFinite(Number(c.start_ms)) && Number.isFinite(Number(c.end_ms)))
+      .slice(0, 200)
+      .map((c) => ({ start_ms: Number(c.start_ms), end_ms: Number(c.end_ms), title: String(c.title ?? "") }));
+    extra.push({ col: "chapters", val: JSON.stringify(chapters) });
+  }
+  if (title.hdrFormat) {
+    extra.push({ col: "hdr_format", val: title.hdrFormat });
+  }
+
   if (existing) {
-    await env.DB.prepare("UPDATE titles SET releases = ?, kind = ? WHERE id = ?")
-      .bind(JSON.stringify(releases), kind, existing.id)
-      .run();
+    if (extra.length === 0) {
+      await env.DB.prepare("UPDATE titles SET releases = ?, kind = ? WHERE id = ?")
+        .bind(JSON.stringify(releases), kind, existing.id)
+        .run();
+    } else {
+      await env.DB.prepare(
+        `UPDATE titles SET releases = ?, kind = ?, ${extra.map((e) => `${e.col} = ?`).join(", ")} WHERE id = ?`,
+      )
+        .bind(JSON.stringify(releases), kind, ...extra.map((e) => e.val), existing.id)
+        .run();
+    }
     return existing.id;
   }
 
   const id = crypto.randomUUID();
-  await env.DB.prepare(
-    "INSERT INTO titles (id, name, year, kind, releases, created_at) VALUES (?, ?, ?, ?, ?, ?)",
-  )
-    .bind(id, name, year, kind, JSON.stringify(releases), Date.now())
-    .run();
+  if (extra.length === 0) {
+    await env.DB.prepare(
+      "INSERT INTO titles (id, name, year, kind, releases, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+    )
+      .bind(id, name, year, kind, JSON.stringify(releases), Date.now())
+      .run();
+  } else {
+    await env.DB.prepare(
+      `INSERT INTO titles (id, name, year, kind, releases, created_at, ${extra.map((e) => e.col).join(", ")})
+       VALUES (?, ?, ?, ?, ?, ?${", ?".repeat(extra.length)})`,
+    )
+      .bind(id, name, year, kind, JSON.stringify(releases), Date.now(), ...extra.map((e) => e.val))
+      .run();
+  }
   return id;
 }
 
-export async function handleInternalUpdate(req: Request, env: Env): Promise<Response> {
+export async function handleInternalUpdate(req: Request, env: Env, execCtx?: ExecutionContext): Promise<Response> {
   if (req.method !== "POST") {
     return json({ code: "unimplemented", message: "POST only" }, 405);
   }
 
   const raw = await req.text();
-  const sig = req.headers.get("x-nova-signature") ?? "";
+  const sig = req.headers.get("x-niva-signature") ?? "";
   const expected = await hmacB64u(env.INTERNAL_HMAC_SECRET, raw);
   if (!sig || !timingSafeEq(sig, expected)) {
     return json({ code: "unauthenticated", message: "bad signature" }, 401);
@@ -107,6 +165,21 @@ export async function handleInternalUpdate(req: Request, env: Env): Promise<Resp
   let titleId = update.titleId ?? "";
   if (update.title?.name) {
     titleId = await upsertTitle(env, update.title);
+  }
+
+  // Drive file ids reported by the runner after uploading (media + subtitles).
+  if (titleId && Array.isArray(update.files)) {
+    const stmts: D1PreparedStatement[] = [];
+    for (const f of update.files.slice(0, 20)) {
+      if (!f.name || f.name.includes("/") || !f.driveId || !/^[A-Za-z0-9_-]{10,}$/.test(f.driveId)) continue;
+      const size = Math.max(0, Math.trunc(Number(f.size) || 0));
+      stmts.push(
+        env.DB.prepare(
+          "INSERT INTO drive_files (title_id, file, drive_id, size, created_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT(title_id, file) DO UPDATE SET drive_id = excluded.drive_id, size = excluded.size",
+        ).bind(titleId, f.name, f.driveId, size, now),
+      );
+    }
+    if (stmts.length > 0) await env.DB.batch(stmts);
   }
 
   if (update.jobId) {
@@ -145,6 +218,66 @@ export async function handleInternalUpdate(req: Request, env: Env): Promise<Resp
       sets.push("updated_at = ?");
       binds.push(now);
       await env.DB.prepare(`UPDATE jobs SET ${sets.join(", ")} WHERE id = ?`).bind(...binds, update.jobId).run();
+    }
+
+    // Source health (UPDATE 6f): green on the latest success, amber when the
+    // latest attempt failed but the title has historical success, red when no
+    // source has ever worked.
+    if (titleId && update.status) {
+      if (update.status === "done") {
+        await env.DB.prepare("UPDATE titles SET source_health = 'green', last_source_check_at = ? WHERE id = ?").bind(now, titleId).run();
+      } else if (update.status === "failed") {
+        await env.DB.prepare(
+          "UPDATE titles SET source_health = CASE WHEN source_health = 'green' THEN 'amber' ELSE 'red' END, last_source_check_at = ? WHERE id = ?",
+        )
+          .bind(now, titleId)
+          .run();
+      }
+    }
+
+    // Subtitle-update notifications (UPDATE 6n): when a subtitle job
+    // finishes for a title someone already has in watchlist / favorites /
+    // recent history, enqueue a "better subtitles available" chip.
+    if (titleId && update.status === "done" && (update.files ?? []).some((f) => (f.name ?? "").endsWith(".srt"))) {
+      const profiles = await env.DB.prepare(
+        `SELECT DISTINCT p.id FROM profiles p WHERE p.id IN (
+           SELECT profile_id FROM watchlist WHERE title_id = ?
+           UNION SELECT profile_id FROM favorites WHERE title_id = ?
+           UNION SELECT profile_id FROM watch_history WHERE title_id = ? AND updated_at > ?
+         )`,
+      )
+        .bind(titleId, titleId, titleId, now - 30 * 86400_000)
+        .all<{ id: string }>();
+      for (const p of profiles.results ?? []) {
+        await env.DB.prepare(
+          "INSERT INTO notifications (id, profile_id, kind, title_id, payload, created_at) VALUES (?, ?, 'subtitle_update_available', ?, ?, ?)",
+        )
+          .bind(crypto.randomUUID(), p.id, titleId, JSON.stringify({ subtitle: true }), now)
+          .run()
+          .catch(() => {
+            /* duplicate — fine */
+          });
+      }
+    }
+
+    // UPDATE 8: fan the update out through the JobHub DO (200 ms instead of
+    // the old 2 s poll). D1 stays the source of truth; the DO is only the
+    // notification channel. A DO failure is non-fatal — clients reconnect and
+    // fall back to GET /api/jobs?since=…
+    if (env.JOB_HUB) {
+      const job = await env.DB.prepare("SELECT user_id FROM jobs WHERE id = ?").bind(update.jobId).first<{ user_id: string }>();
+      if (job?.user_id) {
+        execCtx?.waitUntil(
+          (async () => {
+            try {
+              const stub = env.JOB_HUB!.get(env.JOB_HUB!.idFromName(job.user_id));
+              await stub.fetch("https://do/notify", { method: "POST", body: raw });
+            } catch {
+              /* D1 write already landed — polling fallback covers it */
+            }
+          })(),
+        );
+      }
     }
   }
 

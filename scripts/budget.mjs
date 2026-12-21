@@ -1,5 +1,5 @@
 // CI budget gate: total gzipped size of the static web payload must stay
-// under 120 KB (performance budget from the Nova spec).
+// under 120 KB (performance budget from the Niva spec).
 import { readFileSync, readdirSync } from "node:fs";
 import { gzipSync } from "node:zlib";
 import { join } from "node:path";

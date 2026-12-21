@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Nova",
+  "productName": "Niva",
   "version": "0.1.0",
-  "identifier": "app.nova.desktop",
+  "identifier": "app.niva.desktop",
   "build": {
     "frontendDist": "../ui-dist"
   },
@@ -11,7 +11,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "Nova",
+        "title": "Niva",
         "width": 1280,
         "height": 800,
         "minWidth": 720,
@@ -34,7 +34,7 @@
       "icons/icon.icns",
       "icons/icon.ico"
     ],
-    "shortDescription": "Nova media client",
+    "shortDescription": "Niva media client",
     "category": "Video"
   }
 }

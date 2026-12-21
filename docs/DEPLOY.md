@@ -1,12 +1,12 @@
-# Deploying Nova
+# Deploying Niva
 
 From zero to a live Worker with working click-auth in about 10 minutes.
 
 ## 0. Prerequisites
 
 - Node.js 20+
-- A Cloudflare account (free plan works: Workers, D1, R2 free tiers all suffice)
-- A Google account and a GitHub account (for OAuth apps)
+- A Cloudflare account (free plan works: Workers + D1 free tiers suffice; no R2 and no payment method needed)
+- A Google account (OAuth sign-in **and** the Drive that stores your media) and a GitHub account (OAuth + job runners)
 
 ## 1. One-command deploy
 
@@ -15,11 +15,11 @@ npm run go        # same as: node scripts/deploy.mjs  /  bash bootstrap/setup.sh
 ```
 
 No prompts. Idempotent. It: installs deps, logs in via `wrangler login` (or uses
-`CLOUDFLARE_API_TOKEN`), creates D1 `nova-db` + R2 `nova-media`, applies all
+`CLOUDFLARE_API_TOKEN`), creates D1 `niva-db`, applies all
 migrations, deploys, creates `JWT_SECRET` / `STREAM_HMAC_SECRET` /
 `INTERNAL_HMAC_SECRET` **once** (re-runs keep them, so nobody is logged out),
 sets the `github_repo` var from your git remote, and — if the GitHub CLI is
-logged in (`gh auth login`) — writes `NOVA_WORKER_URL` and `INTERNAL_HMAC_SECRET`
+logged in (`gh auth login`) — writes `NIVA_WORKER_URL` and `INTERNAL_HMAC_SECRET`
 into your repo's Actions secrets so job runners work with zero copy-paste.
 
 Optional inputs go in a git-ignored `.env.deploy` (see
@@ -35,11 +35,17 @@ subdomain once (dashboard → Workers & Pages); the script tells you if so.
 
 1. <https://console.cloud.google.com/apis/credentials> → **Create credentials →
    OAuth client ID → Web application**.
-2. Authorized redirect URI (exactly):
+2. Authorized redirect URIs (exactly, add **both**):
 
    ```
    https://<your-worker>.workers.dev/auth/google/callback
+   https://<your-worker>.workers.dev/auth/drive/callback
    ```
+
+   Also enable the **Google Drive API** (APIs & Services → Library) and, under
+   *OAuth consent screen*, click **Publish app** (status "In production").
+   In "Testing" status Google expires the Drive login every 7 days. `drive.file`
+   is a non-sensitive scope, so no Google verification is required.
 
 3. Copy the client ID + secret:
 
@@ -66,6 +72,20 @@ subdomain once (dashboard → Workers & Pages); the script tells you if so.
    npx wrangler secret put GITHUB_CLIENT_SECRET
    ```
 
+### Connect Google Drive (storage)
+
+Media is stored in, and streamed from, **your** Google Drive.
+
+1. Open your site and sign in. The first account that ever signs in is the library
+   owner (or set `ADMIN_EMAIL` in `.env.deploy` and re-run `npm run go`).
+2. Open `https://<your-worker>.workers.dev/auth/drive` (the site also shows a
+   "Connect Google Drive storage" notice to the owner) and allow access.
+3. Done. Niva creates a "Niva Media" folder and can only see files it created itself
+   (`drive.file` scope). The login is stored AES-GCM-encrypted in D1.
+
+Revoke any time at <https://myaccount.google.com/permissions>. If `JWT_SECRET`
+is ever rotated, reconnect once (the stored login is encrypted with it).
+
 Each `wrangler secret put` redeploys the Worker version automatically — no extra
 step needed.
 
@@ -91,22 +111,18 @@ The Worker dispatches jobs to your GitHub repository via
    npx wrangler secret put GHA_TOKEN
    ```
 
-   and set the `github_repo` var in `backend/wrangler.jsonc` to `owner/name`
-   (bootstrap does this if you answered its prompt).
+   (`github_repo` is set automatically by `npm run go`).
 
 2. Add repository secrets (**Settings → Secrets and variables → Actions**):
 
    | Secret | Value |
    | --- | --- |
-   | `NOVA_WORKER_URL` | set automatically by `npm run go` when `gh` is logged in |
+   | `NIVA_WORKER_URL` | set automatically by `npm run go` when `gh` is logged in |
    | `INTERNAL_HMAC_SECRET` | set automatically by `npm run go` when `gh` is logged in |
-   | `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY` | Cloudflare dashboard → R2 → Manage API tokens |
-   | `R2_S3_ENDPOINT` | `https://<account_id>.r2.cloudflarestorage.com` |
    | `GROQ_API_KEY` | <https://console.groq.com> (ASR + translation) |
-   | `DRIVE_RCLONE_CONFIG` | optional rclone config text for the Drive mirror |
 
 3. Test: in the web app, **Search → Acquire** on a release. Watch the Jobs page —
-   the runner reports each stage (`acquire → transcribe → mirror → finalize`) live
+   the runner reports each stage (`acquire → transcribe → upload to Drive → finalize`) live
    over WebSocket.
 
 ## 5. Secrets reference
@@ -114,10 +130,11 @@ The Worker dispatches jobs to your GitHub repository via
 | Secret | Set by | Purpose |
 | --- | --- | --- |
 | `JWT_SECRET` | bootstrap | HS256 access tokens (15 min) |
-| `STREAM_HMAC_SECRET` | bootstrap | R2 stream tokens (1 h, per file) |
+| `STREAM_HMAC_SECRET` | bootstrap | stream tokens (1 h, per file) |
 | `INTERNAL_HMAC_SECRET` | bootstrap | runner → worker callbacks |
 | `GOOGLE_CLIENT_ID/SECRET` | you | OAuth |
 | `GITHUB_CLIENT_ID/SECRET` | you | OAuth |
+| `ADMIN_EMAIL` | you (optional) | library owner who may connect Drive (default: first user) |
 | `GHA_TOKEN` | you | `repository_dispatch` to runners |
 
 None of these are ever exposed to clients.
@@ -135,11 +152,11 @@ Add one repository secret and every push to `main` deploys for you
 (`.github/workflows/deploy.yml`):
 
 1. Create an API token: <https://dash.cloudflare.com/profile/api-tokens> →
-   **Create Token → Edit Cloudflare Workers** template (includes D1 + R2 edit
+   **Create Token → Edit Cloudflare Workers** template (includes D1 edit
    permissions). Scope it to your account.
 2. Repository → Settings → Secrets and variables → Actions →
    `New repository secret`: `CLOUDFLARE_API_TOKEN`.
-3. Push to `main`. The workflow creates D1 + R2 when missing, applies
+3. Push to `main`. The workflow creates D1 when missing, applies
    migrations, deploys, syncs secrets and posts the workers.dev URL + the
    OAuth redirect URIs to the run summary.
 
@@ -156,12 +173,12 @@ Tag a version to publish build outputs as release assets
 
 ```bash
 git tag v0.1.0 && git push origin v0.1.0
-# → release assets: nova-worker-bundle.zip, nova-website.zip, nova-api-contract.zip
+# → release assets: niva-worker-bundle.zip, niva-website.zip, niva-api-contract.zip
 ```
 
 ## 7. Custom domain (optional)
 
-Cloudflare dashboard → Workers → nova → Settings → Domains & Routes → add your
+Cloudflare dashboard → Workers → niva → Settings → Domains & Routes → add your
 domain. The Worker serves the website and API from any attached domain with no
 config changes (all origins are derived from the request URL).
 
@@ -170,6 +187,5 @@ config changes (all origins are derived from the request URL).
 ```bash
 cd backend
 npx wrangler delete                 # remove the Worker
-npx wrangler d1 delete nova-db
-npx wrangler r2 bucket delete nova-media
+npx wrangler d1 delete niva-db
 ```

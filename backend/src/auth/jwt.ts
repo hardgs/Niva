@@ -2,8 +2,8 @@
 
 import { b64u, b64uDecode, dec, enc } from "../util";
 
-const ISSUER = "nova";
-const AUDIENCE = "nova-api";
+const ISSUER = "niva";
+const AUDIENCE = "niva-api";
 
 export interface JwtPayload {
   sub: string;

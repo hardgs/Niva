@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Idempotent Cloudflare provisioning for CI deploys.
 //
-// Creates the D1 database (nova-db) and R2 bucket (nova-media) if they do not
+// Creates the D1 database (niva-db) if it does not
 // exist yet and writes the D1 id into backend/wrangler.jsonc. Authentication
 // is handled entirely by wrangler: set CLOUDFLARE_API_TOKEN and (optionally)
 // CLOUDFLARE_ACCOUNT_ID — nothing else to configure.
@@ -33,7 +33,7 @@ function wrangler(args, { allowFail = false } = {}) {
 
 function dbIdFrom(json) {
   const arr = Array.isArray(json) ? json : (json?.databases ?? []);
-  const db = arr.find((d) => (d.name ?? d.database_name) === "nova-db");
+  const db = arr.find((d) => (d.name ?? d.database_name) === "niva-db");
   return db?.uuid ?? db?.database_id ?? "";
 }
 
@@ -41,14 +41,14 @@ function dbIdFrom(json) {
 let d1Id = "";
 try {
   d1Id = dbIdFrom(JSON.parse(wrangler(["d1", "list", "--json"])));
-  if (d1Id) console.log("found existing D1 database nova-db");
+  if (d1Id) console.log("found existing D1 database niva-db");
 } catch {
   /* list failed — fall through to create */
 }
 
 if (!d1Id) {
-  console.log("creating D1 database nova-db …");
-  const out = wrangler(["d1", "create", "nova-db"], { allowFail: true });
+  console.log("creating D1 database niva-db …");
+  const out = wrangler(["d1", "create", "niva-db"], { allowFail: true });
   d1Id = (out.match(UUID_RE) || [])[0] ?? "";
   if (!d1Id) {
     try {
@@ -58,7 +58,7 @@ if (!d1Id) {
     }
   }
 }
-if (!d1Id) throw new Error("could not create or find the nova-db D1 database");
+if (!d1Id) throw new Error("could not create or find the niva-db D1 database");
 
 const cfg = readFileSync(WRANGLER_JSONC, "utf8");
 if (/REPLACE_WITH_D1_ID/.test(cfg)) {
@@ -66,30 +66,6 @@ if (/REPLACE_WITH_D1_ID/.test(cfg)) {
   console.log(`backend/wrangler.jsonc: database_id = ${d1Id}`);
 } else {
   console.log("backend/wrangler.jsonc already has a database id");
-}
-
-// ---------------------------------------------------------------- R2 ------
-const R2_NAME = "nova-media";
-const hasBucket = () => new RegExp(`\\b${R2_NAME}\\b`).test(wrangler(["r2", "bucket", "list"], { allowFail: true }));
-
-console.log(`ensuring R2 bucket ${R2_NAME} …`);
-if (hasBucket()) {
-  console.log(`R2 bucket ${R2_NAME} already exists`);
-} else {
-  const out = wrangler(["r2", "bucket", "create", R2_NAME], { allowFail: true });
-  // Trust the bucket list, never the create output (it prints "Creating…" even on failure).
-  if (hasBucket()) {
-    console.log(`R2 bucket ${R2_NAME} created`);
-  } else {
-    console.error(out.trim());
-    const notEnabled = /10042|enable R2|not enabled|purchase/i.test(out);
-    throw new Error(
-      notEnabled
-        ? "R2 is not enabled on this Cloudflare account. One-time step: open https://dash.cloudflare.com → R2 Object Storage → Get started " +
-            "(the free plan needs a payment method on file; the free tier of 10 GB is not charged). Then run `npm run go` again."
-        : `could not create the R2 bucket ${R2_NAME} — see the error above (token needs R2 edit permission).`,
-    );
-  }
 }
 
 console.log("provision done");

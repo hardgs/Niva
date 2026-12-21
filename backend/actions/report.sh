@@ -3,7 +3,7 @@
 #
 # usage: report.sh <job_id> <stage> <status> <progress> <detail> [error]
 #
-# Requires env: NOVA_WORKER_URL, NOVA_INTERNAL_SECRET
+# Requires env: NIVA_WORKER_URL, NIVA_INTERNAL_SECRET
 set -euo pipefail
 
 JOB_ID="$1"; STAGE="$2"; STATUS="$3"; PROGRESS="$4"; DETAIL="$5"; ERROR="${6:-}"
@@ -14,11 +14,11 @@ BODY=$(jq -n \
   '{jobId:$j, stage:$s, status:$st, progress:$p, detail:$d, error:$e}')
 
 SIG=$(printf '%s' "$BODY" \
-  | openssl dgst -sha256 -hmac "$NOVA_INTERNAL_SECRET" -binary \
+  | openssl dgst -sha256 -hmac "$NIVA_INTERNAL_SECRET" -binary \
   | openssl base64 -A | tr '+/' '-_' | tr -d '=')
 
-curl -fsS -X POST "$NOVA_WORKER_URL/internal/job-update" \
+curl -fsS -X POST "$NIVA_WORKER_URL/internal/job-update" \
   -H "content-type: application/json" \
-  -H "x-nova-signature: $SIG" \
+  -H "x-niva-signature: $SIG" \
   -d "$BODY" > /dev/null
 echo "reported: $STAGE/$STATUS $PROGRESS $DETAIL"

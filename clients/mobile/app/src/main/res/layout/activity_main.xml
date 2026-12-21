@@ -13,8 +13,8 @@
         android:importantForAutofill="no"
         android:inputType="textUri"
         android:singleLine="true"
-        android:textColor="@color/nova_text"
-        android:textColorHint="@color/nova_muted" />
+        android:textColor="@color/niva_text"
+        android:textColorHint="@color/niva_muted" />
 
     <LinearLayout
         android:layout_width="match_parent"
@@ -66,6 +66,6 @@
         android:layout_width="match_parent"
         android:layout_height="match_parent"
         android:layout_marginTop="16dp"
-        android:divider="@color/nova_panel"
+        android:divider="@color/niva_panel"
         android:dividerHeight="1dp" />
 </LinearLayout>

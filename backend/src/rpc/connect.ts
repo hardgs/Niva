@@ -1,6 +1,6 @@
 // Connect-JSON unary dispatcher (https://connectrpc.com).
 //
-// Every RPC is POST /nova.v1.Api/<Method> with a JSON body and the
+// Every RPC is POST /niva.v1.Api/<Method> with a JSON body and the
 // connect-protocol-version header. Errors follow the Connect error schema
 // with the standard HTTP status mapping — so a real Connect client
 // (typescript-go-swift) can talk to this Worker unchanged, and `buf generate`
@@ -11,7 +11,7 @@ import { ConnectError, connectErrorResponse, json, withCors } from "../http";
 import { requireUser } from "../auth/session";
 import type { JwtPayload } from "../auth/jwt";
 
-const SERVICE_PREFIX = "/nova.v1.Api/";
+const SERVICE_PREFIX = "/niva.v1.Api/";
 
 // Session claims carried into every RPC handler.
 export type SessionPayload = Pick<JwtPayload, "sub" | "email" | "name">;
@@ -46,7 +46,7 @@ export async function handleConnect(
   }
   const handler = registry.get(method);
   if (!handler) {
-    return withCors(connectErrorResponse("unimplemented", `unknown method nova.v1.Api/${method}`));
+    return withCors(connectErrorResponse("unimplemented", `unknown method niva.v1.Api/${method}`));
   }
   if (req.method !== "POST") {
     return withCors(connectErrorResponse("unimplemented", "Connect unary requires POST"));

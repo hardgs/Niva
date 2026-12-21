@@ -379,7 +379,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "nova-core"
+name = "niva-core"
 version = "0.1.0"
 dependencies = [
  "base64",

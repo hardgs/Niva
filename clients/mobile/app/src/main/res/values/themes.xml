@@ -1,9 +1,16 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- v5 redesign: Material3 dark theme on the Niva "Cinema" palette. -->
 <resources>
-    <style name="Theme.Nova" parent="Theme.Material3.Dark.NoActionBar">
-        <item name="colorPrimary">@color/nova_accent</item>
-        <item name="colorOnPrimary">#0B0F19</item>
-        <item name="android:statusBarColor">@color/nova_bg</item>
-        <item name="android:windowBackground">@color/nova_bg</item>
+    <style name="Theme.Niva" parent="Theme.Material3.Dark.NoActionBar">
+        <item name="colorPrimary">@color/niva_accent</item>
+        <item name="colorOnPrimary">@color/niva_on_accent</item>
+        <item name="colorSecondary">@color/niva_accent_2</item>
+        <item name="colorSurface">@color/niva_panel</item>
+        <item name="colorSurfaceContainer">@color/niva_panel_2</item>
+        <item name="colorOutline">@color/niva_line</item>
+        <item name="android:colorBackground">@color/niva_bg</item>
+        <item name="android:statusBarColor">@color/niva_bg</item>
+        <item name="android:navigationBarColor">@color/niva_bg_soft</item>
+        <item name="android:windowBackground">@color/niva_bg</item>
     </style>
 </resources>

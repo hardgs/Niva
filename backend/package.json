@@ -1,9 +1,9 @@
 {
-  "name": "@nova/backend",
+  "name": "@niva/backend",
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "Nova control plane \u2014 Cloudflare Worker: auth, Connect-JSON RPC, D1, R2 streaming, WebSocket job hub.",
+  "description": "Niva control plane \u2014 Cloudflare Worker: auth, Connect-JSON RPC, D1, Google Drive streaming, WebSocket job hub.",
   "scripts": {
     "sync:ui": "node scripts/sync-ui.mjs",
     "dev": "npm run sync:ui && wrangler dev",
