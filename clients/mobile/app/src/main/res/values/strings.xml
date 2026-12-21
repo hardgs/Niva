@@ -8,7 +8,6 @@
     <string name="sign_in_github">Sign in with GitHub</string>
     <string name="refresh">Refresh library</string>
     <string name="logout">Log out</string>
-</resources>
 
     <!-- UPDATE 1e i18n scaffold — externalized user-visible strings (English-only at launch). -->
     <string name="nav_library">Library</string>
@@ -31,3 +30,4 @@
     <string name="wifi_only">Wi-Fi only downloads</string>
     <string name="offline_banner">You are offline — downloads still play.</string>
     <string name="error_id_prefix">Something went wrong. Error ID:</string>
+</resources>

@@ -37,6 +37,7 @@ SELECT
   CASE WHEN duration_seconds > 0 THEN MIN(position_seconds / duration_seconds, 1) ELSE 0 END,
   updated_at, updated_at
 FROM watch_history
+WHERE true  -- SQLite needs WHERE here, or ON CONFLICT is a syntax error
 ON CONFLICT (profile_id, title_id, season_key, episode_key) DO UPDATE SET
   position_seconds = MAX(watch_history_new.position_seconds, excluded.position_seconds),
   updated_at = MAX(watch_history_new.updated_at, excluded.updated_at);
