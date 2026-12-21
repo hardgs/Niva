@@ -5,9 +5,11 @@ Runners hold NO Google credentials. They ask the Worker for a ~1 h Drive access
 token (POST /internal/drive-session, HMAC-signed with INTERNAL_HMAC_SECRET) and
 talk to the Drive API directly.
 
-  upload   --file PATH [--name NAME]
+  upload   --file PATH [--name NAME] [--folder NAME]
            resumable chunked upload into the "Niva Media" folder (replaces a file
            with the same name); prints one JSON line {"name","driveId","size"}.
+           UPDATE 13: --folder also creates/reuses a per-title subfolder and
+           uploads there ("Niva Media/<Movie (2020) · Release>/").
   download --title-id ID --out DIR [--ext mp4,mkv,m4v,webm]
            downloads a title's media files that were previously uploaded.
 
@@ -108,27 +110,49 @@ def _open(req, retries=6):
 
 # ---------------------------------------------------------------- upload
 
-def find_existing(sess: Session, name: str):
-    q = f"name = '{q_escape(name)}' and '{sess.folder_id}' in parents and trashed = false"
+def find_existing(sess: Session, name: str, parent_id: str):
+    q = f"name = '{q_escape(name)}' and '{parent_id}' in parents and trashed = false"
     url = f"{DRIVE}/files?" + urllib.parse.urlencode({"q": q, "fields": "files(id)", "pageSize": 1})
     with _open(urllib.request.Request(url, headers=sess.auth())) as r:
         files = json.load(r).get("files", [])
     return files[0]["id"] if files else None
 
 
-def upload(sess: Session, path: str, name: str) -> dict:
+def ensure_subfolder(sess: Session, name: str) -> str:
+    """UPDATE 13 — find-or-create a per-title subfolder under the Niva Media
+    root, so every track of one movie lives in one Drive folder."""
+    hit = find_existing(sess, name, sess.folder_id)
+    if hit:
+        return hit
+    meta = {
+        "name": name,
+        "mimeType": "application/vnd.google-apps.folder",
+        "parents": [sess.folder_id],
+    }
+    req = urllib.request.Request(
+        f"{DRIVE}/files?fields=id",
+        data=json.dumps(meta).encode(),
+        method="POST",
+        headers={**sess.auth(), "content-type": "application/json; charset=UTF-8"},
+    )
+    with _open(req) as r:
+        return json.load(r)["id"]
+
+
+def upload(sess: Session, path: str, name: str, folder: str = "") -> dict:
     total = os.path.getsize(path)
     mime = mimetypes.guess_type(name)[0] or "application/octet-stream"
     if name.lower().endswith(".srt"):
         mime = "application/x-subrip"
-    existing = find_existing(sess, name)
+    parent_id = ensure_subfolder(sess, folder) if folder else sess.folder_id
+    existing = find_existing(sess, name, parent_id)
 
     if existing:
         url = f"{UPLOAD}/{existing}?uploadType=resumable&supportsAllDrives=true"
         meta, method = {"name": name}, "PATCH"
     else:
         url = f"{UPLOAD}?uploadType=resumable&supportsAllDrives=true"
-        meta, method = {"name": name, "parents": [sess.folder_id]}, "POST"
+        meta, method = {"name": name, "parents": [parent_id]}, "POST"
 
     init = urllib.request.Request(
         url,
@@ -148,7 +172,7 @@ def upload(sess: Session, path: str, name: str) -> dict:
         req = urllib.request.Request(session_url, data=b"", method="PUT", headers={**sess.auth(), "content-length": "0"})
         with _open(req) as r:
             data = json.load(r)
-        return {"name": name, "driveId": data["id"], "size": 0}
+        return {"name": name, "driveId": data["id"], "size": 0, "folder": folder}
 
     result = None
     with open(path, "rb") as fh:
@@ -177,7 +201,7 @@ def upload(sess: Session, path: str, name: str) -> dict:
             print(f"  uploaded {end + 1}/{total} bytes ({(end + 1) * 100 // total}%)", file=sys.stderr, flush=True)
     if not result:
         raise SystemExit("upload finished without a file id")
-    return {"name": name, "driveId": result["id"], "size": total}
+    return {"name": name, "driveId": result["id"], "size": total, "folder": folder}
 
 
 # ---------------------------------------------------------------- download
@@ -210,6 +234,7 @@ def main(argv=None) -> int:
     up = sub.add_parser("upload")
     up.add_argument("--file", required=True)
     up.add_argument("--name")
+    up.add_argument("--folder", default="", help="per-title subfolder under the Niva Media root (UPDATE 13)")
     dl = sub.add_parser("download")
     dl.add_argument("--title-id", required=True)
     dl.add_argument("--out", required=True)
@@ -222,7 +247,7 @@ def main(argv=None) -> int:
 
     if args.cmd == "upload":
         sess = Session(worker, secret)
-        print(json.dumps(upload(sess, args.file, args.name or os.path.basename(args.file))))
+        print(json.dumps(upload(sess, args.file, args.name or os.path.basename(args.file), args.folder)))
     else:
         sess = Session(worker, secret, args.title_id)
         files = download(sess, args.title_id, args.out, {e.strip().lower() for e in args.ext.split(",")})

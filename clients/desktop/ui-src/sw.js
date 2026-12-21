@@ -4,7 +4,7 @@
 //  - Cache-first for /stream/* ONLY on 200 full-file reads of a downloaded
 //    title (the download flow adds &dl=1); range requests never cache.
 //  - Never cache: auth, refresh, RPC POSTs, WS, internal endpoints.
-const VERSION = "niva-static-v9"; // v9: login form no longer enforces password length policy
+const VERSION = "niva-static-v10"; // v10: UPDATE 13 track menus in the player (audio/subtitle selects + per-track links)
 const CORE = [
   "/",
   "/index.html",

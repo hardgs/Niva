@@ -74,6 +74,24 @@ function parseReleases(raw: unknown): ReleaseJSON[] {
   }
 }
 
+export interface TrackJSON {
+  /** UPDATE 13 — one extracted track file (stream copy, no transcode). */
+  kind: "video" | "audio" | "subtitle";
+  /** absolute stream index in the source container */
+  index: number;
+  /** 0-based ordinal among streams of the same kind (v00 / a01 / s02) */
+  ordinal: number;
+  codec: string;
+  language: string;
+  title: string;
+  /** file name inside the per-title Drive folder ("" when extraction was skipped) */
+  file: string;
+  size: number;
+  /** browser-playable container/codec pair (audio -> PWA, everything -> native) */
+  web: boolean;
+  note?: string;
+}
+
 export interface ReleaseJSON {
   releaseName: string;
   source: string;
@@ -86,6 +104,8 @@ export interface ReleaseJSON {
   file?: string;
   hasSubtitle?: boolean;
   runtimeMinutes?: number;
+  /** UPDATE 13 — per-track exports (every track gets its own Drive file+link) */
+  tracks?: TrackJSON[];
 }
 
 function toTitleJSON(row: Record<string, unknown>) {
@@ -148,6 +168,25 @@ function toReleaseJSON(r: CandidateRelease): ReleaseJSON {
     score: r.score,
     reasons: r.reasons,
   };
+}
+
+/** UPDATE 13 — which files a release exposes to GetStreamToken: the muxed
+ * media file, the sidecars the runner stores next to it (<base>.srt /
+ * <base>.orig.srt / <base>.transcript.jsonl — the pre-v8 stem check never
+ * matched "Movie.2021.srt" against "Movie.2021.mp4" and silently rejected
+ * every sidecar), and every per-track export listed in `tracks` (video-only /
+ * audio-only / subtitle-only files). Exported so the rule is unit-testable. */
+export function releaseHasFile(releases: ReleaseJSON[], file: string): boolean {
+  const lower = file.toLowerCase();
+  const sidecar = lower.endsWith(".srt") || lower.endsWith(".vtt") || lower.endsWith(".ass") || lower.endsWith(".jsonl");
+  return releases.some((r) => {
+    if (r.file === file) return true;
+    if (r.file && sidecar) {
+      const stem = r.file.slice(0, r.file.lastIndexOf("."));
+      if (stem && file.startsWith(stem + ".")) return true;
+    }
+    return (r.tracks ?? []).some((t) => t.file === file);
+  });
 }
 
 // ---------------------------------------------------------------- helpers
@@ -243,14 +282,12 @@ function registerApiRoutes(): void {
     if (!title) throw new ConnectError("not_found", "title not found");
     const releases = parseReleases(title.releases);
 
-    // A media file must be a finalized release. A subtitle file (.srt/.vtt) is
-    // allowed when it derives from a ready release: the runner stores subtitles
-    // right next to the media (`Movie.2021.mp4` + `Movie.2021.srt`).
-    const lower = file.toLowerCase();
-    const isSubtitle = lower.endsWith(".srt") || lower.endsWith(".vtt");
-    const base = isSubtitle ? file.slice(0, file.lastIndexOf(".")) : file;
-    const rel = releases.find((r) => r.file === base || r.file === file);
-    if (!rel) throw new ConnectError("invalid_argument", "file is not available for this title yet");
+    // A media file must be a finalized release. A subtitle file (.srt/.vtt)
+    // is allowed when it derives from a ready release: the runner stores
+    // subtitles right next to the media (`Movie.2021.mp4` + `Movie.2021.srt`).
+    // UPDATE 13: any file listed in a release's `tracks` (the extracted
+    // per-track exports — video / audio / subtitle files) is streamable too.
+    if (!releaseHasFile(releases, file)) throw new ConnectError("invalid_argument", "file is not available for this title yet");
 
     const signed = await signStreamToken(c.env, titleId, file, c.user.id);
     return {

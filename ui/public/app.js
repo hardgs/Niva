@@ -36,6 +36,8 @@
     activeProfile: localStorage.getItem(PROFILE_KEY) || "",
     favorites: {},
     watchlist: {},
+    wanted: {},   // v10: catalog watchlist keyed by IMDb id ("My list")
+    catalog: [],  // v10: cached BrowseCatalog items (flat) for "more like this"
     progress: {},
     jobs: [],
     playerSettings: {},
@@ -172,7 +174,7 @@
   }
 
   // ---- resilient network: timeout, retry, short memory cache, offline copy ----
-  var READS = /^(List(?!Notifications)|Get(?!StreamToken)|Search|Suggest)/;
+  var READS = /^(List(?!Notifications)|Get(?!StreamToken)|Search|Suggest|Browse)/;
   var REST_READS = /^\/api\/(discover|family\/row|incoming|calendar)/;
   var mem = new Map(); // key -> { at, p }
   var refreshing = null;
@@ -834,18 +836,26 @@
       sideNav2.append(a);
     });
     var sideFoot = h("div", { class: "side-foot" });
-    var profBtn = h("button", {
-      class: "side-profile",
-      "aria-haspopup": "dialog",
-      onclick: function () { openProfileMenu(profBtn); },
-    });
-    var avSmall = h("span", { class: "avatar", "aria-hidden": "true" });
-    if (state.user && state.user.avatar_url) avSmall.append(h("img", { src: state.user.avatar_url, alt: "" }));
-    else avSmall.append(document.createTextNode(initials(state.user ? state.user.name : "?")));
-    profBtn.append(avSmall, h("span", { class: "who" },
-      h("b", null, state.user ? state.user.name : ""),
-      h("span", null, state.user ? state.user.email : "")));
-    sideFoot.append(profBtn);
+    if (state.user) {
+      var profBtn = h("button", {
+        class: "side-profile",
+        "aria-haspopup": "dialog",
+        onclick: function () { openProfileMenu(profBtn); },
+      });
+      var avSmall = h("span", { class: "avatar", "aria-hidden": "true" });
+      if (state.user && state.user.avatar_url) avSmall.append(h("img", { src: state.user.avatar_url, alt: "" }));
+      else avSmall.append(document.createTextNode(initials(state.user ? state.user.name : "?")));
+      profBtn.append(avSmall, h("span", { class: "who" },
+        h("b", null, state.user ? state.user.name : ""),
+        h("span", null, state.user ? state.user.email : "")));
+      sideFoot.append(profBtn);
+    } else {
+      // Signed out (landing): the empty profile button had no accessible name
+      // and nothing to open — offer sign-in instead.
+      sideFoot.append(h("a", { class: "side-profile", href: "#/auth" },
+        h("span", { class: "avatar", "aria-hidden": "true" }, window.icon ? window.icon("user") : "?"),
+        h("span", { class: "who" }, h("b", null, t("landing_signin_cta", "Sign in below")))));
+    }
     var brand = h("a", { class: "sidebar-brand", href: "#/home" },
       (function () { var m = h("span", { class: "brand-mark", "aria-hidden": "true" }); if (window.icon) m.append(window.icon("spark")); return m; })(),
       h("span", null, "Niva"));
@@ -916,11 +926,11 @@
   // ------------------------------------------------------------------ landing
 
   function passwordCard() {
-    var user = h("input", { type: "text", autocomplete: "username", required: "" });
+    var user = h("input", { type: "text", id: "niva-user", autocomplete: "username", required: "" });
     // No minlength here on purpose (v7): the login screen only verifies the
     // password, it never enforces the 10-128 set-password policy — length
     // rules belong to account creation only.
-    var pass = h("input", { type: "password", autocomplete: "current-password", required: "" });
+    var pass = h("input", { type: "password", id: "niva-pass", autocomplete: "current-password", required: "" });
     var msg = h("p", { class: "muted small", role: "alert" });
     async function send(kind) {
       msg.textContent = "";
@@ -936,8 +946,8 @@
     return h("form", { class: "card", style: "max-width:420px;margin:1.5rem auto",
       onsubmit: function (ev) { ev.preventDefault(); send("login"); } },
       h("h2", null, "Sign in with a username"),
-      h("div", { class: "field" }, h("label", null, "Username"), user),
-      h("div", { class: "field" }, h("label", null, "Password"), pass),
+      h("div", { class: "field" }, h("label", { for: "niva-user" }, "Username"), user),
+      h("div", { class: "field" }, h("label", { for: "niva-pass" }, "Password"), pass),
       btn("Sign in", "user", { class: "btn btn-primary", type: "submit" }), " ",
       btn("Create account", "plus", { class: "btn btn-ghost", type: "button", onclick: function () { send("signup"); } }),
       msg);
@@ -1034,6 +1044,10 @@
       route();
       return;
     }
+    var notice = query && query.get("error") === "sign_in_first"
+      ? h("div", { class: "card", style: "max-width:520px;margin:1rem auto;border-left:4px solid var(--accent)" },
+          h("p", { style: "margin:0" }, t("sign_in_first", "Sign in first — then you can connect Google Drive and GitHub from Settings.")))
+      : null;
     var card = h(
       "div",
       { class: "card", style: "max-width:520px;margin:3rem auto;text-align:center" },
@@ -1046,7 +1060,7 @@
       ),
     );
     card.append(passwordCard());
-    shell(card, "auth");
+    shell(notice ? h("div", null, notice, card) : card, "auth");
   }
 
   // ------------------------------------------------------------------ library (UPDATE 2d rows + 2g progress bars)
@@ -1081,22 +1095,28 @@
     return bar;
   }
 
-  /** Shared home/library data loader: titles + favorites + watchlist +
-   *  home rows (continue watching / watch next / recently watched) in
-   *  parallel, then the optional personalized + family rows. */
+  /** Shared home/library data loader: catalog rows (IMDb-driven — the library
+   *  is the whole IMDb universe, not just downloaded files) + local titles +
+   *  favorites + watchlist + wanted + home rows in parallel, then the
+   *  optional personalized + family rows. */
   async function loadLibraryData(seq) {
     var results = await Promise.all([
+      rpc("BrowseCatalog", { profileId: state.activeProfile }),
       rpc("ListTitles", { limit: 200 }),
       rpc("ListFavorites", { profileId: state.activeProfile }),
       rpc("ListWatchlist", { profileId: state.activeProfile }),
+      rpc("ListWanted", {}),
       rpc("ListHomeRows", { profileId: state.activeProfile }),
     ]);
-    var titles = results[0].titles || [];
+    state.catalog = ((results[0].rows || [])).reduce(function (acc, r) { return acc.concat(r.items || []); }, []);
+    state.wanted = {};
+    (results[4].items || []).forEach(function (w) { if (w.imdbId) state.wanted[w.imdbId] = w; });
+    var titles = results[1].titles || [];
     state.favorites = {};
-    (results[1].favorites || []).forEach(function (f) { state.favorites[f.titleId] = true; });
+    (results[2].favorites || []).forEach(function (f) { state.favorites[f.titleId] = true; });
     state.watchlist = {};
-    (results[2].items || []).forEach(function (w) { state.watchlist[w.titleId] = true; });
-    var rows = results[3] || {};
+    (results[3].items || []).forEach(function (w) { state.watchlist[w.titleId] = true; });
+    var rows = results[5] || {};
     (rows.continueWatching || []).concat(rows.watchNext || []).concat(rows.recentlyWatched || []).forEach(function (c) {
       state.progress[c.titleId] = { progressFraction: c.progressFraction, manual: false, positionSeconds: c.positionSeconds, durationSeconds: c.durationSeconds, season: c.season, episode: c.episode, watchCount: c.watchCount };
     });
@@ -1114,7 +1134,7 @@
       history: more[2].items || [],
     };
     if (seq !== undefined && seq !== state.routeSeq) return null;
-    return { titles: titles, rows: rows, extra: extra };
+    return { catalogRows: results[0].rows || [], titles: titles, rows: rows, extra: extra };
   }
 
   function favoriteTiles(titles) {
@@ -1124,9 +1144,361 @@
     return titles.filter(function (tt) { return state.watchlist[tt.id]; });
   }
 
-  // ------------------------------------------------------------- home (v5)
+  // ------------------------------------------------------------- catalog (v10)
 
-  /** Cinematic home: featured hero + content shelves. */
+  /** Poster artwork box for a catalog item (IMDb image, with initials fallback). */
+  function catalogArt(item, variant) {
+    var box = h("div", { class: "art " + (variant || "art-poster") });
+    if (item.poster || item.posterFull) box.append(h("img", { src: item.poster || item.posterFull, alt: "", loading: "lazy" }));
+    else box.append(h("span", { class: "art-initial" }, initials(item.title)));
+    return box;
+  }
+
+  /** Vitrin hero for a catalog item: big artwork, chips, Play + Details. */
+  function catalogHero(item) {
+    var meta = h("div", { class: "fh-meta" });
+    if (item.year) meta.append(chip(String(item.year)));
+    meta.append(chip(item.kind === "series" ? t("kind_series", "Series") : t("kind_movie", "Movie")));
+    if (item.stars) meta.append(chip(item.stars.split(",")[0] || "", ""));
+    meta.append(chip(t("vitrin_badge", "Vitrin"), "accent"));
+    return h("section", { class: "feature-hero", "aria-label": item.title },
+      catalogArt(Object.assign({}, item, { posterUrl: item.posterFull || item.poster }), "art-backdrop art-wide"),
+      h("div", { class: "hero-overlay" },
+        meta,
+        h("h2", { class: "fh-title" }, item.title + (item.year ? "  (" + item.year + ")" : "")),
+        h("div", { class: "fh-actions" },
+          btn(t("play"), "play", {
+            class: "btn btn-primary btn-large",
+            onclick: function () { location.hash = "#/catalog/" + item.imdbId; },
+          }),
+          btn(t("details", "Details"), "info", {
+            class: "btn btn-ghost",
+            onclick: function () { location.hash = "#/catalog/" + item.imdbId; },
+          }))));
+  }
+
+  /** Horizontal shelf of catalog tiles from a BrowseCatalog row. */
+  function catalogShelf(row) {
+    if (!row || !row.items || !row.items.length) return null;
+    var head = h("div", { class: "shelf-head" },
+      h("h2", null, row.id === "vitrin" ? t("vitrin", "Vitrin") : row.title),
+      h("span", { class: "muted small" }, "IMDb"));
+    var tiles = h("div", { class: "row-scroll", role: "list" });
+    row.items.forEach(function (item) {
+      var wrap = h("div", { role: "listitem" });
+      wrap.append(catalogTile(item));
+      tiles.append(wrap);
+    });
+    return h("section", { class: "shelf", "aria-label": row.title }, head, tiles);
+  }
+
+  /** Poster card for a catalog item → Netflix-style details page. */
+  function catalogTile(item) {
+    var meta = h("div", { class: "tile-meta" });
+    if (item.year) meta.append(chip(String(item.year)));
+    meta.append(chip(item.kind === "series" ? t("kind_series", "Series") : t("kind_movie", "Movie"), "accent"));
+    if (state.wanted[item.imdbId]) meta.append(chip(t("my_list", "My list"), "ok", "check"));
+    return h("article", { class: "tile tile-slim" },
+      // The poster is decorative (aria-hidden): screen-reader users navigate
+      // via the title text and the Details button below.
+      (function () {
+        var art = catalogArt(item);
+        art.setAttribute("aria-hidden", "true");
+        art.style.cursor = "pointer";
+        art.addEventListener("click", function () { location.hash = "#/catalog/" + item.imdbId; });
+        return art;
+      })(),
+      h("div", { class: "tile-body" },
+        h("div", { class: "tile-title", style: "cursor:pointer", onclick: function () { location.hash = "#/catalog/" + item.imdbId; } }, item.title),
+        meta),
+      h("div", { class: "tile-actions" },
+        btn(t("details", "Details"), "info", { class: "btn btn-ghost btn-small", onclick: function () { location.hash = "#/catalog/" + item.imdbId; } }),
+        item.kind === "series"
+          ? null
+          : btn(t("play"), "play", { class: "btn btn-primary btn-small", onclick: function () { torrentPicker({ title: item.title, year: item.year, imdbId: item.imdbId, query: item.title + (item.year ? " " + item.year : "") }); } })));
+  }
+
+  /** "My list" tile from ListWanted → catalog page. */
+  function wantedTile(w) {
+    return catalogTile({ imdbId: w.imdbId, title: w.title, year: w.year, kind: "movie", poster: "", posterFull: "" });
+  }
+
+  // ------------------------------------------------------------------ torrent picker
+
+  /** Play-time torrent research (the reverse-Plex flow): when the user wants
+   *  to play a movie or an episode, Niva searches the indexers, ranks the
+   *  releases and the USER picks one. The picked magnet becomes an acquire
+   *  job → GitHub Actions downloads it, extracts every track and mirrors
+   *  everything to Google Drive. */
+  function torrentPicker(opts) {
+    var overlay = h("div", { class: "overlay", role: "presentation" });
+    var card = h("div", { class: "card torrent-modal", role: "dialog", "aria-modal": "true", "aria-label": t("choose_release", "Choose a release") });
+    var closeBtn = btn("", "close", { class: "icon-btn", "aria-label": t("close", "Close"), onclick: function () { overlay.remove(); } });
+    card.append(h("div", { class: "pop-head" },
+      h("h3", { style: "margin:0;flex:1" }, t("choose_release", "Choose a release") + " — " + opts.title),
+      closeBtn));
+    var body = h("div", { class: "row-list", style: "margin-top:.6rem" });
+    card.append(body);
+    overlay.append(card);
+    overlay.addEventListener("click", function (ev) { if (ev.target === overlay) overlay.remove(); });
+    var esc = function (ev) { if (ev.key === "Escape") { overlay.remove(); document.removeEventListener("keydown", esc); } };
+    document.addEventListener("keydown", esc);
+    document.body.append(overlay);
+    closeBtn.focus();
+
+    function startJob(r) {
+      return rpc("StartJob", {
+        kind: "acquire",
+        magnet: r.magnet,
+        releaseName: r.releaseName,
+        titleName: opts.title,
+        year: opts.year || 0,
+        makeSubtitle: true,
+      }).then(function () {
+        overlay.remove();
+        toast(t("job_queued", "Job queued — download, extract and Drive mirror are on the way"), "ok");
+        location.hash = "#/jobs";
+      }).catch(function (err) { toast((err && err.message) || "failed to start job", "error"); });
+    }
+
+    function releasePickRow(r, best) {
+      var reasons = h("div", { class: "tile-meta" });
+      (r.reasons || []).slice(0, 4).forEach(function (x) { reasons.append(chip(x, "accent")); });
+      var scoreBar = h("span", { class: "score-bar", "aria-hidden": "true" });
+      scoreBar.append(h("span", { style: "width:" + Math.round((r.score || 0) * 100) + "%" }));
+      return h("div", { class: "row-item" },
+        h("div", { class: "row-main" },
+          h("div", { class: "row-title" }, (best ? "★ " : "") + r.releaseName),
+          h("div", { class: "tile-meta" },
+            chip(r.source || "?"),
+            chip(fmtBytes(r.sizeBytes)),
+            chip((r.seeders || 0) + " " + t("seeders", "seeders"), (r.seeders || 0) >= 50 ? "ok" : ""),
+            best ? chip(t("best_pick", "Best pick"), "ok") : null),
+          reasons,
+          h("div", { class: "row-sub" }, "score " + (r.score != null ? r.score : "?") + " ", scoreBar)),
+        btn(t("get_this", "Get this"), "download", {
+          class: "btn btn-primary btn-small",
+          onclick: function () { startJob(r); },
+        }));
+    }
+
+    function runSearch(query, retry) {
+      body.replaceChildren(h("p", { class: "muted" }, t("searching_torrents", "Searching indexers for the best release…")));
+      rpc("SearchTitles", { query: query }).then(function (data) {
+        var releases = (data.releases || []).slice();
+        body.replaceChildren();
+        if (!releases.length) {
+          if (!retry) {
+            // Episode queries ("Title s01e02") often miss — retry the bare title.
+            body.append(h("p", { class: "muted" }, t("no_release_for_episode", "No exact release matched — trying the title alone…")));
+            runSearch(opts.title, true);
+            return;
+          }
+          body.append(h("div", { class: "empty" }, t("no_releases_for_title", "No releases matched this title yet — try again later or pick a different release name.")));
+          return;
+        }
+        var best = releases[0];
+        body.append(h("p", { class: "muted small" }, t("picker_hint", "Pick a release — the pipeline downloads it, extracts every track and saves it to your Drive.")));
+        body.append(releasePickRow(best, true));
+        var rest = releases.slice(1, 12);
+        if (rest.length) {
+          body.append(h("div", { class: "shelf-head" }, h("h2", null, t("other_releases", "Other releases"))));
+          rest.forEach(function (r) { body.append(releasePickRow(r, false)); });
+        }
+      }).catch(function (err) {
+        body.replaceChildren(errorBox(err));
+      });
+    }
+    runSearch(opts.query || opts.title, false);
+  }
+
+  // ------------------------------------------------------------------ catalog details
+
+  /** Netflix-style title page for ANY IMDb title — even one without a single
+   *  torrent: backdrop, plot, cast, seasons + episode list (TVMaze), My list,
+   *  and play-time torrent options. */
+  async function renderCatalogDetail(imdbId, seq) {
+    if (!/^tt\d+$/.test(imdbId)) { renderLibrary(seq); return; }
+    var content = h("div", null, h("p", { class: "muted" }, "Loading…"));
+    shell(content, "home");
+    var d;
+    try {
+      d = await rpc("GetCatalogTitle", { imdbId: imdbId });
+    } catch (err) {
+      if (seq !== state.routeSeq) return;
+      content.replaceChildren(errorBox(err));
+      return;
+    }
+    if (seq !== state.routeSeq) return;
+
+    var wanted = !!state.wanted[d.imdbId];
+    var local = d.local || null;
+    var localFile = local && local.readyFile;
+
+    // ---- hero ----
+    var meta = h("div", { class: "fh-meta" });
+    if (d.year) meta.append(chip(String(d.year)));
+    meta.append(chip(d.kind === "series" ? t("kind_series", "Series") : d.kind === "movie" ? t("kind_movie", "Movie") : d.kind, "accent"));
+    if (d.imdbRating) meta.append(chip("IMDb " + Number(d.imdbRating).toFixed(1), "ok"));
+    if (d.runtimeMinutes) meta.append(chip(d.runtimeMinutes + " " + t("min_short", "min")));
+    if (d.mpaa) meta.append(chip(d.mpaa));
+    (d.genres || []).slice(0, 3).forEach(function (g) { meta.append(chip(g)); });
+    if (d.rank) meta.append(chip("IMDb #" + d.rank, ""));
+    if (local && local.releaseCount) meta.append(chip(t("in_library", "In your library"), "ok", "check"));
+
+    var hero = h("section", { class: "feature-hero", "aria-label": d.title },
+      catalogArt(Object.assign({}, d, { name: d.title, posterUrl: d.posterFull || d.poster }), "art-backdrop art-wide"),
+      h("div", { class: "hero-overlay" },
+        h("h1", { class: "fh-title" }, d.title + (d.year ? "  (" + d.year + ")" : "")),
+        meta,
+        d.plot ? h("p", { class: "fh-plot" }, d.plot) : null,
+        d.stars ? h("p", { class: "muted small", style: "margin:.4rem 0 0" }, d.stars) : null));
+
+    // ---- actions ----
+    var listBtn = btn(wanted ? "✓ " + t("my_list", "My list") : t("list_add", "+ My list"), "plus", {
+      class: "btn" + (wanted ? " on" : ""),
+      onclick: async function () {
+        var next = !state.wanted[d.imdbId];
+        try {
+          var r = await rpc("SetWanted", { imdbId: d.imdbId, on: next, title: d.title, year: d.year || 0 });
+          if (r.on) state.wanted[d.imdbId] = { imdbId: d.imdbId, title: d.title, year: d.year || 0 };
+          else delete state.wanted[d.imdbId];
+          listBtn.textContent = r.on ? "✓ " + t("my_list", "My list") : t("list_add", "+ My list");
+          listBtn.classList.toggle("on", r.on);
+          toast(r.on ? t("list_added", "Added to My list ✓") : t("list_removed", "Removed from My list"), "ok");
+        } catch (err) { toast(err.message || "failed", "error"); }
+      },
+    });
+    var actionBar = h("div", { class: "fh-actions", style: "margin-top:1rem" });
+    if (localFile) {
+      actionBar.append(btn(t("play"), "play", {
+        class: "btn btn-primary btn-large",
+        onclick: function () { location.hash = "#/watch/" + local.titleId + "?file=" + encodeURIComponent(localFile); },
+      }));
+    } else {
+      actionBar.append(btn(d.kind === "series" ? t("get_s1e1", "Get S1E1") : t("get", "Get"), "download", {
+        class: "btn btn-primary btn-large",
+        title: t("picker_hint", "Pick a release — the pipeline downloads it, extracts every track and saves it to your Drive."),
+        onclick: function () {
+          torrentPicker({
+            title: d.title,
+            year: d.kind === "series" ? 0 : (d.year || 0),
+            imdbId: d.imdbId,
+            query: d.kind === "series" ? d.title + " s01e01" : d.title + (d.year ? " " + d.year : ""),
+          });
+        },
+      }));
+    }
+    actionBar.append(
+      btn(t("find_torrents", "Find torrents"), "search", {
+        class: "btn btn-ghost",
+        onclick: function () {
+          torrentPicker({ title: d.title, year: d.year || 0, imdbId: d.imdbId, query: d.title + (d.kind === "series" ? "" : d.year ? " " + d.year : "") });
+        },
+      }),
+      listBtn,
+      local ? btn(t("library_page", "Library page"), "info", { class: "btn btn-ghost", onclick: function () { location.hash = "#/title/" + local.titleId; } }) : h("span"));
+
+    // ---- info card ----
+    var infoCard = h("div", { class: "card", style: "margin-top:1rem" },
+      h("h2", null, t("about", "About")),
+      h("p", { class: "muted small" },
+        (d.kind === "series" ? t("kind_series", "Series") : t("kind_movie", "Movie")) +
+        (d.year ? " · " + d.year : "") +
+        (d.runtimeMinutes ? " · " + d.runtimeMinutes + " " + t("min_short", "min") : "") +
+        (d.mpaa ? " · " + d.mpaa : "") +
+        " · " + d.imdbId +
+        (d.genres && d.genres.length ? " · " + d.genres.join(", ") : "")),
+      d.director ? h("p", { class: "muted small" }, t("director", "Director") + ": " + d.director) : null,
+      (d.cast || []).length ? h("p", { class: "muted small" }, t("cast", "Cast") + ": " + d.cast.slice(0, 6).join(", ")) : null,
+      d.plot ? h("p", null, d.plot) : h("p", { class: "muted" }, t("no_plot", "Plot metadata is not configured (set OMDB_API_KEY for full plots).")));
+
+    // ---- seasons + episodes (Netflix-style) ----
+    var seasonsCard = null;
+    if (d.kind === "series") {
+      seasonsCard = h("div", { class: "card", style: "margin-top:1rem" }, h("h2", null, t("episodes", "Episodes")));
+      var seasonTabs = h("div", { class: "tabs", role: "tablist", "aria-label": t("seasons", "Seasons") });
+      var epList = h("div", { class: "row-list", style: "margin-top:.8rem" });
+      seasonsCard.append(seasonTabs, epList);
+      var seasons = (d.seasons || []);
+      if (!seasons.length) {
+        seasonsCard.append(h("p", { class: "muted" }, t("no_episode_data", "Episode data is unavailable right now — releases for a specific episode can still be found via Find torrents.")));
+      } else {
+        var currentSeason = seasons[0].season;
+        seasons.forEach(function (sn) {
+          seasonTabs.append(h("button", {
+            class: "tab",
+            role: "tab",
+            dataset: { season: String(sn.season) },
+            "aria-selected": String(sn.season === currentSeason),
+            onclick: function () {
+              currentSeason = sn.season;
+              Array.prototype.forEach.call(seasonTabs.children, function (el) { el.setAttribute("aria-selected", String(Number(el.dataset.season) === currentSeason)); });
+              drawEpisodes();
+            },
+          }, "S" + sn.season));
+        });
+        function drawEpisodes() {
+          var sn = seasons.filter(function (x) { return x.season === currentSeason; })[0];
+          if (!sn) return;
+          epList.replaceChildren();
+          sn.episodes.forEach(function (ep) {
+            var q = d.title + " s" + String(ep.season).padStart(2, "0") + "e" + String(ep.episode).padStart(2, "0");
+            var art = h("div", { class: "art art-thumb" });
+            if (ep.image) art.append(h("img", { src: ep.image, alt: "", loading: "lazy" }));
+            else art.append(h("span", { class: "art-initial" }, "E" + ep.episode));
+            epList.append(h("div", { class: "row-item ep-row" },
+              art,
+              h("div", { class: "row-main" },
+                h("div", { class: "row-title" }, "S" + ep.season + "E" + ep.episode + " · " + ep.name),
+                h("div", { class: "tile-meta" },
+                  ep.airdate ? chip(ep.airdate) : null,
+                  ep.runtimeMinutes ? chip(ep.runtimeMinutes + " " + t("min_short", "min")) : null,
+                  ep.rating ? chip("★ " + ep.rating, "ok") : null),
+                ep.summary ? h("div", { class: "row-sub muted ep-summary" }, ep.summary) : null),
+              btn(t("play"), "play", {
+                class: "btn btn-primary btn-small",
+                title: t("play_searches_torrents", "Play searches torrents — you pick the release"),
+                onclick: function () { torrentPicker({ title: d.title, year: d.year || 0, imdbId: d.imdbId, query: q, label: "S" + ep.season + "E" + ep.episode }); },
+              })));
+          });
+        }
+        drawEpisodes();
+      }
+    }
+
+    // ---- more like this (deterministic picks from the same catalog rows) --
+    // Deep links skip the home page — load the catalog rows on demand.
+    if (!state.catalog.length) {
+      try {
+        var catData = await rpc("BrowseCatalog", { profileId: state.activeProfile });
+        state.catalog = ((catData.rows || [])).reduce(function (acc, rw) { return acc.concat(rw.items || []); }, []);
+      } catch (e) { /* similar shelf is optional */ }
+    }
+    var similar = state.catalog.filter(function (x) {
+      return x.imdbId !== d.imdbId && (x.kind === d.kind || (d.genres || []).length === 0);
+    }).slice(0, 12);
+    var similarShelf = similar.length ? shelf(t("more_like_this"), similar.map(function (x) { return catalogTile(x); })) : null;
+
+    content.replaceChildren(
+      h("div", { class: "player-head" },
+        h("a", { href: "#/home", class: "btn btn-ghost btn-small back-chip" }, "← " + t("nav_home"))),
+      hero,
+      actionBar,
+      infoCard,
+      seasonsCard || h("span"),
+      similarShelf || h("span"),
+    );
+  }
+
+  // ------------------------------------------------------------------ library (UPDATE 2d rows + 2g progress bars)
+
+  // ------------------------------------------------------------- home (v10)
+
+  /** Netflix-style home: the catalog IS the library. Every shelf is driven by
+   *  the IMDb catalog (vitrin / new / recommended / best …) so the home page
+   *  is never empty — a title does not need a torrent or any source to exist.
+   *  Local shelves (continue watching, downloaded, favorites) layer on top. */
   async function renderHome(seq) {
     var content = loadingView("home", "nav_home");
     var data;
@@ -1141,13 +1513,14 @@
     var titles = data.titles;
     var rows = data.rows;
     var extra = data.extra;
+    var rowsById = {};
+    (data.catalogRows || []).forEach(function (r) { rowsById[r.id] = r; });
 
     var parts = [];
 
-    // ---- featured hero: what you were watching, else the newest title ----
+    // ---- featured hero: what you were watching, else today's vitrin pick ----
     var featuredCard = (rows.continueWatching || [])[0] || null;
     var featured = featuredCard ? findTitle(titles, featuredCard.titleId) : null;
-    if (!featured) featured = titles.slice().sort(function (a, b) { return b.createdAt - a.createdAt; })[0] || null;
     if (featured) {
       var file = playableFile(featured);
       var fhMeta = h("div", { class: "fh-meta" });
@@ -1155,63 +1528,47 @@
       fhMeta.append(chip(featured.kind === "series" ? t("kind_series", "Series") : t("kind_movie", "Movie")));
       if (featured.runtimeMinutes) fhMeta.append(chip(featured.runtimeMinutes + " " + t("min_short", "min")));
       if (featured.mpaa) fhMeta.append(chip(featured.mpaa));
-      if (featured.hdrFormat) fhMeta.append(chip(featured.hdrFormat.toUpperCase(), "accent"));
       if ((featured.releases || []).some(function (r) { return r.hasSubtitle; })) fhMeta.append(chip(t("subtitles"), "accent", "cc"));
       var resume = featuredCard && featuredCard.progressFraction > 0.05 && featuredCard.progressFraction < 0.9;
-      var fhActions = h("div", { class: "fh-actions" },
-        btn(resume ? t("resume", "Resume") : t("play"), "play", {
-          class: "btn btn-primary btn-large",
-          disabled: !file,
-          onclick: function () { location.hash = "#/watch/" + featured.id + (file ? "?file=" + encodeURIComponent(file) : ""); },
-        }),
-        btn(state.watchlist[featured.id] ? t("watchlist_remove") : t("watchlist_add"), "plus", {
-          class: "btn",
-          onclick: async function () {
-            var next = !state.watchlist[featured.id];
-            try {
-              var r = await rpc("SetWatchlist", { titleId: featured.id, on: next, profileId: state.activeProfile });
-              state.watchlist[featured.id] = r.on;
-              toast(r.on ? t("watchlist_add") + " ✓" : t("watchlist_remove"), "ok");
-              route();
-            } catch (err) { toast(err.message || "watchlist failed", "error"); }
-          },
-        }),
-        btn(t("details", "Details"), "info", {
-          class: "btn btn-ghost",
-          onclick: function () { location.hash = "#/title/" + featured.id; },
-        }));
       var heroMeta = h("div", { class: "fh-meta" });
       if (featuredCard && featuredCard.season) heroMeta.append(chip("S" + featuredCard.season + (featuredCard.episode ? "E" + featuredCard.episode : ""), "accent"));
-      var hero = h("section", { class: "feature-hero", "aria-label": t("featured", "Featured") },
+      parts.push(h("section", { class: "feature-hero", "aria-label": t("featured", "Featured") },
         artBox(featured, "art-backdrop art-wide"),
         h("div", { class: "hero-overlay" },
           heroMeta,
           h("h2", { class: "fh-title" }, featured.name + (featured.year ? "  (" + featured.year + ")" : "")),
           fhMeta,
-          fhActions));
-      parts.push(hero);
+          h("div", { class: "fh-actions" },
+            btn(resume ? t("resume", "Resume") : t("play"), "play", {
+              class: "btn btn-primary btn-large",
+              disabled: !file,
+              onclick: function () { location.hash = "#/watch/" + featured.id + (file ? "?file=" + encodeURIComponent(file) : ""); },
+            }),
+            btn(t("details", "Details"), "info", {
+              class: "btn btn-ghost",
+              onclick: function () { location.hash = "#/title/" + featured.id; },
+            })))));
     } else {
-      parts.push(h("div", { class: "empty" },
-        t("empty_library", "Your library is waiting for its first title."), h("br"),
-        h("a", { href: "#/search" }, t("empty_search_cta", "Search for something to acquire"))));
+      var pick = (rowsById.vitrin && rowsById.vitrin.items || [])[0] || null;
+      if (pick) parts.push(catalogHero(pick));
     }
 
-    // ---- shelves ----
+    // ---- IMDb catalog shelves (always populated) ----
     var s;
+    if ((s = catalogShelf(rowsById.vitrin))) parts.push(s);
+    if ((s = catalogShelf(rowsById.new))) parts.push(s);
+    if ((s = catalogShelf(rowsById.recommended))) parts.push(s);
+    if ((s = catalogShelf(rowsById.best_movies))) parts.push(s);
+    if ((s = catalogShelf(rowsById.best_series))) parts.push(s);
+    if ((s = catalogShelf(rowsById.best_animation))) parts.push(s);
+
+    // ---- local shelves (downloaded / lists) ----
     if ((s = shelf(t("continue_watching"), (rows.continueWatching || []).map(function (c) { return shelfTile(findTitle(titles, c.titleId) || c, c); }), "#/library"))) parts.push(s);
     if ((s = shelf(t("watch_next"), (rows.watchNext || []).map(function (c) { return shelfTile(findTitle(titles, c.titleId) || c, c); })))) parts.push(s);
-    if ((extra.recommended || []).length) {
-      var recTiles = extra.recommended.map(function (item) {
-        return shelfTile(findTitle(titles, item.titleId) || item, item);
-      });
-      if ((s = shelf(t("recommended", "Recommended for you"), recTiles))) parts.push(s);
-    }
+    var wantedItems = Object.keys(state.wanted).map(function (k) { return state.wanted[k]; });
+    if ((s = shelf(t("my_list", "My list"), wantedItems.map(function (w) { return wantedTile(w); })))) parts.push(s);
     var recent = titles.slice().sort(function (a, b) { return b.createdAt - a.createdAt; }).slice(0, 14);
     if ((s = shelf(t("recently_added", "Recently added"), recent.map(function (tt) { return shelfTile(tt); })))) parts.push(s);
-    var popular = (extra.history || []).filter(function (hRow) { return (hRow.watchCount || 0) >= 1; })
-      .sort(function (a, b) { return (b.watchCount || 0) - (a.watchCount || 0); }).slice(0, 14)
-      .map(function (hRow) { return shelfTile(findTitle(titles, hRow.titleId) || hRow, hRow); });
-    if ((s = shelf(t("popular_library", "Popular in your library"), popular))) parts.push(s);
     if ((s = shelf(t("recently_watched"), (rows.recentlyWatched || []).map(function (c) { return shelfTile(findTitle(titles, c.titleId) || c, c); })))) parts.push(s);
     if ((extra.family || []).length) {
       if ((s = shelf(extra.familyBadge || t("family_row"), extra.family.map(function (c) { return shelfTile(findTitle(titles, c.titleId) || c); })))) parts.push(s);
@@ -1791,29 +2148,29 @@
     var input = h("input", {
       type: "search",
       value: q0,
-      placeholder: t("search_releases_placeholder"),
+      placeholder: t("catalog_placeholder"),
       "aria-label": t("nav_search"),
     });
     var tabs = h("div", { class: "tabs", role: "tablist", "aria-label": t("nav_search") });
     var results = h("div", { class: "row-list", style: "margin-top:1.25rem" });
-    var mode = "releases"; // releases | library | inside
+    var mode = "catalog"; // catalog | releases | inside
 
     function run() {
       var q = input.value.trim();
       if (!q) return;
-      if (mode === "releases") searchReleases(q);
-      else if (mode === "library") searchLibraryLocal(q);
+      if (mode === "catalog") searchCatalog(q);
+      else if (mode === "releases") searchReleases(q);
       else searchInside(q);
     }
 
     function setMode(next) {
       mode = next;
       Array.prototype.forEach.call(tabs.children, function (el) { el.setAttribute("aria-selected", String(el.dataset.m === next)); });
-      input.placeholder = next === "inside" ? t("search_inside") : next === "library" ? t("nav_library") : t("search_releases_placeholder");
+      input.placeholder = next === "inside" ? t("search_inside") : next === "releases" ? t("search_releases_placeholder") : t("catalog_placeholder");
       run();
     }
 
-    [["releases", t("tab_releases", "Releases")], ["library", t("nav_library")], ["inside", t("search_inside")]].forEach(function (pair) {
+    [["catalog", t("tab_catalog", "Catalog")], ["releases", t("tab_releases", "Releases")], ["inside", t("search_inside")]].forEach(function (pair) {
       tabs.append(h("button", {
         class: "tab",
         role: "tab",
@@ -1822,6 +2179,70 @@
         onclick: function () { setMode(pair[0]); },
       }, pair[1]));
     });
+
+    // --- Catalog (default) — search what a title IS, Netflix-style: type
+    // "breaking bad", see the show, hit "Find torrents", get the best
+    // release, and the GitHub Actions pipeline does the rest.
+    async function searchCatalog(q) {
+      results.replaceChildren(h("p", { class: "muted" }, t("searching_catalog", "Searching IMDb…")));
+      try {
+        var data = await rpc("SuggestTitles", { query: q });
+        results.replaceChildren();
+        var local = data.local || [];
+        var suggestions = data.suggestions || [];
+
+        if (local.length) {
+          results.append(h("div", { class: "shelf-head" }, h("h2", null, t("in_your_library", "In your library"))));
+          local.forEach(function (l) {
+            results.append(h("div", { class: "row-item" },
+              h("div", { class: "row-main" },
+                h("div", { class: "row-title" }, l.name + (l.year ? " (" + l.year + ")" : "")),
+                h("div", { class: "row-sub" }, ((l.reasons || []).join(" · ") || t("nav_library")) + " · score " + l.score)),
+              btn(t("play"), "play", {
+                class: "btn btn-primary",
+                onclick: function () { location.hash = "#/watch/" + l.titleId; },
+              })));
+          });
+        }
+
+        if (suggestions.length) {
+          results.append(h("div", { class: "shelf-head" }, h("h2", null, t("from_imdb", "From IMDb"))));
+          suggestions.forEach(function (s) { results.append(suggestionRow(s)); });
+        }
+
+        if (!local.length && !suggestions.length) {
+          results.append(h("div", { class: "empty" }, t("no_catalog_matches", "Nothing matched — try another spelling or the Releases tab.")));
+        }
+      } catch (err) {
+        results.replaceChildren(errorBox(err));
+      }
+    }
+
+    function suggestionRow(s) {
+      var kindChip = chip(s.kind === "series" ? t("kind_series", "Series") : s.kind === "movie" ? t("kind_movie", "Movie") : s.kind, "accent");
+      var meta = h("div", { class: "tile-meta" }, kindChip);
+      if (s.year) meta.append(chip(String(s.year)));
+      if (s.rank) meta.append(chip("IMDb #" + s.rank));
+      meta.append(chip(s.imdbId));
+      var sub = h("div", { class: "row-sub" }, meta);
+      if (s.stars) sub.append(h("div", { class: "row-sub muted" }, s.stars));
+      else if ((s.aliases || []).length) sub.append(h("div", { class: "row-sub muted" }, "also: " + s.aliases.slice(0, 3).join(" · ")));
+      var art = h("div", { class: "art art-poster", style: "width:52px;border-radius:8px;flex:none", "aria-hidden": "true" });
+      if (s.image) art.append(h("img", { src: s.image, alt: "", loading: "lazy" }));
+      else art.append(h("span", { class: "art-initial", style: "font-size:1.1rem" }, initials(s.title)));
+      return h("div", { class: "row-item" },
+        art,
+        h("div", { class: "row-main",
+          style: "cursor:pointer",
+          onclick: function () { location.hash = "#/catalog/" + s.imdbId; },
+        },
+          h("div", { class: "row-title" }, s.title),
+          sub),
+        btn(t("find_torrents", "Find torrents"), "search", {
+          class: "btn btn-primary",
+          onclick: function () { torrentPicker({ title: s.title, year: s.year || 0, imdbId: s.imdbId, query: s.kind === "series" ? s.title : s.title + (s.year ? " " + s.year : "") }); },
+        }));
+    }
 
     async function searchReleases(q) {
       results.replaceChildren(h("p", { class: "muted" }, "Searching indexers…"));
@@ -1834,29 +2255,6 @@
           return;
         }
         releases.forEach(function (r) { results.append(releaseRow(r)); });
-      } catch (err) {
-        results.replaceChildren(errorBox(err));
-      }
-    }
-
-    async function searchLibraryLocal(q) {
-      results.replaceChildren(h("p", { class: "muted" }, "Searching your library…"));
-      try {
-        var data = await rpc("SuggestTitles", { query: q });
-        results.replaceChildren();
-        var local = data.local || [];
-        if (!local.length) results.append(h("div", { class: "empty" }, "Nothing in your library matched yet — try the Releases tab."));
-        local.forEach(function (l) {
-          var tile = findTileByIdCache(l.titleId);
-          results.append(h("div", { class: "row-item" },
-            h("div", { class: "row-main" },
-              h("div", { class: "row-title" }, l.name + (l.year ? " (" + l.year + ")" : "")),
-              h("div", { class: "row-sub" }, l.reasons.join(" · ") + " · score " + l.score)),
-            btn(t("play"), "play", {
-              class: "btn btn-primary",
-              onclick: function () { location.hash = "#/watch/" + l.titleId; },
-            })));
-        });
       } catch (err) {
         results.replaceChildren(errorBox(err));
       }
@@ -3411,6 +3809,7 @@
 
     switch (first) {
       case "home": renderHome(seq); break;
+      case "catalog": renderCatalogDetail(r.parts[1] || "", seq); break;
       case "library": renderLibrary(seq); break;
       case "title": renderTitleDetail(r.parts[1], seq); break;
       case "search": renderSearch(r.query); break;

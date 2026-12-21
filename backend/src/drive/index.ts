@@ -11,7 +11,7 @@
 import type { Env, UserRow } from "../env";
 import { ConnectError, json } from "../http";
 import { b64u, b64uDecode, cookie, dec, enc, hmacB64u, parseCookies, randomHex, timingSafeEq } from "../util";
-import { requireUser } from "../auth/session";
+import { requireUser, requireUserAutoRefresh, refreshedCookieHeaders, type RotatedSession } from "../auth/session";
 import { kvGet, kvPut } from "../lib/kv";
 
 export const DRIVE_SCOPE = "https://www.googleapis.com/auth/drive.file";
@@ -236,17 +236,33 @@ main{max-width:30rem;padding:2rem}a{color:#6c8cff}</style><main><h1>${title}</h1
   });
 }
 
-async function adminOrPage(req: Request, env: Env): Promise<{ user: UserRow } | Response> {
-  let user: UserRow;
+/** Attach the re-armed session cookies when the route rotated the session
+ *  (v10: keeps the Drive connect flow alive across the 15-minute access-cookie
+ *  window — the user can sit on Google's consent screen as long as they like). */
+function withRotatedCookies(res: Response, rotated: RotatedSession | null): Response {
+  if (!rotated) return res;
+  const out = new Headers(res.headers);
+  for (const c of refreshedCookieHeaders(rotated)) out.append("set-cookie", c);
+  return new Response(res.body, { status: res.status, headers: out });
+}
+
+async function adminOrPage(req: Request, env: Env): Promise<{ user: UserRow; rotated: RotatedSession | null } | Response> {
+  let auth: Awaited<ReturnType<typeof requireUserAutoRefresh>>;
   try {
-    ({ user } = await requireUser(env, req));
+    auth = await requireUserAutoRefresh(env, req);
   } catch {
-    return new Response(null, { status: 302, headers: { location: "/#/auth?error=sign_in_first" } });
+    // Not signed in (or the 30-day refresh cookie is gone too). The SPA's
+    // #/auth route shows the sign-in card — and once signed in, the PWA's
+    // Settings page offers the Drive connect button again.
+    return new Response(null, {
+      status: 302,
+      headers: { location: "/#/auth?error=sign_in_first", "cache-control": "no-store" },
+    });
   }
-  if (!(await isDriveAdmin(env, user))) {
+  if (!(await isDriveAdmin(env, auth.user))) {
     return page(403, "Not allowed", "Only the library owner can connect Google Drive.");
   }
-  return { user };
+  return { user: auth.user, rotated: auth.rotated };
 }
 
 export async function beginDriveConnect(req: Request, env: Env, url: URL): Promise<Response> {
@@ -265,7 +281,7 @@ export async function beginDriveConnect(req: Request, env: Env, url: URL): Promi
   u.searchParams.set("prompt", "consent");
   u.searchParams.set("login_hint", auth.user.email);
   u.searchParams.set("state", state);
-  return new Response(null, {
+  const res = new Response(null, {
     status: 302,
     headers: {
       location: u.toString(),
@@ -273,6 +289,7 @@ export async function beginDriveConnect(req: Request, env: Env, url: URL): Promi
       "cache-control": "no-store",
     },
   });
+  return withRotatedCookies(res, auth.rotated);
 }
 
 export async function driveCallback(req: Request, env: Env, url: URL): Promise<Response> {
@@ -281,11 +298,11 @@ export async function driveCallback(req: Request, env: Env, url: URL): Promise<R
 
   const expected = parseCookies(req)[STATE_COOKIE] ?? "";
   const state = url.searchParams.get("state") ?? "";
-  if (!expected || !state || !timingSafeEq(expected, state)) return page(400, "Connection failed", "State mismatch — start again from /auth/drive.");
+  if (!expected || !state || !timingSafeEq(expected, state)) return withRotatedCookies(page(400, "Connection failed", "State mismatch — start again from /auth/drive."), auth.rotated);
   const err = url.searchParams.get("error");
-  if (err) return page(400, "Connection cancelled", `Google returned: ${err}`);
+  if (err) return withRotatedCookies(page(400, "Connection cancelled", `Google returned: ${err}`), auth.rotated);
   const code = url.searchParams.get("code");
-  if (!code) return page(400, "Connection failed", "Missing authorization code.");
+  if (!code) return withRotatedCookies(page(400, "Connection failed", "Missing authorization code."), auth.rotated);
 
   const res = await fetch(TOKEN_URL, {
     method: "POST",
@@ -299,22 +316,25 @@ export async function driveCallback(req: Request, env: Env, url: URL): Promise<R
     }),
   });
   const data = (await res.json().catch(() => ({}))) as { access_token?: string; refresh_token?: string; scope?: string; error?: string };
-  if (!res.ok || !data.access_token) return page(502, "Connection failed", `Google token exchange failed: ${data.error ?? res.status}`);
+  if (!res.ok || !data.access_token) return withRotatedCookies(page(502, "Connection failed", `Google token exchange failed: ${data.error ?? res.status}`), auth.rotated);
   if (!data.scope?.includes(DRIVE_SCOPE)) {
-    return page(400, "Permission missing", "The Drive permission was not granted. Start again and tick the Google Drive checkbox.");
+    return withRotatedCookies(page(400, "Permission missing", "The Drive permission was not granted. Start again and tick the Google Drive checkbox."), auth.rotated);
   }
   if (!data.refresh_token) {
-    return page(
-      400,
-      "No refresh token",
-      'Google did not return a refresh token. Remove Niva at <a href="https://myaccount.google.com/permissions">myaccount.google.com/permissions</a> and connect again.',
+    return withRotatedCookies(
+      page(
+        400,
+        "No refresh token",
+        'Google did not return a refresh token. Remove Niva at <a href="https://myaccount.google.com/permissions">myaccount.google.com/permissions</a> and connect again.',
+      ),
+      auth.rotated,
     );
   }
 
   await kvPut(env, KV_REFRESH, await sealSecret(env.JWT_SECRET, data.refresh_token));
   dropCachedDriveToken();
   await ensureRootFolder(env, data.access_token);
-  return page(200, "Google Drive connected ✓", 'Niva will store and stream your media from the "Niva Media" folder in your Drive.');
+  return withRotatedCookies(page(200, "Google Drive connected ✓", 'Niva will store and stream your media from the "Niva Media" folder in your Drive.'), auth.rotated);
 }
 
 export async function handleDriveStatus(req: Request, env: Env): Promise<Response> {

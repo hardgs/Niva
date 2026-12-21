@@ -9,11 +9,15 @@ const SHOTS = process.argv.includes("--shots");
 
 const CHECKS = [
   ["landing", "#/", false, "Username & password"],
+  ["home vitrin", "#/home", true, "Vitrin"],
+  ["home catalog rows", "#/home", true, "Best animation"],
+  ["catalog detail", "#/catalog/tt0903747", true, "Breaking Bad"],
+  ["catalog episodes", "#/catalog/tt0903747", true, "Pilot"],
   ["library rows", "#/library", true, "Continue Watching"],
   ["library tile", "#/library", true, "Dune: Part Two"],
   ["player controls", "#/watch/t1?file=Dune.mp4", true, "Skip silence"],
   ["player deep link", "#/watch/t1?t=1830", true, "Dual subtitles"],
-  ["search tabs", "#/search", true, "Search inside transcripts"],
+  ["search tabs", "#/search", true, "Catalog"],
   ["playlists", "#/playlists", true, "Cozy rewatch"],
   ["smart playlists", "#/playlists", true, "Unfinished"],
   ["calendar", "#/calendar", true, "December 2026"],

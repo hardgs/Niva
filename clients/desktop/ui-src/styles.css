@@ -998,3 +998,57 @@ a { transition: color var(--t-fast) var(--ease), opacity var(--t-fast) var(--eas
 @media (prefers-reduced-motion: reduce) {
   .page > *, .row-scroll > *, .row-scroll > *:nth-child(n) { animation: none !important; }
 }
+
+/* ============================== v10 catalog ============================== */
+
+/* Full-screen torrent picker overlay (play-time release research). */
+.overlay {
+  position: fixed;
+  inset: 0;
+  background: rgba(4, 7, 15, 0.66);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+  z-index: 90;
+  display: grid;
+  place-items: center;
+  padding: 1rem;
+  animation: niva-fade-up 220ms var(--ease) both;
+}
+.torrent-modal {
+  width: min(760px, 96vw);
+  max-height: min(86vh, 720px);
+  overflow-y: auto;
+  padding: 1rem 1.2rem 1.2rem;
+}
+.torrent-modal .pop-head { display: flex; align-items: flex-start; gap: .5rem; }
+.torrent-modal .row-item { flex-wrap: wrap; }
+
+/* Catalog hero plot line — clamped to three lines so the poster stays dominant. */
+.fh-plot {
+  margin: .5rem 0 0;
+  max-width: 52ch;
+  font-size: .95rem;
+  line-height: 1.45;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+/* Netflix-style episode rows: thumbnail + meta + summary. */
+.art-thumb {
+  aspect-ratio: 16 / 9;
+  width: 150px;
+  border-radius: var(--radius-sm);
+  flex: none;
+  position: relative;
+  overflow: hidden;
+}
+.ep-row { align-items: flex-start; }
+.ep-summary { max-width: 60ch; font-size: .85rem; }
+
+/* Catalog tiles keep their shelves dense on small screens. */
+@media (max-width: 640px) {
+  .art-thumb { width: 108px; }
+  .ep-summary { display: none; }
+}

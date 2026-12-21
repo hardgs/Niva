@@ -5,6 +5,175 @@ All notable changes to Niva are documented here. Format follows
 
 ## Unreleased
 
+## v10 — the IMDb catalog IS the library (2026-12-21)
+
+### Added — Netflix-style catalog on IMDb data (the product core)
+- **The home page is never empty again.** The library is now the whole IMDb
+  universe: `BrowseCatalog` serves verified shelves straight from
+  `catalog-seed.json` (102 titles built and verified live against IMDb's
+  public suggestion API by `scripts/build-catalog-seed.mjs`): **Vitrin**,
+  **New movies & shows**, **Recommended for you** (deterministic per-profile
+  day rotation), **Best movies**, **Best series**, **Best animation** — all
+  with real IMDb posters, ranks and top-billed cast. Zero upstream calls at
+  request time; a title exists with no torrent and no source at all.
+- **Netflix-style details page** `#/catalog/<tt-id>` (`GetCatalogTitle`):
+  hero with the real artwork, chips (year / kind / IMDb rating / runtime /
+  MPAA / genres / popularity rank), plot + director + cast (OMDb when
+  `OMDB_API_KEY` is set), **season selector + full episode list** (TVMaze,
+  D1-cached 24 h: name, airdate, runtime, rating, still, summary), My list,
+  and "More like this". When the title IS in the local library the page
+  swaps to Play + Library page automatically.
+- **Play-time torrent research, the reverse-Plex flow**: pressing Play (or an
+  episode's Play) opens the release picker — `SearchTitles` ranks the
+  indexers' releases, the user picks one ("Get this" / best pick starred),
+  and the chosen magnet becomes an acquire job (download → per-track
+  extraction → Drive mirror). Episode queries retry the bare title when the
+  `s01e02` query misses. `StartJob` carries the canonical title/year.
+- **My list**: catalog watchlist keyed by IMDb id (`SetWanted` / `ListWanted`
+  over the `title_wanted` table) — listable before any source exists; the
+  "My list" shelf renders on home.
+- **Search upgrades**: suggestions now carry posters, IMDb rank and stars;
+  a suggestion row opens its catalog page, "Find torrents" opens the picker.
+- API contract: `BrowseCatalog`, `GetCatalogTitle`, `SetWanted`, `ListWanted`
+  documented in `proto/niva/v1/niva.proto`; `SuggestTitles` gained
+  `image` / `rank` / `stars` per suggestion.
+
+### Fixed — /auth/drive did nothing (bounce to home)
+- The 30-day refresh cookie was scoped `path=/api`, so `/auth/drive` and
+  `/auth/drive/callback` (top-level navigations, no Bearer header) could
+  never refresh an expired 15-minute access cookie: the callback bounced to
+  `/#/auth`, which redirects signed-in users to the home page — "I open
+  /auth/drive and the home page opens, nothing happens". The cookie now
+  ships `path=/` (still HttpOnly) and the connect routes rotate the session
+  themselves (`requireUserAutoRefresh` + re-armed Set-Cookie headers), so
+  the flow survives as long as the user likes on Google's consent screen.
+- Signed-out visitors now get an explicit sign-in notice on `#/auth`.
+
+### Changed — Android is now Rust + Tauri 2 with ExoPlayer
+- The pure-Kotlin client is replaced by a Tauri 2 mobile app
+  (`clients/mobile/src-tauri`) sharing the ONE core with desktop
+  (`niva-core`): `niva_call`, `niva_refresh`, `get_stream_url`,
+  `open_in_browser`. The webview runs the shared UI (`ui-dist` synced from
+  `ui/public`) — the whole catalog experience ships to Android for free.
+- **Playback is Media3/ExoPlayer** (never libmpv on Android):
+  `android-patch/MainActivity.kt` extends the Tauri activity and installs
+  the `NivaAndroid` JS bridge on `onWebViewCreate`; `PlayerActivity.kt`
+  plays the signed stream URL full-screen (sensor landscape, optional VTT
+  sidecar). `scripts/android-patch.mjs` injects the native layer +
+  media3 deps into the `tauri android init` project.
+- `release.yml` android job: NDK (nttld/setup-ndk), four Rust android
+  targets, `tauri android init` → patch → `android build --apk`
+  (arm64 + armv7), zipalign + apksigner when `ANDROID_KEYSTORE_*` exist.
+
+### Fixed — UI bugs found in the full scan
+- A11y gate was racy (it silently alternated between the landing and the
+  signed-in home between runs); it now does one deterministic full load per
+  route. Two real landing bugs it exposed and that are now fixed: the
+  sidebar profile button had no accessible name when signed out (renders a
+  "Sign in below" link instead), and the username/password labels were not
+  associated with their inputs.
+- `imdbapi.dev` no longer resolves (dead domain) — the parents-guide
+  fetcher fails closed as before; catalog details come from IMDb
+  suggestion + TVMaze (+ OMDb) instead.
+- Catalog poster art is decorative (aria-hidden) — screen-reader users
+  navigate via title text + Details button (axe label-content-name-mismatch).
+
+### Fixed — catalog search: IMDb suggestions were never shown in the UI
+`SuggestTitles` returned `suggestions` (IMDb) + `local` (library), but the
+search page only rendered `local` — typing "breaking bad" showed nothing
+(the classic "I can see it in the API but not in the app" report). The
+`local` mapping also dropped `reasons`, and the UI called
+`l.reasons.join()` — a crash on any library hit.
+
+### Added — Netflix-style title search (catalog → torrents → acquire)
+- Search page: default tab is now **Catalog** — shows "In your library"
+  (playable hits, with reasons) + "From IMDb" (canonical suggestions with
+  kind/year/imdb chips). Releases and Search-inside tabs unchanged.
+- Each suggestion has **Find torrents** → `SearchTitles` runs with the
+  canonical `title year`, renders a **Best pick** row (top score) with a
+  one-click **Get best** → `StartJob` (acquire, AI subtitles on) → #/jobs,
+  plus the full ranked release list with per-release Acquire.
+- The Android smart-search dialog follows the same flow: SuggestTitles →
+  tap a suggestion → ranked releases; `acquire()` now takes the canonical
+  title/year instead of parsing them out of the query.
+- API: `SuggestTitlesResponse.LocalHit` gained `repeated string reasons = 6`.
+- Stub server: `SuggestTitles`/`SearchTitles` are request-aware (breaking/dune
+  fixtures) and `StartJob` is captured for `/__test/last-start-job`.
+- New `scripts/search-smoke.mjs` drives the whole flow end-to-end (22 checks).
+
+## v8 — per-track Drive exports + Android/macOS release fixes (2026-12-21)
+
+### Fixed (user-reported v0.0.1 release failures)
+1. **Android compile errors** (all three `Unresolved reference`):
+   `MainActivity.kt:221 singleLine` — Kotlin has no such property (the Java
+   setter has no getter); now `maxLines = 1`. `MainActivity.kt:268 addView` —
+   the smart-search results host was a `TextView` (not a `ViewGroup`); status
+   text and result buttons are separate views now. `NivaApi.kt:105 jsonType` —
+   the MediaType was an instance property, invisible to companion-object
+   `login()`; moved into the companion.
+2. **macOS desktop job died in 0 s**: `shopt -s globstar` — macOS runners
+   ship bash 3.2 (globstar is bash 4). The upload step now globs with
+   portable `find -print0` + `read -d ''` (works on Linux, macOS and Git Bash).
+3. **Stub server**: RPC request bodies started as `"{}"` and were APPENDED
+   to, so every `JSON.parse` failed — request-aware fixtures never saw a
+   payload (GetStreamToken now echoes the requested file).
+4. **GetStreamToken sidecars**: the old stem check could never match
+   `Movie.2021.srt` against `Movie.2021.mp4` — subtitle sidecars were
+   silently rejected. The acceptance rule is now `releaseHasFile()` with
+   unit tests (`backend/tests/tracks.test.ts`).
+
+### Added — UPDATE 13: per-track Drive exports (extract and copy, never transcode)
+The acquire runner now extracts EVERY track of the ORIGINAL container
+(pre-remux, because MKV→MP4 drops non-MP4-compatible tracks) with
+`ffmpeg -map 0:<n> -c copy`:
+- each video stream → `<stem>.vNN.<codec>.mkv` (video-only Matroska)
+- each audio stream → `<stem>.aNN.<lang>.<codec>.<ext>` where the extension
+  is browser-playable when the codec allows it (`aac→m4a`, `mp3`, `flac`,
+  `opus`, `vorbis→ogg`; AC3/DTS/etc. stay `.mka` for native clients)
+- each subtitle stream → `<stem>.sNN.<lang>.<srt|vtt|ass>` (subrip/webvtt/
+  ass stream-copy; mov_text is re-wrapped to SRT — a text re-format, not a
+  transcode); PGS/DVB image subs are skipped and noted in the manifest
+- everything uploads into ONE Drive folder per title+release
+  (`Niva Media/<Name> (<year>) · <Release>/`) together with `manifest.json`
+  (the folder's table of contents with Drive ids)
+- the transcription uses exactly ONE audio track: the one whose
+  title/language says EN or English, else the first audio stream — enforced
+  both by `extract_tracks.py` (pick) and `subtitle_pipeline.py`
+  (`--audio-map`, smart default)
+
+New/changed pieces: `backend/actions/extract_tracks.py` (new),
+`backend/actions/build_manifest.py` (new), `niva_drive.py --folder`,
+`acquire.yml` (extract step + per-folder uploads + tracks in the finalize
+callback), `finalize.sh` (arg 15: tracks_json).
+
+### Added — API + clients
+- `GetTitle`/`ListTitles` releases now carry a `tracks` array (kind, index,
+  ordinal, codec, language, title, file, size, web) — stored inside the
+  releases JSON blob, no migration needed. `GetStreamToken` streams any
+  track file. Stream MIME map learned audio/subtitle-only extensions
+  (`.mka .m4a .mp3 .flac .opus .ogg .aac .ass`). `internal.ts`: files cap
+  20→64 and re-acquiring a release now UPDATES its row (file/tracks) instead
+  of skipping the dupe.
+- **Android**: Audio/Subs buttons in the player — pick any extracted audio
+  track and ExoPlayer plays (video-only export + audio-only export) merged
+  via `MergingMediaSource`; subtitle track exports side-load as external
+  SRT/VTT. Track URLs are resolved up front in `MainActivity`.
+- **PWA**: a Tracks control group — audio select (video muted + a hidden
+  drift-corrected `<audio>` for the chosen track — the `<video>` tag can't
+  play a separate audio-only track natively) and subtitle select (track
+  SRT/VTT re-source the `<track>`), plus per-track download chips in the
+  Downloads & subtitles card. Non-web tracks are listed but disabled with a
+  "native only" hint.
+
+### Verification (fresh extraction)
+typecheck ✓ · 92 unit tests ✓ (5 new `tracks.test.ts`) · 37 pipeline tests ✓
+(8 drive + 15 subtitle + 14 extract, incl. a real multi-track MKV end-to-end
+extraction) · budget 72.6/120 KB ✓ · a11y 0 critical/serious ✓ ·
+visual-check 18/18 (fixture now carries tracks; the stub serves real audio
+bytes for audio-track URLs) · cache-audit ✓ · wrangler dry-run ✓ ·
+PWA track-menu DOM checks (audio switch mutes + syncs, sub switch re-sources,
+per-track chips) ✓
+
 ## v7 — quiet Actions + login-screen fixes (2026-12-21)
 
 Two user-reported problems, both fixed at the root.

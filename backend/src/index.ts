@@ -14,6 +14,7 @@ import { handleLogout, handleRefresh, handleSession } from "./auth/session";
 import { handleConnect } from "./rpc/connect";
 import "./rpc/api"; // registers the original 17 unary RPCs
 import "./rpc/api-v2"; // registers the UPDATE 1–13 RPCs
+import "./rpc/api-catalog"; // registers the v10 IMDb-catalog RPCs
 import { handleJobsWs } from "./ws/hub";
 import { handleStream } from "./stream";
 import { handleInternalUpdate } from "./internal";

@@ -427,8 +427,17 @@ unary("SuggestTitles", async (c) => {
   const suggestions = await imdbSuggest(c.env, query, c.execCtx);
   const local = await searchLocalTitles(c.env, query);
   return {
-    suggestions: suggestions.map((s) => ({ imdbId: s.imdbId, title: s.title, year: s.year, kind: s.kind, aliases: s.aliases })),
-    local: local.map((l) => ({ titleId: l.id, name: l.name, year: l.year, kind: l.kind, score: l.score })),
+    suggestions: suggestions.map((s) => ({
+      imdbId: s.imdbId,
+      title: s.title,
+      year: s.year,
+      kind: s.kind,
+      aliases: s.aliases,
+      image: s.image ?? "",
+      rank: s.rank,
+      stars: s.stars,
+    })),
+    local: local.map((l) => ({ titleId: l.id, name: l.name, year: l.year, kind: l.kind, score: l.score, reasons: l.reasons })),
   };
 });
 

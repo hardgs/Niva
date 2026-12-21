@@ -270,9 +270,9 @@ message SeedProfileRequest { string profile_id = 1; repeated string picks = 2; }
 message SuggestTitlesRequest { string query = 1; }
 message SuggestTitlesResponse {
   message Suggestion { string imdb_id = 1; string title = 2; int32 year = 3; string kind = 4; repeated string aliases = 5; }
-  message LocalHit { string title_id = 1; string name = 2; int32 year = 3; string kind = 4; double score = 5; }
+  message LocalHit { string title_id = 1; string name = 2; int32 year = 3; string kind = 4; double score = 5; repeated string reasons = 6; }
   repeated Suggestion suggestions = 1;   // IMDb Suggestion (canonical tt ids)
-  repeated LocalHit local = 2;           // local library fuzzy hits
+  repeated LocalHit local = 2;           // local library fuzzy hits (with match reasons)
 }
 message ListHomeRowsRequest { string profile_id = 1; }
 message HomeRows {
@@ -425,4 +425,110 @@ service Api {
   rpc ListPendingDownloads(ListPendingDownloadsRequest) returns (PendingDownloadList);
   rpc ListNotifications(ListNotificationsRequest) returns (NotificationList);
   rpc DecideForMe(DecideForMeRequest) returns (DecideResult);
+
+  // --- v10: IMDb-driven catalog (the library is the whole IMDb universe) ---
+  rpc BrowseCatalog(BrowseCatalogRequest) returns (CatalogRows);
+  rpc GetCatalogTitle(GetCatalogTitleRequest) returns (CatalogDetails);
+  rpc SetWanted(SetWantedRequest) returns (SetWantedResult);
+  rpc ListWanted(Empty) returns (WantedList);
+}
+
+// ---- v10 catalog messages (Connect-JSON shapes) ----
+
+message BrowseCatalogRequest {
+  string profileId = 1;   // optional — personalizes "Recommended for you"
+}
+
+message CatalogItem {
+  string imdbId = 1;
+  string title = 2;
+  int32 year = 3;
+  string kind = 4;        // movie | series | other
+  string poster = 5;      // 420px render
+  string posterFull = 6;  // original IMDb image
+  string stars = 7;
+  int32 rank = 8;         // IMDb popularity rank
+}
+
+message CatalogRow {
+  string id = 1;          // vitrin | new | recommended | best_movies | best_series | best_animation
+  string title = 2;
+  repeated CatalogItem items = 3;
+}
+
+message CatalogRows {
+  repeated CatalogRow rows = 1;
+}
+
+message GetCatalogTitleRequest {
+  string imdbId = 1;
+}
+
+message CatalogEpisode {
+  int32 episode = 1;
+  string name = 2;
+  string airdate = 3;
+  int32 runtimeMinutes = 4;
+  double rating = 5;
+  string image = 6;
+  string summary = 7;
+  int32 season = 8;
+}
+
+message CatalogSeason {
+  int32 season = 1;
+  repeated CatalogEpisode episodes = 2;
+}
+
+message CatalogDetails {
+  string imdbId = 1;
+  string title = 2;
+  int32 year = 3;
+  string kind = 4;
+  string poster = 5;
+  string posterFull = 6;
+  string stars = 7;
+  int32 rank = 8;
+  string plot = 9;             // OMDb (when OMDB_API_KEY is set)
+  repeated string genres = 10;
+  int32 runtimeMinutes = 11;
+  string mpaa = 12;
+  double imdbRating = 13;
+  string director = 14;
+  repeated string cast = 15;
+  int32 totalSeasons = 16;     // TVMaze (series only)
+  repeated CatalogSeason seasons = 17;
+  // Local library presence: a downloaded release may already exist.
+  LocalLibrary local = 18;
+}
+
+message LocalLibrary {
+  string titleId = 1;
+  string name = 2;
+  int32 year = 3;
+  string kind = 4;
+  string readyFile = 5;   // non-empty when a release is streamable
+  int32 releaseCount = 6;
+}
+
+message SetWantedRequest {
+  string imdbId = 1;
+  bool on = 2;
+  string title = 3;   // required when on
+  int32 year = 4;
+}
+
+message SetWantedResult {
+  bool on = 1;
+}
+
+message WantedItem {
+  string imdbId = 1;
+  string title = 2;
+  int32 year = 3;
+  int64 addedAt = 4;
+}
+
+message WantedList {
+  repeated WantedItem items = 1;
 }

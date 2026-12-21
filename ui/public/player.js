@@ -143,6 +143,24 @@
 
     try {
       var src = await resolveSource();
+      // Android native client (Tauri + ExoPlayer): hand the signed stream URL
+      // to the Media3 PlayerActivity via the NivaAndroid bridge — hardware
+      // codecs handle HEVC/MKV mixes the PWA <video> tag cannot decode. The
+      // subtitle sidecar rides along when the release has one.
+      if (window.NivaAndroid && typeof window.NivaAndroid.play === "function" && !offline) {
+        var subUrl = "";
+        try {
+          var st = await rpc("GetStreamToken", { titleId: titleId, file: file.replace(/\.[^.]+$/, ".srt") });
+          subUrl = st.url + "?t=" + encodeURIComponent(st.token);
+        } catch (e) { /* no sidecar — fine */ }
+        window.NivaAndroid.play(src.src, title.name || "Niva", subUrl);
+        content.replaceChildren(
+          h("div", { class: "card", style: "max-width:480px;margin:2rem auto;text-align:center" },
+            h("h2", null, "Playing in ExoPlayer"),
+            h("p", { class: "muted" }, (title.name || "This title") + " — close the player window to come back.")),
+        );
+        return;
+      }
       video.src = src.src;
       if (src.note) subNote.textContent = src.note;
     } catch (err) {
@@ -404,8 +422,9 @@
 
     function refreshSubtitles() {
       var track = video.querySelector("track");
-      if (track) {
-        rpc("GetStreamToken", { titleId: titleId, file: String(file).replace(/\.[^.]+$/, "") + ".srt" })
+      var src = chosenSubSource();
+      if (track && src) {
+        rpc("GetStreamToken", { titleId: titleId, file: src })
           .then(function (st) { return fetch(st.url + "?t=" + encodeURIComponent(st.token)); })
           .then(function (res) { return res.text(); })
           .then(function (srt) {
@@ -427,6 +446,116 @@
       var shifted = String(srt).replace(/\r/g, "").replace(/(\d{2}:\d{2}:\d{2}),(\d{3})/g, function (m) { return shift(m.replace(",", ".")); });
       return "WEBVTT\n\n" + shifted;
     }
+
+    // --- UPDATE 13: per-track exports — every track is its own Drive file.
+    // Audio switch = video muted + a synced <audio> with the chosen track
+    // (a <video> tag cannot play a separate audio-only track natively — this
+    // drift-corrected pair is the standard workaround). Sub switch re-sources
+    // the <track> element from the chosen srt/vtt export. --------------------
+    var trackList = current.tracks || [];
+    var audioTracks = trackList.filter(function (x) { return x.kind === "audio" && x.file; });
+    var subTracks = trackList.filter(function (x) { return x.kind === "subtitle" && x.file; });
+    var extAudio = null;
+    var chosenSub = "auto"; // "auto" (Niva AI sidecar) | "off" | "t<i>" (track file)
+
+    function trackName(tr) {
+      return (tr.title || tr.language || tr.codec || tr.kind) + (tr.codec ? " · " + tr.codec : "");
+    }
+
+    function chosenSubSource() {
+      if (chosenSub === "off") return null;
+      if (chosenSub === "auto") return String(file).replace(/\.[^.]+$/, "") + ".srt";
+      var i = Number(String(chosenSub).slice(1));
+      return (subTracks[i] && subTracks[i].file) || null;
+    }
+
+    function teardownExtAudio() {
+      if (extAudio) { extAudio.pause(); extAudio.removeAttribute("src"); extAudio.remove(); extAudio = null; }
+      video.muted = false;
+    }
+
+    function setAudioTrack(tr) {
+      if (!tr) { teardownExtAudio(); return Promise.resolve(); }
+      return rpc("GetStreamToken", { titleId: titleId, file: tr.file }).then(function (st) {
+        teardownExtAudio();
+        extAudio = h("audio", { src: st.url + "?t=" + encodeURIComponent(st.token), preload: "auto" });
+        extAudio.style.display = "none";
+        document.body.append(extAudio);
+        video.muted = true; // the muxed audio steps aside for the chosen track
+        extAudio.currentTime = video.currentTime;
+        if (!video.paused) extAudio.play().catch(function () { /* tap to play */ });
+        extAudio.addEventListener("error", function () {
+          toast("This browser can't decode that audio track — back to original", "error");
+          if (audioSelect) audioSelect.value = "original";
+          teardownExtAudio();
+        });
+      });
+    }
+
+    // keep <audio> glued to the <video> (drift > 300 ms → resync)
+    video.addEventListener("play", function () { if (extAudio) extAudio.play().catch(function () {}); });
+    video.addEventListener("pause", function () { if (extAudio) extAudio.pause(); });
+    video.addEventListener("seeking", function () { if (extAudio) { try { extAudio.currentTime = video.currentTime; } catch (e) { /* not loaded yet */ } } });
+    video.addEventListener("ratechange", function () { if (extAudio) extAudio.playbackRate = video.playbackRate; });
+    video.addEventListener("timeupdate", function () {
+      if (!extAudio) return;
+      if (Math.abs(extAudio.currentTime - video.currentTime) > 0.3) {
+        try { extAudio.currentTime = video.currentTime; } catch (e) { /* pending */ }
+      }
+    });
+    video.addEventListener("ended", function () { if (extAudio) extAudio.pause(); });
+
+    var audioSelect = h("select", { class: "input", "aria-label": t("audio_track", "Audio track"), style: "max-width:180px" });
+    audioSelect.append(h("option", { value: "original" }, "Original"));
+    audioTracks.forEach(function (tr, i) {
+      var o = h("option", { value: String(i) }, trackName(tr) + (tr.web ? "" : " · native only"));
+      if (!tr.web) o.disabled = true; // mka/ac3/dts: ExoPlayer + desktop only
+      audioSelect.append(o);
+    });
+    audioSelect.addEventListener("change", function () {
+      var tr = audioSelect.value === "original" ? null : audioTracks[Number(audioSelect.value)];
+      setAudioTrack(tr).catch(function (e) { toast(e.message, "error"); audioSelect.value = "original"; });
+    });
+
+    var subSelect = h("select", { class: "input", "aria-label": t("subtitle_track", "Subtitle track"), style: "max-width:200px" });
+    subSelect.append(h("option", { value: "auto" }, current.hasSubtitle ? "Niva AI (English)" : "Off"));
+    subTracks.forEach(function (tr, i) {
+      var f = String(tr.file).toLowerCase();
+      var ok = f.endsWith(".srt") || f.endsWith(".vtt");
+      var o = h("option", { value: "t" + i }, trackName(tr) + (ok ? "" : " · native only"));
+      if (!ok) o.disabled = true; // ass/ssa: no <track> renderer in browsers
+      subSelect.append(o);
+    });
+    subSelect.addEventListener("change", function () {
+      chosenSub = subSelect.value;
+      var src = chosenSubSource();
+      var tr = video.querySelector("track");
+      if (!src) { if (tr) tr.remove(); return; }
+      rpc("GetStreamToken", { titleId: titleId, file: src })
+        .then(function (st) { return fetch(st.url + "?t=" + encodeURIComponent(st.token)); })
+        .then(function (res) { if (!res.ok) throw new Error("subtitles HTTP " + res.status); return res.text(); })
+        .then(function (text) {
+          var isVtt = /\.vtt$/i.test(src);
+          if (tr) tr.remove();
+          var el = h("track", { kind: "subtitles", label: "Niva", srclang: "en", default: true });
+          video.append(el);
+          el.src = URL.createObjectURL(new Blob([isVtt ? text : srtToVtt(text, subtitleOffset)], { type: "text/vtt" }));
+          if (video.textTracks[0]) video.textTracks[0].mode = "showing";
+        })
+        .catch(function (e) { toast("Subtitles failed: " + e.message, "error"); });
+    });
+
+    // stop the external audio together with the playback it belongs to
+    (function () {
+      var prevStop = playback.stop;
+      playback.stop = function () { teardownExtAudio(); prevStop(); };
+    })();
+
+    var trackGroup = h("div", { class: "ctl-group", role: "group", "aria-label": t("tracks", "Tracks") },
+      h("span", { class: "ctl-label" }, t("tracks", "Tracks")));
+    if (audioTracks.length) trackGroup.append(audioSelect);
+    if (subTracks.length || current.hasSubtitle) trackGroup.append(subSelect);
+    if (audioTracks.length === 0 && subTracks.length === 0) trackGroup.style.display = "none";
 
     var dualBtn = btn(t("dual_subtitles"), "cc", {
       class: "btn btn-ghost btn-small",
@@ -916,6 +1045,7 @@
         h("span", { class: "ctl-label" }, t("speed")), speedCtl, silenceBtn, cinemaBtn),
       h("div", { class: "ctl-group", role: "group", "aria-label": t("subtitles") },
         h("span", { class: "ctl-label" }, t("subtitles")), syncCtl, dualBtn, styleSel, chaptersBtn),
+      (audioTracks.length || subTracks.length) ? trackGroup : h("span"),
       h("div", { class: "ctl-group", role: "group", "aria-label": t("extras", "Extras") },
         h("span", { class: "ctl-label" }, t("extras", "Extras")), nightBtn, shareBtn, handoffBtn, timeBtn, downloadBtn));
 
@@ -955,6 +1085,22 @@
                 onclick: function () { location.hash = "#/watch/" + titleId + "?file=" + encodeURIComponent(x.file); },
               }));
             }
+            // UPDATE 13 — one link per extracted track (stream token signed
+            // on demand; opens the raw file from Drive).
+            (x.tracks || []).forEach(function (tr) {
+              if (!tr.file) return;
+              left.append(h("a", {
+                href: "#", class: "chip", style: "margin:.15rem .35rem 0 0;cursor:pointer",
+                title: tr.file,
+                onclick: function (ev) {
+                  ev.preventDefault();
+                  rpc("GetStreamToken", { titleId: titleId, file: tr.file })
+                    .then(function (st) { window.open(st.url + "?t=" + encodeURIComponent(st.token), "_blank"); })
+                    .catch(function (e) { toast(e.message, "error"); });
+                },
+              }, (tr.kind === "audio" ? "♪ " : tr.kind === "subtitle" ? "cc " : "▶ ") +
+                trackName(tr) + " · " + C.fmtBytes(tr.size || 0)));
+            });
             box.append(line);
           });
           return box;

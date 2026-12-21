@@ -59,9 +59,15 @@ export async function issueSessionResponse(
     "set-cookie",
     cookie(AT_COOKIE, access, { maxAge: AT_TTL_SECONDS, path: "/", httpOnly: true, secure, sameSite: "Lax" }),
   );
+  // v10 fix: the refresh cookie used to be scoped to /api, which meant
+  // /auth/drive and /auth/drive/callback (top-level navigations with no
+  // Bearer header) could never refresh an expired 15-minute access cookie —
+  // the Drive connect flow silently bounced the user back to the home page.
+  // Path=/ keeps it HttpOnly (JS still cannot read it) and lets the OAuth
+  // service-connect routes rotate the session themselves.
   headers.append(
     "set-cookie",
-    cookie(RT_COOKIE, refresh, { maxAge: RT_TTL_SECONDS, path: "/api", httpOnly: true, secure, sameSite: "Lax" }),
+    cookie(RT_COOKIE, refresh, { maxAge: RT_TTL_SECONDS, path: "/", httpOnly: true, secure, sameSite: "Lax" }),
   );
   return new Response(null, { status: 302, headers });
 }
@@ -133,6 +139,85 @@ export async function requireUser(
   return { payload, user };
 }
 
+// ------------------------------------------------------------------ cookie auto-refresh (v10)
+
+export interface RotatedSession {
+  access: string;
+  refresh: string;
+  secure: boolean;
+}
+
+/** Rotate a refresh token (shared by POST /api/refresh and the top-level
+ *  OAuth connect routes). Returns null when the token is unknown/expired. */
+async function rotateRefreshToken(env: Env, refresh: string, req: Request): Promise<{ user: UserRow; rotated: RotatedSession; sessionId: string } | null> {
+  const hash = await sha256Hex(refresh);
+  const row = await env.DB.prepare(
+    "SELECT * FROM refresh_tokens WHERE token_hash = ? AND revoked_at IS NULL AND expires_at > ?",
+  )
+    .bind(hash, Date.now())
+    .first<{ id: string; user_id: string }>();
+  if (!row) return null;
+  const user = await env.DB.prepare("SELECT * FROM users WHERE id = ?").bind(row.user_id).first<UserRow>();
+  if (!user) return null;
+
+  await env.DB.prepare("UPDATE refresh_tokens SET revoked_at = ? WHERE id = ?").bind(Date.now(), row.id).run();
+  const newRefresh = randomToken(32);
+  const newTokenId = uuid();
+  await env.DB.prepare(
+    "INSERT INTO refresh_tokens (id, user_id, token_hash, expires_at, created_at) VALUES (?, ?, ?, ?, ?)",
+  )
+    .bind(newTokenId, user.id, await sha256Hex(newRefresh), Date.now() + RT_TTL_SECONDS * 1000, Date.now())
+    .run();
+  const ua = req.headers.get("user-agent") ?? "";
+  const ip = req.headers.get("cf-connecting-ip") ?? "";
+  await env.DB.prepare(
+    `INSERT INTO sessions (id, user_id, ua, ip_hash, created_at, last_seen_at)
+     VALUES (?, ?, ?, ?, ?, ?)
+     ON CONFLICT(id) DO UPDATE SET last_seen_at = excluded.last_seen_at, ua = excluded.ua`,
+  )
+    .bind(newTokenId, user.id, ua.slice(0, 200), await sha256Hex(`${env.JWT_SECRET}:ip:${ip}`), Date.now(), Date.now())
+    .run()
+    .catch(() => {
+      /* pre-migration deploys have no sessions table — non-fatal */
+    });
+  const access = await signJwt({ sub: user.id, email: user.email, name: user.name }, env.JWT_SECRET, AT_TTL_SECONDS);
+  return {
+    user,
+    rotated: { access, refresh: newRefresh, secure: new URL(req.url).protocol === "https:" },
+    sessionId: newTokenId,
+  };
+}
+
+/** requireUser with one built-in second chance: top-level navigations (the
+ *  Drive/GitHub connect pages) carry no Bearer header, and the 15-minute
+ *  access cookie is routinely expired by the time the user comes back from
+ *  Google's consent screen. When the 30-day refresh cookie is still valid,
+ *  rotate the session here instead of bouncing the user to the sign-in card. */
+export async function requireUserAutoRefresh(
+  env: Env,
+  req: Request,
+): Promise<{ payload: { sub: string; email?: string; name?: string }; user: UserRow; rotated: RotatedSession | null }> {
+  try {
+    const { payload, user } = await requireUser(env, req);
+    return { payload, user, rotated: null };
+  } catch {
+    const refresh = tokenFromRequest(req).refresh;
+    if (!refresh) throw new ConnectError("unauthenticated", "missing access token");
+    const result = await rotateRefreshToken(env, refresh, req);
+    if (!result) throw new ConnectError("unauthenticated", "invalid or expired access token");
+    const payload = await verifyJwt(result.rotated.access, env.JWT_SECRET);
+    return { payload: payload!, user: result.user, rotated: result.rotated };
+  }
+}
+
+/** Set-Cookie headers that re-arm the browser session after a rotation. */
+export function refreshedCookieHeaders(rotated: RotatedSession): string[] {
+  return [
+    cookie(AT_COOKIE, rotated.access, { maxAge: AT_TTL_SECONDS, path: "/", httpOnly: true, secure: rotated.secure, sameSite: "Lax" }),
+    cookie(RT_COOKIE, rotated.refresh, { maxAge: RT_TTL_SECONDS, path: "/", httpOnly: true, secure: rotated.secure, sameSite: "Lax" }),
+  ];
+}
+
 // GET /api/session — cookie- or bearer-authenticated; returns a fresh access
 // token plus the profile list so the client can bootstrap immediately.
 export async function handleSession(req: Request, env: Env): Promise<Response> {
@@ -159,65 +244,16 @@ export async function handleRefresh(req: Request, env: Env): Promise<Response> {
   const refresh = cookieRefresh ?? req.headers.get("x-niva-refresh")?.trim() ?? bearerToken(req);
   if (!refresh) return json({ code: "unauthenticated", message: "missing refresh token" }, 401);
 
-  const hash = await sha256Hex(refresh);
-  const row = await env.DB.prepare(
-    "SELECT * FROM refresh_tokens WHERE token_hash = ? AND revoked_at IS NULL AND expires_at > ?",
-  )
-    .bind(hash, Date.now())
-    .first<{ id: string; user_id: string }>();
-  if (!row) return json({ code: "unauthenticated", message: "invalid or expired refresh token" }, 401);
+  const result = await rotateRefreshToken(env, refresh, req);
+  if (!result) return json({ code: "unauthenticated", message: "invalid or expired refresh token" }, 401);
+  const { user, rotated } = result;
 
-  const user = await env.DB.prepare("SELECT * FROM users WHERE id = ?").bind(row.user_id).first<UserRow>();
-  if (!user) return json({ code: "unauthenticated", message: "user no longer exists" }, 401);
-
-  // Rotation: revoke the old token, issue a new pair.
-  await env.DB.prepare("UPDATE refresh_tokens SET revoked_at = ? WHERE id = ?").bind(Date.now(), row.id).run();
-  const newRefresh = randomToken(32);
-  const newTokenId = uuid();
-  await env.DB.prepare(
-    "INSERT INTO refresh_tokens (id, user_id, token_hash, expires_at, created_at) VALUES (?, ?, ?, ?, ?)",
-  )
-    .bind(newTokenId, user.id, await sha256Hex(newRefresh), Date.now() + RT_TTL_SECONDS * 1000, Date.now())
-    .run();
-  // Session list (UPDATE 7c): a session row per device, refreshed on every
-  // rotation. ip_hash is keyed off JWT_SECRET (unsalted SHA-256 of an IP is
-  // trivially reversible; the raw IP is never stored).
-  const ua = req.headers.get("user-agent") ?? "";
-  const ip = req.headers.get("cf-connecting-ip") ?? "";
-  await env.DB.prepare(
-    `INSERT INTO sessions (id, user_id, ua, ip_hash, created_at, last_seen_at)
-     VALUES (?, ?, ?, ?, ?, ?)
-     ON CONFLICT(id) DO UPDATE SET last_seen_at = excluded.last_seen_at, ua = excluded.ua`,
-  )
-    .bind(newTokenId, user.id, ua.slice(0, 200), await sha256Hex(`${env.JWT_SECRET}:ip:${ip}`), Date.now(), Date.now())
-    .run()
-    .catch(() => {
-      /* pre-migration deploys have no sessions table — non-fatal */
-    });
-  const access = await signJwt({ sub: user.id, email: user.email, name: user.name }, env.JWT_SECRET, AT_TTL_SECONDS);
-
-  const secure = new URL(req.url).protocol === "https:";
-  const headers = new Headers();
-  headers.append(
-    "set-cookie",
-    cookie(AT_COOKIE, access, { maxAge: AT_TTL_SECONDS, path: "/", httpOnly: true, secure, sameSite: "Lax" }),
-  );
-  headers.append(
-    "set-cookie",
-    cookie(RT_COOKIE, newRefresh, {
-      maxAge: RT_TTL_SECONDS,
-      path: "/api",
-      httpOnly: true,
-      secure,
-      sameSite: "Lax",
-    }),
-  );
   // Native clients carry no cookie jar and the old token is now revoked, so they
   // must receive the rotated refresh token in the body. Web clients keep it in
   // the HttpOnly cookie only (never exposed to page JS).
-  const body: Record<string, unknown> = { user: toUser(user), access_token: access, expires_in: AT_TTL_SECONDS, session_id: newTokenId };
-  if (!cookieRefresh) body.refresh_token = newRefresh;
-  return json(body, 200, headers);
+  const body: Record<string, unknown> = { user: toUser(user), access_token: rotated.access, expires_in: AT_TTL_SECONDS, session_id: result.sessionId };
+  if (!cookieRefresh) body.refresh_token = rotated.refresh;
+  return json(body, 200, refreshedCookieHeaders(rotated));
 }
 
 // POST /api/logout — revokes the presented refresh token and clears cookies.

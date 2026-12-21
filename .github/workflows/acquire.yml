@@ -106,9 +106,10 @@ jobs:
         id: pick
         run: |
           set -euo pipefail
-          MEDIA=$(find work -type f \( -name '*.mp4' -o -name '*.mkv' -o -name '*.m4v' -o -name '*.webm' \) -printf '%s %p\n' | sort -rn | head -1 | cut -d' ' -f2-)
-          if [ -z "$MEDIA" ]; then echo "no media file found" >&2; exit 1; fi
-          echo "picked: $MEDIA"
+          ORIG=$(find work -type f \( -name '*.mp4' -o -name '*.mkv' -o -name '*.m4v' -o -name '*.webm' \) -printf '%s %p\n' | sort -rn | head -1 | cut -d' ' -f2-)
+          if [ -z "$ORIG" ]; then echo "no media file found" >&2; exit 1; fi
+          echo "picked: $ORIG"
+          MEDIA="$ORIG"
           if [[ "$MEDIA" == *.mkv ]]; then
             if ffmpeg -y -loglevel error -i "$MEDIA" -c copy work/remuxed.mp4; then
               MEDIA=work/remuxed.mp4
@@ -119,7 +120,9 @@ jobs:
           fi
           SIZE=$(stat -c%s "$MEDIA")
           echo "media=$MEDIA" >> "$GITHUB_OUTPUT"
+          echo "orig=$ORIG" >> "$GITHUB_OUTPUT"
           echo "MEDIA_PATH=$MEDIA" >> "$GITHUB_ENV"
+          echo "ORIG_PATH=$ORIG" >> "$GITHUB_ENV"
           echo "size=$SIZE" >> "$GITHUB_OUTPUT"
 
       # ---- ffprobe pass (UPDATE 3b / 6g / 6o / 6q): chapters, HDR format,
@@ -157,13 +160,36 @@ jobs:
           } >> "$GITHUB_OUTPUT"
           echo "probe: hdr='$HDR' runtime=${RUNTIME}min season=$SEASON episode=$EPISODE chapters=$(echo "$CHAPTERS" | jq length)"
 
+      # ---- UPDATE 13: extract EVERY track of the ORIGINAL container with
+      #      stream copy (no transcode): each video / audio / subtitle
+      #      stream becomes its own file. Runs on the pre-remux file because
+      #      MKV->MP4 drops every non-MP4-compatible track. The manifest
+      #      also names THE transcription audio track (EN/English by title,
+      #      else the first audio stream). ---------------------------------------
+      - name: Extract every track (stream copy — UPDATE 13)
+        id: tracks
+        run: |
+          set -euo pipefail
+          python3 backend/actions/extract_tracks.py \
+            --media "$ORIG_PATH" \
+            --out-dir work/tracks \
+            --manifest work/tracks.json
+          echo "tracks: $(jq '.tracks | length' work/tracks.json) — transcribe audio: $(jq -r '.transcribeAudio // "(none)"' work/tracks.json)"
+
       - name: Subtitles (transcribe + translate + original + transcript)
         if: ${{ fromJSON(github.event.client_payload.makeSubtitle || 'false') }}
         run: |
-          MEDIA="$MEDIA_PATH"
+          # UPDATE 13: transcribe the CHOSEN audio track only (the one whose
+          # title/language says EN or English, else the first) — the
+          # pre-extracted audio-only file, falling back to the muxed media.
+          TRANSCRIBE="work/tracks/$(jq -r '.transcribeAudio // empty' work/tracks.json)"
+          if [ ! -f "$TRANSCRIBE" ]; then
+            TRANSCRIBE="$MEDIA_PATH"
+          fi
+          echo "transcribing from: $TRANSCRIBE"
           backend/actions/report.sh "$(jq -r .jobId <<<"$P")" transcribe running 0.3 "ASR + translation"
           python3 backend/actions/subtitle_pipeline.py \
-            --media "$MEDIA" \
+            --media "$TRANSCRIBE" \
             --out work/subs.srt \
             --orig-out work/subs.orig.srt \
             --transcript-out work/transcript.jsonl \
@@ -171,20 +197,29 @@ jobs:
             --target English
           backend/actions/report.sh "$(jq -r .jobId <<<"$P")" mirror running 0.6 "subtitles ready"
 
-      # ---- uploads are serialized: media first, then sidecars (750 GB/day cap
-      #      is the ceiling; each release is ≤ 8 GiB). niva_drive.py exits 75 on
-      #      a 403 upload-quota error: the job is reported back as QUEUED
-      #      (retryable-next-day, never an instant failure) and the remaining
+      # ---- uploads are serialized into ONE Drive folder per title+
+      #      release (UPDATE 13): the muxed media first, then every
+      #      extracted track, then the subtitle sidecars, then manifest.json.
+      #      niva_drive.py exits 75 on a 403 upload-quota error: the job is
+      #      reported back as QUEUED (retryable-next-day) and the remaining
       #      steps are skipped via the quota step output. -------------------------
-      - name: Upload to Google Drive (storage + streaming source)
+      - name: Upload to Google Drive (per-track folder — UPDATE 13)
         id: drive
         run: |
           JOB=$(jq -r .jobId <<<"$P")
           MEDIA="$MEDIA_PATH"
           BASE=$(basename "$MEDIA")
+          TITLE_NAME=$(jq -r .titleName <<<"$P")
+          YEAR=$(jq -r '.year // 0' <<<"$P")
+          RELNAME=$(jq -r .releaseName <<<"$P")
+          # "Niva Media/<Name> (<year>) · <Release>/" — one folder, every track inside.
+          FOLDER=$(printf '%s (%s) · %s' "$TITLE_NAME" "$YEAR" "$RELNAME" \
+            | tr -d '\\/:*?"<>|' | tr -s ' ' | cut -c1-120)
+          echo "Drive folder: $FOLDER"
+          rm -f work/uploads.jsonl
 
-          upload() {  # stdout: JSON; exit 75 = Drive upload quota (retry tomorrow)
-            python3 backend/actions/niva_drive.py upload --file "$1" --name "$2"
+          upload() {  # stdout: JSON receipt; exit 75 = Drive upload quota (retry tomorrow)
+            python3 backend/actions/niva_drive.py upload --file "$1" --name "$2" --folder "$FOLDER"
           }
 
           set +e
@@ -199,8 +234,28 @@ jobs:
             echo "drive upload failed (exit $CODE)" >&2
             exit "$CODE"
           fi
-          FILES=$(jq -s '.' <<<"$OUT")
+          printf '%s\n' "$OUT" >> work/uploads.jsonl
           backend/actions/report.sh "$JOB" mirror running 0.8 "video uploaded to Drive"
+
+          # UPDATE 13 — every extracted track gets its own Drive file (+ link).
+          if [ -f work/tracks.json ]; then
+            while IFS= read -r TFILE; do
+              [ -n "$TFILE" ] || continue
+              set +e
+              OUT=$(upload "work/tracks/$TFILE" "$TFILE")
+              CODE=$?
+              set -e
+              if [ "$CODE" = "75" ]; then
+                backend/actions/report.sh "$JOB" mirror queued 0.85 "Drive upload quota reached — retrying tomorrow"
+                echo "quota=1" >> "$GITHUB_OUTPUT"
+                exit 0
+              elif [ "$CODE" != "0" ]; then
+                exit "$CODE"
+              fi
+              printf '%s\n' "$OUT" >> work/uploads.jsonl
+            done < <(jq -r '.tracks[] | select(.file != null) | .file' work/tracks.json)
+          fi
+          backend/actions/report.sh "$JOB" mirror running 0.9 "tracks uploaded to Drive"
 
           for SIDE in subs.srt:"${BASE%.*}.srt" subs.orig.srt:"${BASE%.*}.orig.srt" transcript.jsonl:"${BASE%.*}.transcript.jsonl"; do
             LOCAL="${SIDE%%:*}"; NAME="${SIDE#*:}"
@@ -210,16 +265,34 @@ jobs:
             CODE=$?
             set -e
             if [ "$CODE" = "75" ]; then
-              backend/actions/report.sh "$JOB" mirror queued 0.85 "Drive upload quota reached — retrying tomorrow"
+              backend/actions/report.sh "$JOB" mirror queued 0.92 "Drive upload quota reached — retrying tomorrow"
               echo "quota=1" >> "$GITHUB_OUTPUT"
               exit 0
             elif [ "$CODE" != "0" ]; then
               exit "$CODE"
             fi
-            FILES=$(jq -c ". + [$OUT]" <<<"$FILES")
+            printf '%s\n' "$OUT" >> work/uploads.jsonl
           done
-          echo "NIVA_FILES=$(jq -c . <<<"$FILES")" >> "$GITHUB_ENV"
-          backend/actions/report.sh "$JOB" mirror running 0.95 "Drive upload complete"
+
+          # manifest.json — the folder's table of contents (track list with
+          # Drive ids) + the slim release tracks for the worker callback.
+          python3 backend/actions/build_manifest.py \
+            --manifest work/tracks.json \
+            --uploads work/uploads.jsonl \
+            --drive-manifest work/manifest.json \
+            --release-tracks work/release_tracks.json
+          set +e
+          OUT=$(upload work/manifest.json manifest.json)
+          CODE=$?
+          set -e
+          if [ "$CODE" = "75" ]; then
+            backend/actions/report.sh "$JOB" mirror queued 0.96 "Drive upload quota reached — retrying tomorrow"
+            echo "quota=1" >> "$GITHUB_OUTPUT"
+            exit 0
+          elif [ "$CODE" != "0" ]; then
+            exit "$CODE"
+          fi
+          backend/actions/report.sh "$JOB" mirror running 0.95 "Drive upload complete (media + tracks + manifest)"
 
       - name: Index transcript for search (UPDATE 10)
         if: ${{ fromJSON(github.event.client_payload.makeSubtitle || 'false') && steps.drive.outputs.quota != '1' }}
@@ -235,6 +308,8 @@ jobs:
       - name: Finalize (worker callback)
         if: steps.drive.outputs.quota != '1'
         run: |
+          [ -f work/release_tracks.json ] || echo '[]' > work/release_tracks.json
+          FILES_JSON=$(jq -sc . work/uploads.jsonl)
           backend/actions/finalize.sh \
             "$(jq -r .jobId <<<"$P")" \
             "$(jq -r .titleId <<<"$P")" \
@@ -244,12 +319,13 @@ jobs:
             "$(basename "$MEDIA_PATH")" \
             "${{ steps.pick.outputs.size }}" \
             "$([ -f work/subs.srt ] && echo true || echo false)" \
-            "$NIVA_FILES" \
+            "$FILES_JSON" \
             '${{ steps.probe.outputs.chapters }}' \
             '${{ steps.probe.outputs.hdr }}' \
             '${{ steps.probe.outputs.runtime }}' \
             '${{ steps.probe.outputs.season }}' \
-            '${{ steps.probe.outputs.episode }}'
+            '${{ steps.probe.outputs.episode }}' \
+            "$(cat work/release_tracks.json)"
 
       - name: Report failure
         if: failure()

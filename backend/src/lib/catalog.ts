@@ -1,0 +1,272 @@
+// The IMDb-driven catalog (v10) — the product core:
+//
+//   The library is the WHOLE IMDb universe, not just what has been downloaded.
+//   A title exists (with a poster, details, seasons, episodes) even when it
+//   has no torrent and no source at all. Torrents are searched ONLY when the
+//   user presses play — and the user picks the release.
+//
+// Three data layers, all keyless:
+//   1. catalog-seed.json — 102 titles verified live against IMDb's public
+//      suggestion API at build time (scripts/build-catalog-seed.mjs). Powers
+//      the home rows (vitrin / new / best movies / best series / best
+//      animation) with ZERO upstream calls at request time.
+//   2. IMDb suggestion API — per-id / per-query lookups, D1-cached (24 h).
+//   3. TVMaze (series episodes) + OMDb (plot/genres/mpaa when OMDB_API_KEY is
+//      set) — fetched per catalog title, D1-cached (24 h).
+//
+// imdbapi.dev was removed: the domain no longer resolves, so the parents-guide
+// fetcher was dead weight (its callers already treat null as fail-closed).
+
+import seedJson from "./catalog-seed.json";
+import { ConnectError } from "../http";
+import { getOrFetch } from "./cache";
+import { fetchTitleMeta } from "./meta";
+import type { Env } from "../env";
+
+export interface CatalogItem {
+  imdbId: string;
+  title: string;
+  year: number;
+  kind: "movie" | "series" | "other";
+  poster: string;
+  posterFull: string;
+  stars: string;
+  rank: number;
+  rows: string[];
+}
+
+const SEED = seedJson as { schema: string; count: number; titles: CatalogItem[] };
+
+// ------------------------------------------------------------------ home rows
+
+export interface CatalogRow {
+  id: string;
+  title: string;
+  items: CatalogItem[];
+}
+
+const ROW_LABELS: Record<string, string> = {
+  vitrin: "Vitrin",
+  new: "New movies & shows",
+  best_movies: "Best movies",
+  best_series: "Best series",
+  best_animation: "Best animation",
+};
+
+function inSeedRow(row: string): CatalogItem[] {
+  return SEED.titles.filter((t) => t.rows.includes(row));
+}
+
+/** Deterministic day rotation: the same list for everyone today, a different
+ *  order tomorrow — the shelf feels alive without any user data. */
+function rotate(list: CatalogItem[], salt: string): CatalogItem[] {
+  const day = Math.floor(Date.now() / 86400_000);
+  let acc = 0;
+  for (const ch of `${salt}:${day}`) acc = (acc * 31 + ch.charCodeAt(0)) >>> 0;
+  const k = list.length ? acc % list.length : 0;
+  return [...list.slice(k), ...list.slice(0, k)];
+}
+
+/** GET home rows. `profileId` (optional) personalizes "Recommended for you". */
+export function buildCatalogRows(env: Env, profileId: string): CatalogRow[] {
+  const rows: CatalogRow[] = [
+    { id: "vitrin", title: ROW_LABELS.vitrin, items: inSeedRow("vitrin") },
+    { id: "new", title: ROW_LABELS.new, items: rotate(inSeedRow("new"), "new") },
+    {
+      id: "recommended",
+      title: ROW_LABELS.best_movies,
+      items: rotate([...inSeedRow("best_movies"), ...inSeedRow("best_series")], `rec:${profileId}:${env.JWT_SECRET.slice(0, 8)}`).slice(0, 18),
+    },
+    { id: "best_movies", title: ROW_LABELS.best_movies, items: inSeedRow("best_movies") },
+    { id: "best_series", title: ROW_LABELS.best_series, items: inSeedRow("best_series") },
+    { id: "best_animation", title: ROW_LABELS.best_animation, items: inSeedRow("best_animation") },
+  ];
+  // "Recommended for you" gets its own label when the profile is known.
+  if (profileId) rows[2].title = "Recommended for you";
+  return rows.map((r) => ({ ...r, items: r.items.slice(0, 20) }));
+}
+
+// ------------------------------------------------------------------ title details
+
+export interface CatalogEpisode {
+  episode: number;
+  name: string;
+  airdate: string;
+  runtimeMinutes: number;
+  rating: number;
+  image: string;
+  summary: string;
+  season: number;
+}
+
+export interface CatalogSeason {
+  season: number;
+  episodes: CatalogEpisode[];
+}
+
+export interface CatalogDetails {
+  imdbId: string;
+  title: string;
+  year: number;
+  kind: string;
+  poster: string;
+  posterFull: string;
+  stars: string;
+  rank: number;
+  // OMDb extras (null-safe when OMDB_API_KEY is not configured):
+  plot: string;
+  genres: string[];
+  runtimeMinutes: number;
+  mpaa: string;
+  imdbRating: number;
+  director: string;
+  cast: string[];
+  // TVMaze extras (series only):
+  totalSeasons: number;
+  seasons: CatalogSeason[];
+}
+
+interface TvmazeShow {
+  id: number;
+  name: string;
+  externals?: { imdb?: string | null };
+  image?: { original?: string; medium?: string } | null;
+}
+
+interface TvmazeEpisode {
+  season: number;
+  number: number | null;
+  name: string;
+  airdate: string;
+  runtime: number | null;
+  rating?: { average?: number | null };
+  image?: { original?: string; medium?: string } | null;
+  summary?: string | null;
+}
+
+function stripHtml(s: string | null | undefined): string {
+  return String(s ?? "").replace(/<[^>]*>/g, "").replace(/\s+/g, " ").trim().slice(0, 400);
+}
+
+/** TVMaze show for an IMDb id (search by name + externals.imdb match). */
+async function tvmazeFindShow(title: string, imdbId: string): Promise<TvmazeShow | null> {
+  const res = await fetch(`https://api.tvmaze.com/search/shows?q=${encodeURIComponent(title)}`, {
+    signal: AbortSignal.timeout(8000),
+  });
+  if (!res.ok) return null;
+  const data = (await res.json().catch(() => [])) as { show: TvmazeShow }[];
+  const found = (data ?? []).map((x) => x.show).filter(Boolean);
+  return found.find((s) => s.externals?.imdb === imdbId) ?? null;
+}
+
+/** Fetch + group all episodes of a TVMaze show. */
+async function tvmazeSeasons(showId: number): Promise<CatalogSeason[]> {
+  const res = await fetch(`https://api.tvmaze.com/shows/${showId}/episodes?specials=0`, {
+    signal: AbortSignal.timeout(8000),
+  });
+  if (!res.ok) return [];
+  const eps = ((await res.json().catch(() => [])) as TvmazeEpisode[]) ?? [];
+  const bySeason = new Map<number, CatalogEpisode[]>();
+  for (const e of eps) {
+    if (e.number == null) continue; // specials excluded
+    const list = bySeason.get(e.season) ?? [];
+    list.push({
+      episode: e.number,
+      name: e.name || `Episode ${e.number}`,
+      airdate: e.airdate ?? "",
+      runtimeMinutes: Number(e.runtime ?? 0),
+      rating: Number(e.rating?.average ?? 0),
+      image: e.image?.medium ?? e.image?.original ?? "",
+      summary: stripHtml(e.summary),
+      season: e.season,
+    });
+  }
+  return [...bySeason.entries()]
+    .sort((a, b) => a[0] - b[0])
+    .map(([season, episodes]) => ({ season, episodes: episodes.sort((a, b) => a.episode - b.episode) }));
+}
+
+const SUGGEST_BY_ID = "https://v3.sg.media-imdb.com/suggestion/t";
+
+interface SuggestionHit {
+  id: string;
+  l: string;
+  y?: number;
+  qid?: string;
+  rank?: number;
+  s?: string;
+  i?: { imageUrl?: string };
+}
+
+/** IMDb suggestion lookup by tt-id (the keyless resolver). */
+async function imdbById(imdbId: string): Promise<SuggestionHit | null> {
+  const res = await fetch(`${SUGGEST_BY_ID}/${encodeURIComponent(imdbId)}.json`, {
+    signal: AbortSignal.timeout(8000),
+    headers: { accept: "application/json" },
+  });
+  if (!res.ok) return null;
+  const data = (await res.json().catch(() => ({ d: [] }))) as { d?: SuggestionHit[] };
+  return (data.d ?? []).find((x) => x.id === imdbId) ?? null;
+}
+
+/** Full catalog details for one IMDb title, D1-cached 24 h (SWR). */
+export async function getCatalogDetails(
+  env: Env,
+  imdbId: string,
+  execCtx?: ExecutionContext,
+): Promise<CatalogDetails> {
+  if (!/^tt\d+$/.test(imdbId)) throw new ConnectError("invalid_argument", "imdbId must look like tt0903747");
+  const details = await getOrFetch<CatalogDetails | null>(
+    env,
+    `v1:catalog:${imdbId}`,
+    86400,
+    async (): Promise<CatalogDetails | null> => {
+      const hit = await imdbById(imdbId);
+      if (!hit) return null;
+      const kind = hit.qid === "tvSeries" || hit.qid === "tvMiniSeries" ? "series" : hit.qid === "movie" ? "movie" : "other";
+      const poster = hit.i?.imageUrl ?? "";
+      const meta = await fetchTitleMeta(env, imdbId).catch(() => null);
+
+      let seasons: CatalogSeason[] = [];
+      let totalSeasons = 0;
+      if (kind === "series") {
+        try {
+          const show = await tvmazeFindShow(hit.l, imdbId);
+          if (show) {
+            seasons = await tvmazeSeasons(show.id);
+            totalSeasons = seasons.length;
+          }
+        } catch {
+          /* TVMaze unreachable — the page still renders, just without episodes */
+        }
+      }
+      if (kind === "series" && !totalSeasons && meta?.totalSeasonsHint) {
+        totalSeasons = meta.totalSeasonsHint;
+      }
+
+      const details: CatalogDetails = {
+        imdbId,
+        title: hit.l,
+        year: Number(hit.y ?? 0),
+        kind,
+        poster: poster.replace(/\._V1_\.jpg$/, "._V1_QL75_UX420_.jpg"),
+        posterFull: poster,
+        stars: hit.s ?? "",
+        rank: Number(hit.rank ?? 0),
+        plot: meta?.plot ?? "",
+        genres: meta?.genres ?? [],
+        runtimeMinutes: meta?.runtimeMinutes ?? 0,
+        mpaa: meta?.mpaa ?? "",
+        imdbRating: meta?.imdbRating ?? 0,
+        director: meta?.director ?? "",
+        cast: meta?.cast ?? [],
+        totalSeasons,
+        seasons,
+      };
+      return details;
+    },
+    { swr: true, waitUntil: execCtx ? (p) => execCtx.waitUntil(p) : undefined },
+  );
+  if (!details) throw new ConnectError("not_found", "unknown IMDb title (no suggestion hit)");
+  return details;
+}

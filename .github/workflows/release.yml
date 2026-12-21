@@ -5,7 +5,8 @@ name: Release
 # a GitHub Release with:
 #   - niva-worker-bundle.zip, niva-website.zip, niva-api-contract.zip
 #   - desktop installers: Linux (.deb, .AppImage), Windows (.exe), macOS (.dmg, universal)
-#   - Android APK (signed when ANDROID_KEYSTORE_* secrets exist: `node scripts/android-keystore.mjs`)
+#   - Android APKs — Tauri 2 mobile (Rust + niva-core) with ExoPlayer playback
+#     (signed when ANDROID_KEYSTORE_* secrets exist: `node scripts/android-keystore.mjs`)
 #
 # Nothing runs on plain pushes and nothing runs on pull requests — CI and
 # Dependabot were removed in v7 (the deploy workflow is manual-only).
@@ -108,19 +109,32 @@ jobs:
 
       - name: Upload to release
         run: |
-          shopt -s globstar nullglob
-          files=(clients/desktop/src-tauri/target/**/bundle/deb/*.deb \
-                 clients/desktop/src-tauri/target/**/bundle/appimage/*.AppImage \
-                 clients/desktop/src-tauri/target/**/bundle/nsis/*.exe \
-                 clients/desktop/src-tauri/target/**/bundle/dmg/*.dmg)
-          [ ${#files[@]} -gt 0 ] || { echo "no installers produced" >&2; exit 1; }
+          # BUGFIX (v8): `shopt -s globstar` dies instantly on the macOS
+          # runner (its /bin/bash is 3.2 — globstar is bash 4). find(1) is
+          # portable across Linux / macOS / Git Bash, and read -d '' keeps
+          # filenames with spaces intact.
+          files=()
+          while IFS= read -r -d '' f; do
+            files+=("$f")
+          done < <(find clients/desktop/src-tauri/target -type f \
+              \( -path '*/bundle/deb/*.deb' \
+              -o -path '*/bundle/appimage/*.AppImage' \
+              -o -path '*/bundle/nsis/*.exe' \
+              -o -path '*/bundle/dmg/*.dmg' \) -print0)
+          if [ "${#files[@]}" -eq 0 ]; then
+            echo "no installers produced" >&2
+            exit 1
+          fi
           gh release upload "$TAG" --repo "$REPO" --clobber "${files[@]}"
 
   android:
+    name: android (Tauri + ExoPlayer)
     needs: release
     runs-on: ubuntu-latest
     env:
       KS_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+      ANDROID_NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}
+      ANDROID_NDK_ROOT: ${{ steps.ndk.outputs.ndk-path }}
     steps:
       - uses: actions/checkout@v4
 
@@ -129,11 +143,53 @@ jobs:
           distribution: temurin
           java-version: "17"
 
-      - uses: gradle/actions/setup-gradle@v4
+      # Tauri 2 mobile: Rust cross-compiles for Android ABIs through the NDK.
+      - id: ndk
+        uses: nttld/setup-ndk@v1
         with:
-          gradle-version: "8.7"
+          ndk-version: r27c
+          add-to-path: false
 
-      - name: Load signing key (if configured)
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi,i686-linux-android,x86_64-linux-android
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            core
+            clients/mobile/src-tauri
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: package-lock.json
+
+      - name: Install dependencies
+        run: npm ci --no-audit --no-fund
+
+      - name: Sync the shared UI into the webview bundle
+        run: node scripts/sync-ui.mjs
+
+      # The Android project is generated (never checked in), then patched with
+      # the native layer: NivaAndroid JS bridge + Media3/ExoPlayer activity.
+      - name: Init Android project (Tauri)
+        run: npx --yes @tauri-apps/cli@^2 android init --ci
+        working-directory: clients/mobile
+
+      - name: Patch Android app (ExoPlayer bridge)
+        run: node scripts/android-patch.mjs
+
+      - name: Build APKs (arm64 + armv7)
+        run: |
+          VER="${TAG#v}"
+          npx --yes @tauri-apps/cli@^2 android build --apk \
+            --target aarch64-linux-android --target armv7-linux-androideabi \
+            --config "{\"version\":\"$VER\"}"
+        working-directory: clients/mobile
+
+      - name: Sign release APKs (when a keystore is configured)
         if: env.KS_B64 != ''
         env:
           KS_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
@@ -141,25 +197,32 @@ jobs:
           KS_KEYPASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           echo "$KS_B64" | base64 -d > "$RUNNER_TEMP/niva.jks"
-          {
-            echo "NIVA_KEYSTORE_FILE=$RUNNER_TEMP/niva.jks"
-            echo "NIVA_KEYSTORE_PASSWORD=$KS_PASS"
-            echo "NIVA_KEY_ALIAS=$KS_ALIAS"
-            echo "NIVA_KEY_PASSWORD=$KS_KEYPASS"
-          } >> "$GITHUB_ENV"
+          BT=$(ls -d "$ANDROID_HOME"/build-tools/*/ | sort -V | tail -1)
+          for APK in $(find clients/mobile/src-tauri/gen/android/app/build/outputs/apk -name '*-release-*.apk' -o -name 'app-*-release.apk' | sort -u); do
+            OUT="${APK%.apk}-signed.apk"
+            zipalign -f -p 4 "$APK" "$OUT"
+            "$BT/apksigner" sign --ks "$RUNNER_TEMP/niva.jks" --ks-key-alias "$KS_ALIAS" \
+              --ks-pass "pass:$KS_PASS" --key-pass "pass:${KS_KEYPASS:-$KS_PASS}" "$OUT"
+            "$BT/apksigner" verify "$OUT"
+            cp "$OUT" "$APK"
+            echo "signed $APK"
+          done
 
-      - name: Build APK
+      - name: Collect APKs
         run: |
-          export NIVA_VERSION_NAME="${TAG#v}" NIVA_VERSION_CODE="${{ github.run_number }}"
-          if [ -n "$KS_B64" ]; then
-            gradle assembleRelease --no-daemon --stacktrace
-            cp app/build/outputs/apk/release/app-release.apk niva-android.apk
-          else
-            echo "No signing key configured — shipping the debug-signed APK."
-            gradle assembleDebug --no-daemon --stacktrace
-            cp app/build/outputs/apk/debug/app-debug.apk niva-android-debug.apk
-          fi
-        working-directory: clients/mobile
+          mkdir -p dist-apk
+          find clients/mobile/src-tauri/gen/android/app/build/outputs/apk \
+            -name '*.apk' -exec cp {} dist-apk/ \;
+          ls -la dist-apk
 
       - name: Upload to release
-        run: gh release upload "$TAG" --repo "$REPO" --clobber clients/mobile/niva-android*.apk
+        run: |
+          files=()
+          while IFS= read -r -d '' f; do
+            files+=("$f")
+          done < <(find dist-apk -type f -name '*.apk' -print0)
+          if [ "${#files[@]}" -eq 0 ]; then
+            echo "no APKs produced" >&2
+            exit 1
+          fi
+          gh release upload "$TAG" --repo "$REPO" --clobber "${files[@]}"

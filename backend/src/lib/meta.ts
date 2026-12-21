@@ -26,6 +26,10 @@ export interface ImdbSuggestion {
   kind: "movie" | "series" | "other";
   aliases: string[];
   image?: string;
+  /** IMDb popularity rank (lower = more popular). 0 when unknown. */
+  rank?: number;
+  /** "Bryan Cranston, Aaron Paul" — top-billed cast string. */
+  stars: string;
 }
 
 interface SuggestionRaw {
@@ -36,6 +40,8 @@ interface SuggestionRaw {
     qid?: string;
     s?: string;
     aka?: string;
+    rank?: number;
+    i?: { imageUrl?: string };
   }[];
 }
 
@@ -62,8 +68,13 @@ export async function imdbSuggest(env: Env, query: string, execCtx?: ExecutionCo
             imdbId: d.id as string,
             title: d.l as string,
             year: Number(d.y ?? 0),
-            kind: d.qid === "tvSeries" ? ("series" as const) : d.qid === "movie" ? ("movie" as const) : ("other" as const),
+            kind: d.qid === "tvSeries" || d.qid === "tvMiniSeries" ? ("series" as const) : d.qid === "movie" ? ("movie" as const) : ("other" as const),
             aliases: d.aka ? String(d.aka).split(",").map((s) => s.trim()).filter(Boolean) : [],
+            // v10: the suggestion payload carries the poster — surface it so
+            // the search page and catalog pages can show real artwork.
+            image: d.i?.imageUrl ?? undefined,
+            rank: Number(d.rank ?? 0),
+            stars: d.s ?? "",
           }));
       } catch {
         return [];
@@ -83,6 +94,8 @@ export interface TitleMeta {
   runtimeMinutes: number;
   imdbRating: number;
   plot: string;
+  /** OMDb reports this for series ("9", "12", ...). 0 for movies / unknown. */
+  totalSeasonsHint: number;
 }
 
 export async function fetchTitleMeta(env: Env, imdbId: string, execCtx?: ExecutionContext): Promise<TitleMeta | null> {
@@ -109,6 +122,7 @@ export async function fetchTitleMeta(env: Env, imdbId: string, execCtx?: Executi
           runtimeMinutes: runtime ? Number(runtime[1]) : 0,
           imdbRating: Number(d.imdbRating) || 0,
           plot: (d.Plot ?? "").slice(0, 500),
+          totalSeasonsHint: Number(d.totalSeasons) || 0,
         } satisfies TitleMeta;
       } catch {
         return null;

@@ -99,6 +99,14 @@ curl -X POST "https://<host>/niva.v1.Api/GetStreamToken" \
   -H "connect-protocol-version: 1" \
   -d '{"titleId":"<uuid>","file":"Dune.2021.mp4"}'
 # → {"url":"https://<host>/stream/<uuid>/Dune.2021.mp4","token":"...","mode":"STREAM_MODE_DIRECT","expiresAt":...}
+
+# UPDATE 13 — per-track exports: every extracted track is its own Drive file
+# and streams through the same RPC (listed in the release's `tracks`):
+curl -X POST "https://<host>/niva.v1.Api/GetStreamToken" \
+  -H "authorization: Bearer $AT" -H "content-type: application/json" \
+  -H "connect-protocol-version: 1" \
+  -d '{"titleId":"<uuid>","file":"Dune.2021.a01.jpn.ac3.mka"}'
+# → {"url":"https://<host>/stream/<uuid>/Dune.2021.a01.jpn.ac3.mka", ...}
 ```
 
 Responses are proto-JSON (camelCase, enum value names such as
@@ -199,9 +207,27 @@ Body (`job-update`):
                             "sizeBytes": 4200000000, "seeders": 0,
                             "magnet": "", "infohash": "", "score": 0,
                             "reasons": [], "file": "Dune.2021.mp4",
-                            "hasSubtitle": true }] }
+                            "hasSubtitle": true,
+                            "tracks": [{ "kind": "video", "index": 0,
+                                         "ordinal": 0, "codec": "h264",
+                                         "language": "", "title": "",
+                                         "file": "Dune.2021.v00.h264.mkv",
+                                         "size": 3900000000, "web": false },
+                                       { "kind": "audio", "index": 1,
+                                         "ordinal": 0, "codec": "aac",
+                                         "language": "eng", "title": "English 5.1",
+                                         "file": "Dune.2021.a00.eng.aac.m4a",
+                                         "size": 210000000, "web": true }] }] }
 }
 ```
+
+UPDATE 13 — the acquire runner extracts EVERY track with stream copy (no
+transcode) into a per-title Drive folder (`Niva Media/<Name> (<year>) ·
+<Release>/`) and reports the `tracks` array above. `kind` is
+`video | audio | subtitle`, `web` marks browser-playable audio containers
+(`m4a/mp3/flac/opus/ogg` — `.mka`/AC3/DTS is ExoPlayer + desktop only).
+The transcription always uses ONE audio track: the one whose title/language
+says EN or English, else the first audio stream.
 
 `status` values: `queued | running | done | failed | cancelled`.
 `stage` values: `search | acquire | transcribe | translate | sync | mirror | finalize`.

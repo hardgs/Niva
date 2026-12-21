@@ -26,18 +26,15 @@ async function main() {
   let failed = false;
   let seq = 0;
   for (const route of ROUTES) {
-    // The home route tests the true unauthed landing (server session OFF);
-    // every iteration navigates with a UNIQUE QUERY so the document fully
-    // reloads — hash-only gotos never re-boot the app, which would silently
-    // re-test the same page instead of the target route.
+    // DETERMINISTIC (v10): set the session state FIRST, then do ONE full
+    // document load with the target hash. The old flow (boot with the session
+    // off → flip the session → hash-navigate) was a race: depending on
+    // timing, "home" scanned the signed-out landing OR the signed-in home,
+    // so the gate silently tested a different page run to run.
     if (!route.authed) await fetch(`${url}/__test/session?on=0`);
-    await page.goto(`${url}/?r=${seq++}#/library`);
-    if (!route.authed) {
-      await page.goto(`${url}/?r=a${seq++}`);
-      await fetch(`${url}/__test/session?on=1`);
-    }
-    await page.evaluate((hash) => { location.hash = hash; }, route.hash);
-    await page.waitForTimeout(700);
+    else await fetch(`${url}/__test/session?on=1`);
+    await page.goto(`${url}/?r=${seq++}${route.hash}`);
+    await page.waitForTimeout(1100);
     const results = await new AxeBuilder({ page }).analyze();
     const serious = results.violations.filter((v) => v.impact === "critical" || v.impact === "serious");
     const label = serious.length === 0 ? "OK" : `${serious.length} critical/serious`;

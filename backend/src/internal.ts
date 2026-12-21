@@ -70,10 +70,13 @@ async function upsertTitle(env: Env, title: NonNullable<InternalUpdate["title"]>
 
   for (const r of title.releases ?? []) {
     if (!r.releaseName) continue;
-    const dupe = releases.some(
+    const idx = releases.findIndex(
       (x) => x.releaseName === r.releaseName && (x.infohash ?? "") === (r.infohash ?? ""),
     );
-    if (!dupe) releases.push(r);
+    if (idx === -1) releases.push(r);
+    else releases[idx] = { ...releases[idx], ...r }; // UPDATE 13: re-acquiring a
+    // release refreshes file / hasSubtitle / tracks instead of leaving the
+    // stale row behind (the old skip-if-dupe could never update a release).
   }
 
   // Extra metadata the runner reports from ffprobe (UPDATE 6g/6o/3b): MKV
@@ -167,10 +170,12 @@ export async function handleInternalUpdate(req: Request, env: Env, execCtx?: Exe
     titleId = await upsertTitle(env, update.title);
   }
 
-  // Drive file ids reported by the runner after uploading (media + subtitles).
+  // Drive file ids reported by the runner after uploading (media + every
+  // extracted track + subtitle sidecars — UPDATE 13 raised the cap from 20 to
+  // 64 because one release can carry a dozen tracks).
   if (titleId && Array.isArray(update.files)) {
     const stmts: D1PreparedStatement[] = [];
-    for (const f of update.files.slice(0, 20)) {
+    for (const f of update.files.slice(0, 64)) {
       if (!f.name || f.name.includes("/") || !f.driveId || !/^[A-Za-z0-9_-]{10,}$/.test(f.driveId)) continue;
       const size = Math.max(0, Math.trunc(Number(f.size) || 0));
       stmts.push(

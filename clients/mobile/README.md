@@ -1,57 +1,52 @@
-# Niva Mobile — Android
+# Niva Mobile — Tauri 2 (Android)
 
-The Android client of the Niva platform. Independent app — Connect-JSON RPC
-over OkHttp, signed stream URLs, native playback with Media3/ExoPlayer. Not
-a mirror of the PWA; it ships its own interface (the shared UI files are
-bundled at `app/src/main/assets/web` by `sync-ui.mjs`) and offline-first
-downloads.
+The Android client of the Niva platform. One Rust core shared with the desktop
+app (`niva-core`): Connect-JSON RPC, token refresh, stream URL signing — all
+through the same crate. The webview runs the **shared UI** (`ui-dist`, synced
+from `ui/public` by `backend/scripts/sync-ui.mjs`), so the catalog experience
+(home rows, IMDb details, seasons + episodes, torrent picker) is identical to
+the PWA.
 
-## What is implemented
+## Playback — ExoPlayer, not libmpv
 
-| Piece | Where | Notes |
-| --- | --- | --- |
-| Connect-JSON API | `app/src/main/java/app/niva/mobile/NivaApi.kt` | OkHttp; bearer access token; `/api/refresh` rotation via `x-niva-refresh` |
-| Sign-in | `LoginActivity.kt` | **Username + password form** (`POST /api/auth/login` + `x-niva-client: native`, both tokens stored). The OAuth WebView login was removed. `NivaApi.login()` carries the native header flow |
-| Library | `MainActivity.kt` | `ListTitles` + release readiness; editable server URL (SharedPreferences); deep links `niva://watch/{titleId}` and `niva://handoff/{code}` |
-| Player | `PlayerActivity.kt` | Media3 `ExoPlayer` (progressive + HLS), resume, one-shot `?skip=` deep-link seek, **native overlay controls**: Skip Intro/Recap, chapter prev/next + chapter list (`title.chapters`), pitch-preserving speed cycle (1×/1.25×/1.5×/2×); watch-position queue flushed as ≤ 100-event `UpdateWatchPosition` batches, removing exactly the sent ids (flush bug fixed) |
+Android does NOT use libmpv (that is the desktop's player). Playback goes
+through **Media3 / ExoPlayer**:
 
-## Known gaps (updated 2026-12-21)
-
-- **Audio/subtitle track selection + subtitle side-loading** — skip/chapter/
-  speed controls shipped; track pickers are next.
-- **`Downloads.kt` is dead code** — the offline manager (queue, Wi-Fi-only
-  toggle, sidecar writer, extract to `Movies/Niva`) is implemented but wired
-  to nothing. Offline-first ("download now, watch next time") lands with the
-  offline library screen.
-- ~~Batch flush bug~~ **fixed (2026-12-21)**: flush batches send ≤ 100
-  events and remove exactly the sent ids, so nothing drops.
-- No background flush (WorkManager) — sync happens while the player lives.
-- `usesCleartextTraffic="false"`: plain-http self-hosted origins are blocked
-  by design.
-
-## Build
-
-```bash
-# from clients/mobile (Android Studio opens this folder directly)
-gradle assembleDebug        # or ./gradlew after running `gradle wrapper`
+```
+webview UI  ──window.NivaAndroid.play(url, title, subUrl)──▶  NivaBridge
+NivaBridge ──Intent──▶  PlayerActivity (Media3 ExoPlayer, full-screen)
+PlayerActivity ──▶ signed stream URL (/stream/<titleId>/<file>?t=<token>)
 ```
 
-Tagged releases (`.github/workflows/release.yml`) build a debug APK and
-attach it to the GitHub Release.
+`MainActivity` extends the Tauri-generated `TauriActivity` and installs the
+bridge on `onWebViewCreate`. `PlayerActivity` is full-screen sensor-landscape
+with an optional external VTT subtitle sidecar (also a signed /stream URL).
 
-Requirements: JDK 17, Android SDK 34 (Android Studio bundles both).
+## Build (GitHub Actions or locally)
 
-## iOS (planned)
+The Android project itself is generated, never checked in:
 
-Swift + AVPlayer consuming the same signed stream URLs; libmpv is not used
-on iOS (licensing + platform constraints). The runner already remuxes to
-MP4 for exactly this reason.
+```bash
+node scripts/sync-ui.mjs                      # shared UI -> clients/mobile/ui-dist
+cd clients/mobile
+npx @tauri-apps/cli android init              # generates src-tauri/gen/android
+cd ../.. && node scripts/android-patch.mjs    # injects NivaAndroid bridge + ExoPlayer
+cd clients/mobile
+npx @tauri-apps/cli android build --apk \
+  --target aarch64-linux-android --target armv7-linux-androideabi
+```
 
-## Non-negotiables honored
+The tag workflow (`.github/workflows/release.yml`) runs exactly this on every
+`v*` tag and uploads the APKs to the GitHub Release, signing them with
+`ANDROID_KEYSTORE_*` secrets when configured (`scripts/android-keystore.mjs`
+creates such a keystore).
 
-- Client holds only Niva session tokens — never OAuth client secrets or any
-  Google credentials.
-- Playback uses short-lived HMAC stream tokens against the Worker, which
-  streams from Google Drive; the app never talks to Google.
-- Mobile playback is native (Media3/ExoPlayer), satisfying the
-  platform-player rule.
+## Commands exposed to the webview
+
+| Command | Purpose |
+| --- | --- |
+| `niva_call(server, method, body, access)` | Unary `niva.v1.Api` RPC via niva-core |
+| `niva_refresh(server, refresh)` | Rotate the session (returns the new token pair) |
+| `get_stream_url(server, titleId, file, access)` | Signed `/stream/...?t=` URL for ExoPlayer |
+| `open_in_browser(url)` | Service connects (Google Drive / GitHub) on the provider's official page |
+| `window.NivaAndroid.play/toast` | JS bridge: ExoPlayer playback + native toasts |

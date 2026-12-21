@@ -19,6 +19,15 @@ const MIME: Record<string, string> = {
   mkv: "video/x-matroska",
   srt: "application/x-subrip",
   vtt: "text/vtt",
+  // UPDATE 13 — per-track exports (audio-only / subtitle-only files):
+  mka: "audio/x-matroska",
+  m4a: "audio/mp4",
+  mp3: "audio/mpeg",
+  flac: "audio/flac",
+  opus: "audio/opus",
+  ogg: "audio/ogg",
+  aac: "audio/aac",
+  ass: "text/x-ssa",
 };
 
 export interface StreamClaim {

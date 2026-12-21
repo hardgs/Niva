@@ -29,6 +29,9 @@ SRT_BLOCK = re.compile(
     r"(\d+)\s*\n(\d{2}:\d{2}:\d{2}[,.]\d{3} --> \d{2}:\d{2}:\d{2}[,.]\d{3})\n(.*?)(?=\n\s*\n|\Z)",
     re.S,
 )
+# UPDATE 13 — which audio track gets transcribed: match EN/English in the
+# track title, else the first audio stream. ONE track only.
+ENGLISH_RE = re.compile(r"(^|[^a-z])(en|english)([^a-z]|$)", re.I)
 
 
 def say(msg: str) -> None:
@@ -70,18 +73,61 @@ def http(req: urllib.request.Request, timeout: int, retries: int = 3):
     raise RuntimeError(f"request failed after {retries} attempts: {last}")
 
 
-def extract_audio(media: str, workdir: str) -> str:
-    """Split audio into 10-min mono wav chunks, return the chunk directory."""
+def english_track_score(title: str, language: str) -> int:
+    """UPDATE 13 (pure): title evidence (EN/English in the track title) is
+    worth 3, an en language tag is worth 2; higher wins, the earliest
+    stream breaks ties (done by the caller)."""
+    score = 0
+    if title and ENGLISH_RE.search(title):
+        score += 3
+    if language and (language.lower() == "en" or language.lower().startswith("en-")):
+        score += 2
+    return score
+
+
+def pick_audio_stream(media: str, forced: int | None = None) -> int:
+    """UPDATE 13: choose the audio stream to transcribe — the one whose
+    title/language says EN or English, else the first audio stream.
+    `forced` is a 0-based audio-stream ordinal (—audio-map) that overrides
+    the heuristic. Returns -1 when there is no audio at all."""
+    p = subprocess.run(
+        ["ffprobe", "-v", "quiet", "-print_format", "json", "-select_streams", "a",
+         "-show_entries", "stream=index:stream_tags=language,title", media],
+        capture_output=True, text=True, check=False,
+    )
+    try:
+        streams = json.loads(p.stdout).get("streams", [])
+    except (ValueError, AttributeError):
+        return -1
+    if not streams:
+        return -1
+    if forced is not None and 0 <= forced < len(streams):
+        return forced
+    best, best_score = 0, 0
+    for i, s in enumerate(streams):
+        tags = s.get("tags") or {}
+        sc = english_track_score(str(tags.get("title", "")), str(tags.get("language", "")))
+        if sc > best_score:
+            best, best_score = i, sc
+    say(f"transcribing audio stream a:{best} (EN/English by title, else the first)")
+    return best
+
+
+def extract_audio(media: str, workdir: str, audio_map: int = -1) -> str:
+    """Split audio into 10-min mono wav chunks, return the chunk directory.
+    UPDATE 13: `audio_map` selects WHICH audio stream (0-based ordinal) —
+    the EN/English track when the file carries several."""
     chunk_dir = os.path.join(workdir, "wav")
     os.makedirs(chunk_dir, exist_ok=True)
-    say("extracting audio (ffmpeg, 10-minute chunks)")
-    subprocess.run(
-        ["ffmpeg", "-y", "-loglevel", "error", "-i", media,
-         "-vn", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le",
-         "-f", "segment", "-segment_time", str(CHUNK_SECONDS),
-         os.path.join(chunk_dir, "seg%03d.wav")],
-        check=True,
-    )
+    say(f"extracting audio (ffmpeg, 10-minute chunks, stream copy -> wav)")
+    cmd = ["ffmpeg", "-y", "-loglevel", "error"]
+    if audio_map >= 0:
+        cmd += ["-map", f"0:a:{audio_map}"]
+    cmd += ["-i", media,
+            "-vn", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le",
+            "-f", "segment", "-segment_time", str(CHUNK_SECONDS),
+            os.path.join(chunk_dir, "seg%03d.wav")]
+    subprocess.run(cmd, check=True)
     return chunk_dir
 
 
@@ -214,6 +260,8 @@ def main() -> int:
     ap.add_argument("--out", required=True)
     ap.add_argument("--groq-key", required=True)
     ap.add_argument("--target", default="English")
+    ap.add_argument("--audio-map", type=int, default=None,
+                    help="0-based audio stream to transcribe (UPDATE 13). Default: the EN/English track by title, else the first audio stream.")
     ap.add_argument("--orig-out", default=None,
                     help="also write the original-language SRT to this path (dual subtitles)")
     ap.add_argument("--transcript-out", default=None,
@@ -223,7 +271,10 @@ def main() -> int:
     workdir = os.path.dirname(os.path.abspath(args.out))
     os.makedirs(workdir, exist_ok=True)
 
-    chunk_dir = extract_audio(args.media, workdir)
+    audio_map = pick_audio_stream(args.media, args.audio_map)
+    # -1: ffprobe found no audio stream list (or the file is unreadable) —
+    # run without -map and let ffmpeg pick its default audio stream.
+    chunk_dir = extract_audio(args.media, workdir, audio_map)
     cues = transcribe_all(args.groq_key, chunk_dir)
     say(f"{len(cues)} cues transcribed")
 

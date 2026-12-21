@@ -1,0 +1,6 @@
+{
+  "identifier": "default",
+  "description": "Niva mobile main window capabilities",
+  "windows": ["main"],
+  "permissions": ["core:default"]
+}
