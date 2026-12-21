@@ -14,6 +14,10 @@ import { randomBytes } from "node:crypto";
 import { fileURLToPath } from "node:url";
 
 const BACKEND = fileURLToPath(new URL("../backend/", import.meta.url));
+// GitHub forbids repo secrets starting with GITHUB_, so CI passes GH_OAUTH_*.
+for (const k of ["CLIENT_ID", "CLIENT_SECRET"]) {
+  process.env[`GITHUB_${k}`] ||= process.env[`GH_OAUTH_${k}`] || "";
+}
 const AUTO_GENERATE = ["JWT_SECRET", "STREAM_HMAC_SECRET", "INTERNAL_HMAC_SECRET"];
 const OPTIONAL = [
   "GOOGLE_CLIENT_ID",
@@ -21,6 +25,7 @@ const OPTIONAL = [
   "GITHUB_CLIENT_ID",
   "GITHUB_CLIENT_SECRET",
   "GHA_TOKEN",
+  "OMDB_API_KEY",
   "ADMIN_EMAIL", // library owner who may connect Google Drive (default: first user to sign in)
 ];
 

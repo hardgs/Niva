@@ -15,6 +15,7 @@
 //   GITHUB_CLIENT_ID / GITHUB_CLIENT_SECRET       GitHub click-auth
 //   ADMIN_EMAIL                                   library owner (may connect Google Drive)
 //   GHA_TOKEN                                     dispatch jobs to GitHub Actions
+//   OMDB_API_KEY                                  plots, MPAA ratings, cast
 // Flags: --rotate-internal   regenerate INTERNAL_HMAC_SECRET (Worker + GitHub)
 
 import { spawnSync } from "node:child_process";
@@ -44,6 +45,13 @@ if (existsSync(envFile)) {
     const m = line.match(/^\s*([A-Z][A-Z0-9_]*)\s*=\s*(.*?)\s*$/);
     if (m && !(m[1] in process.env)) process.env[m[1]] = m[2].replace(/^["']|["']$/g, "");
   }
+}
+
+// OMDb key may also live in backend/.dev.vars (local dev): reuse it on deploy.
+const devVars = join(BACKEND, ".dev.vars");
+if (!process.env.OMDB_API_KEY && existsSync(devVars)) {
+  const m = readFileSync(devVars, "utf8").match(/^\s*OMDB_API_KEY\s*=\s*(.*?)\s*$/m);
+  if (m) process.env.OMDB_API_KEY = m[1].replace(/^["']|["']$/g, "");
 }
 
 function run(cmd, args, { cwd = ROOT, input, inherit = false, env } = {}) {
