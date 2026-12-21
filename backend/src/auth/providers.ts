@@ -1,220 +1,185 @@
-// Click-auth OAuth for Google and GitHub.
+// Service connect — OAuth against official provider pages, per account.
 //
-// Flow (web):
-//   UI button -> GET /auth/{provider}
-//              -> 302 to provider authorize URL + HttpOnly state cookie
-//              -> provider -> GET /auth/{provider}/callback?code&state
-//              -> code exchange, profile fetch, D1 upsert
-//              -> 302 to /#/auth with niva_at / niva_rt cookies set
-//   The web client then reads GET /api/session (cookie-authenticated) and
-//   holds the access token for Bearer calls.
+// Niva's product model (v6): the platform login is username + password ONLY
+// (backend/src/api/credentials.ts). Google / GitHub are never login providers.
+// They appear exclusively as one-click "Connect to …" buttons in Settings:
 //
-// Flow (device/clients):
-//   GET /auth/{provider}?flow=device -> callback returns the tokens on
-//   /device.html for copy-paste (desktop/mobile apps come in later phases).
+//   Connect to Google  -> /auth/drive            (Drive storage, drive.file)
+//   Connect to GitHub  -> /auth/github/connect   (runner token, repo scope)
+//
+// Flow (GitHub runners):
+//   Settings button -> GET /auth/github/connect      (requires a Niva session)
+//                   -> 302 github.com/login/oauth/authorize + state cookie
+//                   -> GET /auth/github/connect/callback?code&state
+//                   -> code exchange -> access token sealed AES-GCM per user
+//                   -> 302 /#/settings?connected=github
+// The sealed token is what jobs/dispatch uses for repository_dispatch, so no
+// user ever hand-makes a PAT (GHA_TOKEN stays as a deploy-level fallback).
 
 import { cookie, parseCookies, randomHex } from "../util";
-import type { Env, UserRow } from "../env";
-import { issueSessionResponse } from "./session";
+import type { Env } from "../env";
+import { json } from "../http";
+import { requireUser } from "./session";
+import { sealSecret } from "../drive";
+import { kvGet, kvPut, kvDel } from "../lib/kv";
 
-export type Provider = "google" | "github";
-
-const STATE_COOKIE = "niva_oauth_state";
+const STATE_COOKIE = "niva_gh_state";
 const STATE_TTL = 600; // 10 minutes
+const AUTHORIZE_URL = "https://github.com/login/oauth/authorize";
+const TOKEN_URL = "https://github.com/login/oauth/access_token";
+// `repo` covers repository_dispatch + reading workflow status. Nothing more.
+const RUNNER_SCOPE = "repo";
 
-function authorizeUrl(provider: Provider, env: Env, origin: string, state: string): string {
-  const u = new URL(
-    provider === "google"
-      ? "https://accounts.google.com/o/oauth2/v2/auth"
-      : "https://github.com/login/oauth/authorize",
-  );
-  u.searchParams.set("client_id", provider === "google" ? env.GOOGLE_CLIENT_ID : env.GITHUB_CLIENT_ID);
-  u.searchParams.set("redirect_uri", `${origin}/auth/${provider}/callback`);
-  u.searchParams.set("response_type", "code");
-  u.searchParams.set("scope", provider === "google" ? "openid email profile" : "read:user user:email");
-  u.searchParams.set("state", state);
-  if (provider === "google") u.searchParams.set("prompt", "select_account");
-  return u.toString();
+/** kv record shape for the per-account GitHub runner token. */
+export interface GithubRunnerSecret {
+  sealed: string; // AES-256-GCM sealed access token (drive sealSecret format)
+  login: string; // github account name, shown in Settings
+  last4: string; // last 4 chars, shown in Settings
+  connectedAt: number;
 }
 
-export function beginOAuth(provider: Provider, env: Env, url: URL): Response {
-  const flow = url.searchParams.get("flow") === "device" ? "device" : "web";
-  const state = `${randomHex(16)}.${flow}`;
-  const secure = url.protocol === "https:";
-  const res = new Response(null, {
+export function githubRunnerKey(userId: string): string {
+  return `v1:github_runner:${userId}`;
+}
+
+export async function getGithubRunnerToken(env: Env, userId: string): Promise<string | null> {
+  const rec = await kvGet<GithubRunnerSecret>(env, githubRunnerKey(userId));
+  if (!rec?.sealed) return null;
+  try {
+    return await sealOpen(env, rec.sealed);
+  } catch {
+    return null; // JWT_SECRET changed — the user simply reconnects
+  }
+}
+
+async function sealOpen(env: Env, sealed: string): Promise<string> {
+  const { openSecret } = await import("../drive");
+  return openSecret(env.JWT_SECRET, sealed);
+}
+
+// ------------------------------------------------------------------ connect
+
+/** GET /auth/github/connect — must already hold a Niva session (web cookie or
+ *  Bearer). Opens GitHub's official authorize page; no tokens are hand-made. */
+export async function beginGithubConnect(req: Request, env: Env, url: URL): Promise<Response> {
+  let userId: string;
+  try {
+    const { user } = await requireUser(env, req);
+    userId = user.id;
+  } catch {
+    return new Response(null, {
+      status: 302,
+      headers: { location: `${url.origin}/#/settings?connect_error=sign_in_first` },
+    });
+  }
+  if (!env.GITHUB_CLIENT_ID) {
+    return new Response(null, {
+      status: 302,
+      headers: { location: `${url.origin}/#/settings?connect_error=github_not_configured` },
+    });
+  }
+  const state = randomHex(16);
+  const authorize = new URL(AUTHORIZE_URL);
+  authorize.searchParams.set("client_id", env.GITHUB_CLIENT_ID);
+  authorize.searchParams.set("redirect_uri", `${url.origin}/auth/github/connect/callback`);
+  authorize.searchParams.set("scope", RUNNER_SCOPE);
+  authorize.searchParams.set("state", state);
+  authorize.searchParams.set("allow_signup", "true");
+  return new Response(null, {
     status: 302,
     headers: {
-      location: authorizeUrl(provider, env, url.origin, state.split(".")[0]),
-      "set-cookie": cookie(STATE_COOKIE, state, {
+      location: authorize.toString(),
+      "set-cookie": cookie(STATE_COOKIE, `${state}.${userId}`, {
         maxAge: STATE_TTL,
         path: "/",
         httpOnly: true,
-        secure,
+        secure: url.protocol === "https:",
         sameSite: "Lax",
       }),
       "cache-control": "no-store",
     },
   });
-  return res;
 }
 
-interface OAuthProfile {
-  providerUid: string;
-  email: string;
-  name: string;
-  avatar: string;
-}
+/** GET /auth/github/connect/callback — exchanges the code, seals the runner
+ *  token into D1 under the connecting account, and returns to Settings. */
+export async function githubConnectCallback(req: Request, env: Env, url: URL): Promise<Response> {
+  const back = (params: string): Response =>
+    new Response(null, {
+      status: 302,
+      headers: { location: `${url.origin}/#/settings?${params}`, "cache-control": "no-store" },
+    });
 
-async function exchangeGoogle(env: Env, redirectUri: string, code: string): Promise<OAuthProfile> {
-  const tokenRes = await fetch("https://oauth2.googleapis.com/token", {
-    method: "POST",
-    headers: { "content-type": "application/x-www-form-urlencoded" },
-    body: new URLSearchParams({
-      code,
-      client_id: env.GOOGLE_CLIENT_ID,
-      client_secret: env.GOOGLE_CLIENT_SECRET,
-      redirect_uri: redirectUri,
-      grant_type: "authorization_code",
-    }),
-  });
-  if (!tokenRes.ok) throw new Error(`google token exchange failed (${tokenRes.status})`);
-  const tok = (await tokenRes.json()) as { access_token?: string };
-  if (!tok.access_token) throw new Error("google token response missing access_token");
+  const stateParam = url.searchParams.get("state") ?? "";
+  const cookies = parseCookies(req);
+  const [expectedState, userId] = (cookies[STATE_COOKIE] ?? "").split(".");
+  if (!expectedState || !stateParam || !timingSafeEq(expectedState, stateParam) || !userId) {
+    return back("connect_error=state_mismatch");
+  }
+  const providerError = url.searchParams.get("error");
+  if (providerError) return back(`connect_error=${encodeURIComponent(providerError)}`);
+  const code = url.searchParams.get("code");
+  if (!code) return back("connect_error=missing_code");
 
-  const uiRes = await fetch("https://openidconnect.googleapis.com/v1/userinfo", {
-    headers: { authorization: `Bearer ${tok.access_token}` },
-  });
-  if (!uiRes.ok) throw new Error(`google userinfo failed (${uiRes.status})`);
-  const p = (await uiRes.json()) as { sub: string; email?: string; name?: string; picture?: string };
-  if (!p.email) throw new Error("google profile missing email");
-  return { providerUid: p.sub, email: p.email, name: p.name || p.email, avatar: p.picture ?? "" };
-}
-
-async function exchangeGitHub(env: Env, redirectUri: string, code: string): Promise<OAuthProfile> {
-  const tokenRes = await fetch("https://github.com/login/oauth/access_token", {
+  const tokenRes = await fetch(TOKEN_URL, {
     method: "POST",
     headers: { "content-type": "application/json", accept: "application/json" },
     body: JSON.stringify({
       code,
       client_id: env.GITHUB_CLIENT_ID,
       client_secret: env.GITHUB_CLIENT_SECRET,
-      redirect_uri: redirectUri,
+      redirect_uri: `${url.origin}/auth/github/connect/callback`,
     }),
   });
-  if (!tokenRes.ok) throw new Error(`github token exchange failed (${tokenRes.status})`);
-  const tok = (await tokenRes.json()) as { access_token?: string };
-  if (!tok.access_token) throw new Error("github token response missing access_token");
+  const tok = (await tokenRes.json().catch(() => ({}))) as { access_token?: string; error?: string };
+  if (!tokenRes.ok || !tok.access_token) return back(`connect_error=exchange_failed`);
 
-  const headers = {
-    authorization: `Bearer ${tok.access_token}`,
-    accept: "application/vnd.github+json",
-    "user-agent": "niva-worker",
-  };
-  const userRes = await fetch("https://api.github.com/user", { headers });
-  if (!userRes.ok) throw new Error(`github user fetch failed (${userRes.status})`);
-  const u = (await userRes.json()) as {
-    id: number;
-    login: string;
-    name?: string;
-    email?: string;
-    avatar_url?: string;
-  };
-
-  let email = u.email ?? "";
-  if (!email) {
-    const emailRes = await fetch("https://api.github.com/user/emails", { headers });
-    if (emailRes.ok) {
-      const emails = (await emailRes.json()) as { email: string; primary: boolean; verified: boolean }[];
-      const primary = emails.find((e) => e.primary && e.verified) ?? emails[0];
-      email = primary?.email ?? `${u.login}@users.noreply.github.com`;
-    } else {
-      email = `${u.login}@users.noreply.github.com`;
-    }
-  }
-  return { providerUid: String(u.id), email, name: u.name || u.login, avatar: u.avatar_url ?? "" };
-}
-
-function redirectError(origin: string, reason: string): Response {
-  return new Response(null, {
-    status: 302,
-    headers: { location: `${origin}/#/auth?error=${encodeURIComponent(reason)}` },
+  // Verify the token and capture the account name for the Settings UI.
+  const verifyRes = await fetch("https://api.github.com/user", {
+    headers: { authorization: `Bearer ${tok.access_token}`, accept: "application/vnd.github+json", "user-agent": "niva-worker" },
   });
-}
+  if (!verifyRes.ok) return back("connect_error=verify_failed");
+  const ghUser = (await verifyRes.json().catch(() => ({}))) as { login?: string };
 
-async function upsertUser(env: Env, provider: Provider, profile: OAuthProfile): Promise<UserRow> {
-  const now = Date.now();
-
-  const byProvider = await env.DB.prepare(
-    "SELECT * FROM users WHERE provider = ? AND provider_uid = ?",
-  )
-    .bind(provider, profile.providerUid)
-    .first<UserRow>();
-  if (byProvider) {
-    await env.DB.prepare(
-      "UPDATE users SET email = ?, name = ?, avatar_url = ?, last_login_at = ? WHERE id = ?",
-    )
-      .bind(profile.email, profile.name, profile.avatar, now, byProvider.id)
-      .run();
-    return { ...byProvider, email: profile.email, name: profile.name, avatar_url: profile.avatar, last_login_at: now };
-  }
-
-  // One account per email, regardless of the provider used to sign in.
-  const byEmail = await env.DB.prepare("SELECT * FROM users WHERE email = ?")
-    .bind(profile.email)
-    .first<UserRow>();
-  if (byEmail) {
-    await env.DB.prepare("UPDATE users SET last_login_at = ?, name = ?, avatar_url = ? WHERE id = ?")
-      .bind(now, profile.name, profile.avatar, byEmail.id)
-      .run();
-    return { ...byEmail, name: profile.name, avatar_url: profile.avatar, last_login_at: now };
-  }
-
-  const id = crypto.randomUUID();
-  await env.DB.prepare(
-    "INSERT INTO users (id, provider, provider_uid, email, name, avatar_url, created_at, last_login_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-  )
-    .bind(id, provider, profile.providerUid, profile.email, profile.name, profile.avatar, now, now)
-    .run();
-  return {
-    id,
-    provider,
-    provider_uid: profile.providerUid,
-    email: profile.email,
-    name: profile.name,
-    avatar_url: profile.avatar,
-    created_at: now,
-    last_login_at: now,
+  const rec: GithubRunnerSecret = {
+    sealed: await sealSecret(env.JWT_SECRET, tok.access_token),
+    login: ghUser.login ?? "github",
+    last4: tok.access_token.slice(-4),
+    connectedAt: Date.now(),
   };
+  await kvPut(env, githubRunnerKey(userId), rec);
+  return back("connected=github");
 }
 
-export async function oauthCallback(
-  provider: Provider,
-  req: Request,
-  env: Env,
-  url: URL,
-): Promise<Response> {
-  const origin = url.origin;
-  const stateParam = url.searchParams.get("state") ?? "";
-  const cookies = parseCookies(req);
-  const [expectedState, flow] = (cookies[STATE_COOKIE] ?? "").split(".");
-  if (!expectedState || !stateParam || !timingSafeState(expectedState, stateParam)) {
-    return redirectError(origin, "state_mismatch");
-  }
-  const providerError = url.searchParams.get("error");
-  if (providerError) return redirectError(origin, providerError);
-  const code = url.searchParams.get("code");
-  if (!code) return redirectError(origin, "missing_code");
+// ------------------------------------------------------------------ status
 
-  const redirectUri = `${origin}/auth/${provider}/callback`;
-  const profile =
-    provider === "google" ? await exchangeGoogle(env, redirectUri, code) : await exchangeGitHub(env, redirectUri, code);
-  const user = await upsertUser(env, provider, profile);
-
-  const secure = url.protocol === "https:";
-  return issueSessionResponse(env, user, flow === "device" ? "device" : "web", origin, secure);
+/** GET /api/connect — Settings surface: which services this account has
+ *  connected. Storage (Drive) is account-wide (the owner connects once);
+ *  the GitHub runner token is strictly per account. */
+export async function handleConnectStatus(req: Request, env: Env): Promise<Response> {
+  const { user } = await requireUser(env, req);
+  const driveSealed = await env.DB.prepare("SELECT value FROM kv WHERE key = ?")
+    .bind("drive_refresh_token")
+    .first<{ value: string }>();
+  const gh = await kvGet<GithubRunnerSecret>(env, githubRunnerKey(user.id));
+  return json(
+    {
+      drive: { connected: !!driveSealed?.value },
+      github: gh ? { connected: true, login: gh.login, last4: gh.last4, connectedAt: gh.connectedAt } : { connected: false },
+    },
+    200,
+    { "cache-control": "no-store" },
+  );
 }
 
-function timingSafeState(a: string, b: string): boolean {
+/** POST /api/connect/github/disconnect — forget this account's runner token. */
+export async function handleGithubDisconnect(req: Request, env: Env): Promise<Response> {
+  const { user } = await requireUser(env, req);
+  await kvDel(env, githubRunnerKey(user.id));
+  return json({ ok: true });
+}
+
+function timingSafeEq(a: string, b: string): boolean {
   if (a.length !== b.length) return false;
   let diff = 0;
   for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);

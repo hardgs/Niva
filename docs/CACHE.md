@@ -8,8 +8,10 @@ dependency. Media never enters this layer.
 
 | Namespace | Key | TTL | SWR | Notes |
 |---|---|---|---|---|
-| title | `v1:title:{imdb_id}` | 24 h | yes | metadata incl. MPAA, runtime |
-| search | `v1:search:{query_hash}` | 1 h | yes | multi-indexer merge |
+| title | `v1:title:{imdb_id}` | 24 h | yes | metadata incl. MPAA, runtime (OMDb) |
+| search | `v1:search:{query_hash}:{s}:{e}` | 1 h | yes | multi-indexer merge |
+| imdb suggest | `v1:search:imdb:{query}` | 24 h | yes | canonical tt ids for the search box |
+| fingerprint | `v1:fingerprint:{imdb_id}` | none | — | weighted Jaccard vector; persistent, overwritten on recompute |
 | recs | `v1:recs:{profile_id}:{seed_hash}` | 1 h | yes | profile-keyed |
 | top | `v1:top:{list_kind}` | 1 h | yes | |
 | screenwise | `v1:screenwise:{imdb_id}` | 24 h | yes | |
@@ -18,7 +20,9 @@ dependency. Media never enters this layer.
 | introdb | `v1:introdb:{imdb_id}:{s}:{e}` | 14 d | no | intro fallback |
 | scenes | `v1:scenes:{imdb_id}` | 7 d | yes | community data |
 | dict | `v1:dict:{lang}:{word}` | 30 d | no | dictionary proxy |
-| subtitle pairs | `v1:subtitle_pairs:{title_id}:{base}` | 14 d | no | dual subtitles |
+| subtitle pairs | `v1:subtitle_pairs:{title_id}:{base}` | 14 d | no | dual subtitles; > 90 KB responses pass through uncached |
+| player settings | `v1:profile:{profile_id}:player_settings` (plus other `v1:profile:{id}:…` prefs) | none | — | written by Get/SetPlayerSettings; read back directly |
+| moods | `v1:moods` | none | — | seeded buckets (UPDATE 5e) |
 | incoming (simkl) | — | — | — | **no-store**, per-isolate 5-min map only |
 | new this week | — | ≤ 5 min | no | fresh episodes |
 | auth / oauth / session / admin | — | — | — | **never** |
@@ -27,7 +31,8 @@ dependency. Media never enters this layer.
 
 `assertCacheableRoute()` throws and `getOrFetch` refuses keys for:
 `/auth/*`, `/niva.v1.Api/Auth*`, `/ws/jobs`, `/stream/*`,
-`/internal/*`, `/api/incoming`, `/api/new-this-week`, `/api/session`,
+`/internal/*`, `/api/incoming` (no-store; the "new this week" rows live only
+in a per-isolate 5-minute map), `/api/session`,
 `/api/refresh`, `/api/logout`, `/api/export`, `/api/ops/*`, `/api/admin/*`.
 
 ## Stampede protection

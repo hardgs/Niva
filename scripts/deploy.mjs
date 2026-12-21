@@ -188,10 +188,10 @@ healthy ? ok(`${URL_}/healthz responds`) : warn("health check not answering yet 
 const haveOAuth = (p) => have.has(`${p}_CLIENT_ID`) || !!process.env[`${p}_CLIENT_ID`];
 console.log(`\n${c("32;1", `Niva is live: ${URL_}`)}\n`);
 if (!haveOAuth("GOOGLE") || !haveOAuth("GITHUB")) {
-  console.log("  Click-auth: provider dashboards can't be created by script. One-time step:");
-  console.log(`    Google redirect URIs:  ${URL_}/auth/google/callback`);
-  console.log(`                           ${URL_}/auth/drive/callback   (for Drive storage)`);
-  console.log(`    GitHub callback URL:   ${URL_}/auth/github/callback`);
+  console.log("  Service connects: provider dashboards can't be created by script. One-time step:");
+  console.log(`    Google redirect URI:   ${URL_}/auth/drive/callback   (Drive storage)`);
+  console.log(`    GitHub callback URL:   ${URL_}/auth/github/connect/callback   (runners)`);
+  console.log("    (No login OAuth: the platform sign-in is username + password.)");
   console.log("    then put the client id/secret in .env.deploy and re-run `npm run go`.\n");
 }
 console.log("  Storage = your Google Drive. One-time, after the OAuth step above:");

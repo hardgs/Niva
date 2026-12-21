@@ -62,6 +62,7 @@ export function restReplies(fix) {
     "/api/discover": { mood: "All", items: [{ titleId: "t1", name: "Dune: Part Two", year: 2024, score: 0.8 }] },
     "/api/year-in-review": { year: 2026, stats: { totalMinutesWatched: 42000, totalTitlesWatched: 34, topGenres: [{ genre: "Sci-Fi", count: 9 }], topDecade: 2020, monthBreakdown: [{ month: 3, minutes: 900, titles: 4 }], busiestDay: { date: "2026-07-04", minutes: 310 }, rewatchedTitles: ["Dune"], newVsRewatchRatio: 0.9 } },
     "/api/sessions": { sessions: [], now: Date.now() },
+    "/api/connect": { drive: { connected: true }, github: { connected: true, login: "ava", last4: "a1b2", connectedAt: Date.now() } },
     "/api/trakt/status": { connected: false, lastSyncAt: null },
     "/api/flags": { flags: {} },
     "/api/notifications": { notifications: [] },

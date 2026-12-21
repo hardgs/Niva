@@ -32,9 +32,10 @@
         </activity>
 
         <activity
-            android:name=".WebViewLoginActivity"
+            android:name=".LoginActivity"
             android:exported="false"
-            android:label="@string/login_title" />
+            android:label="@string/login_title"
+            android:windowSoftInputMode="adjustResize" />
 
         <activity
             android:name=".PlayerActivity"

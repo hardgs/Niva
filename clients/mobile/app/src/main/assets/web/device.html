@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Niva — device sign-in complete</title>
+  <meta name="theme-color" content="#0a0e14">
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/styles.css">
+  <style>
+    .token-row { display: flex; gap: .5rem; align-items: center; margin: .75rem 0; }
+    .token-value { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: .85rem;
+                   background: #111722; border: 1px solid #1e2634; border-radius: 8px;
+                   padding: .6rem .75rem; overflow-wrap: anywhere; flex: 1; color: #b7c3d4; }
+  </style>
+</head>
+<body>
+  <main class="device-main">
+    <section class="card device-card" aria-labelledby="device-title">
+      <div style="display:flex;align-items:center;gap:.6rem;margin-bottom:.5rem">
+        <span class="brand-mark" aria-hidden="true">
+          <svg class="ic" viewBox="0 0 24 24" fill="currentColor"><path d="M12 3l2.1 5.9L20 11l-5.9 2.1L12 19l-2.1-5.9L4 11l5.9-2.1z"/></svg>
+        </span>
+        <h1 id="device-title" style="margin:0">Sign-in complete</h1>
+      </div>
+      <p class="muted">Copy these tokens into your Niva client. They are shown once —
+         close this page after copying.</p>
+      <div class="token-row">
+        <span class="chip">access token</span>
+        <code id="at" class="token-value">loading…</code>
+        <button class="btn btn-ghost" id="copy-at" type="button">Copy</button>
+      </div>
+      <div class="token-row">
+        <span class="chip">refresh token</span>
+        <code id="rt" class="token-value">loading…</code>
+        <button class="btn btn-ghost" id="copy-rt" type="button">Copy</button>
+      </div>
+      <p class="muted small">Access tokens live for 15 minutes; refresh tokens for 30 days.
+         Keep both private.</p>
+      <a class="btn btn-primary" href="/">Open Niva</a>
+    </section>
+  </main>
+  <script>
+    (function () {
+      "use strict";
+      var q = new URLSearchParams(location.search);
+      var at = q.get("at") || "";
+      var rt = q.get("rt") || "";
+      function mask(v) {
+        if (!v) return "(missing)";
+        return v.slice(0, 14) + "…" + v.slice(-6) + "  [" + v.length + " chars]";
+      }
+      document.getElementById("at").textContent = mask(at);
+      document.getElementById("rt").textContent = mask(rt);
+      function bindCopy(id, value) {
+        document.getElementById(id).addEventListener("click", function () {
+          if (navigator.clipboard && value) {
+            navigator.clipboard.writeText(value).then(function () {
+              this.textContent = "Copied";
+            }.bind(this));
+          }
+        });
+      }
+      bindCopy("copy-at", at);
+      bindCopy("copy-rt", rt);
+    })();
+  </script>
+</body>
+</html>

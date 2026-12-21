@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-theme="midnight">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
@@ -8,54 +8,102 @@
     <link rel="stylesheet" href="app.css" />
   </head>
   <body>
-    <header class="topbar">
-      <div class="brand"><span class="logo">N</span> Niva</div>
-      <input id="search" class="search" type="search" placeholder="Search library…" />
-      <div class="actions">
-        <button id="btn-add" class="btn ghost" title="Add media">+ Add</button>
-        <button id="btn-settings" class="btn ghost" title="Settings">Settings</button>
-        <span id="user-chip" class="chip" hidden></span>
-      </div>
-    </header>
+    <!-- ================================================== connect (first run / signed out)
+         The desktop app is an independent native client: it talks to YOUR backend
+         over the same API/RPC as every other client. Step 1 = backend URL,
+         step 2 = your Niva username + password. No tokens to hand-make, no
+         third-party logins. -->
+    <main id="view-connect" hidden>
+      <div class="connect-card">
+        <div class="brand big"><span class="logo">N</span> Niva</div>
+        <p class="lede">Connect the app to your Niva backend. Everything — library, smart search, jobs, streaming — runs through it.</p>
 
-    <main id="view-library">
-      <section id="grid" class="grid"></section>
-      <p id="empty" class="empty" hidden>No titles yet — use “+ Add” to acquire your first release.</p>
+        <section class="connect-step" id="step-server">
+          <h2>1 · Your backend</h2>
+          <label>Backend URL
+            <input id="in-server" type="url" placeholder="https://niva.your-name.workers.dev" spellcheck="false" />
+          </label>
+          <div class="row">
+            <button id="btn-test" class="btn ghost">Test connection</button>
+            <span id="test-result" class="hint"></span>
+            <span class="spacer"></span>
+            <button id="btn-next-login" class="btn primary" disabled>Continue</button>
+          </div>
+        </section>
+
+        <section class="connect-step" id="step-login" hidden>
+          <h2>2 · Sign in</h2>
+          <label>Username
+            <input id="in-user" type="text" autocomplete="username" spellcheck="false" />
+          </label>
+          <label>Password
+            <input id="in-pass" type="password" autocomplete="current-password" />
+          </label>
+          <p class="hint">Platform sign-in is username + password only. Google / GitHub are services you connect later in Settings.</p>
+          <div class="row">
+            <span id="login-error" class="error"></span>
+            <span class="spacer"></span>
+            <button id="btn-login" class="btn primary">Sign in</button>
+          </div>
+        </section>
+
+        <details id="advanced-auth">
+          <summary>Advanced — paste tokens manually</summary>
+          <label>Access token<input id="in-at" type="password" placeholder="paste access token (JWT)" /></label>
+          <label>Refresh token<input id="in-rt" type="password" placeholder="paste refresh token" /></label>
+          <div class="row">
+            <span class="hint">For TV / headless setups. Regular users: just sign in above.</span>
+            <span class="spacer"></span>
+            <button id="btn-save-tokens" class="btn ghost">Save tokens</button>
+          </div>
+        </details>
+      </div>
     </main>
 
-    <!-- Settings -->
-    <dialog id="dlg-settings">
-      <h2>Settings</h2>
-      <label>Server URL
-        <input id="in-server" type="url" placeholder="https://niva.your-name.workers.dev" />
-      </label>
-      <label>Access token
-        <input id="in-at" type="password" placeholder="paste from device.html" />
-      </label>
-      <label>Refresh token
-        <input id="in-rt" type="password" placeholder="paste from device.html" />
-      </label>
-      <p class="hint">Sign in: open <code id="login-link">…</code> in your browser, complete the OAuth click, then paste the tokens shown on the device page.</p>
-      <div class="row">
-        <button id="btn-copy-login" class="btn ghost">Copy login URL</button>
-        <span class="spacer"></span>
-        <button id="btn-logout" class="btn danger ghost">Log out</button>
-        <button id="btn-save" class="btn primary">Save &amp; connect</button>
-      </div>
-    </dialog>
+    <!-- ================================================== app -->
+    <div id="view-app" hidden>
+      <header class="topbar">
+        <div class="brand"><span class="logo">N</span> Niva</div>
+        <input id="search" class="search" type="search" placeholder="Filter library…" />
+        <button id="btn-smart" class="btn primary" title="Smart search — find the best release across indexers">Smart search</button>
+        <div class="actions">
+          <button id="btn-offline" class="btn ghost" title="Offline downloads">Offline</button>
+          <button id="btn-settings" class="btn ghost" title="Settings">Settings</button>
+          <span id="user-chip" class="chip" hidden></span>
+        </div>
+      </header>
 
-    <!-- Add media (StartJob) -->
-    <dialog id="dlg-add">
-      <h2>Add media</h2>
-      <label>Title name<input id="in-name" type="text" placeholder="Movie Name" /></label>
-      <label>Year<input id="in-year" type="number" value="0" min="0" /></label>
-      <label>Magnet or torrent URL<input id="in-magnet" type="text" placeholder="magnet:?xt=urn:btih:…" /></label>
-      <label class="check"><input id="in-sub" type="checkbox" checked /> Also build subtitles (ASR + agentic translation)</label>
+      <main id="view-library">
+        <section id="shelves"></section>
+        <p id="empty" class="empty" hidden>No titles yet — press <strong>Smart search</strong> to grab your first release.</p>
+        <p id="offline-note" class="empty" hidden>Downloads you saved play here even without a network (mpv, with the download.json sidecar).</p>
+      </main>
+    </div>
+
+    <!-- Smart search → best-release list (file size matters) -->
+    <dialog id="dlg-smart">
+      <h2>Smart search</h2>
+      <p class="hint">Fans out to every indexer (Knaben, YTS, TorrentGalaxy, 1337x…), dedupes and ranks: HEVC + 1080p + seeders + size ≤ 8 GiB. Pick the file you want.</p>
       <div class="row">
-        <span id="add-error" class="error"></span>
+        <input id="in-query" type="text" placeholder="Movie name (year helps)" />
+        <button id="btn-run-search" class="btn primary">Search</button>
+      </div>
+      <div id="search-results" class="results"></div>
+      <div class="row">
+        <label class="check"><input id="in-sub" type="checkbox" checked /> AI subtitles (transcribe + translate)</label>
         <span class="spacer"></span>
-        <button id="btn-add-cancel" class="btn ghost">Cancel</button>
-        <button id="btn-add-start" class="btn primary">Start job</button>
+        <label>After it's ready
+          <select id="in-after">
+            <option value="watch">Watch it</option>
+            <option value="download">Download for offline</option>
+            <option value="prepare">Just prepare to Drive</option>
+          </select>
+        </label>
+      </div>
+      <div class="row">
+        <span id="search-error" class="error"></span>
+        <span class="spacer"></span>
+        <button id="btn-smart-close" class="btn ghost">Close</button>
       </div>
     </dialog>
 
@@ -78,6 +126,43 @@
       <div class="progress"><div id="job-bar" class="bar"></div></div>
       <p id="job-detail" class="hint">waiting for runner…</p>
       <div class="row"><span class="spacer"></span><button id="btn-job-close" class="btn ghost">Close</button></div>
+    </dialog>
+
+    <!-- Settings -->
+    <dialog id="dlg-settings">
+      <h2>Settings</h2>
+
+      <h3>Backend</h3>
+      <p class="hint" id="set-server-label"></p>
+      <div class="row">
+        <button id="btn-change-backend" class="btn ghost">Change backend / sign in</button>
+        <span class="spacer"></span>
+        <button id="btn-logout" class="btn danger ghost">Log out</button>
+      </div>
+
+      <h3>Connected services</h3>
+      <p class="hint">One click on the provider's official page — per account, no hand-made tokens.</p>
+      <div class="svc-row">
+        <span>Google Drive — media storage</span>
+        <span id="svc-drive" class="hint">checking…</span>
+      </div>
+      <div class="svc-row">
+        <span>GitHub — download & subtitle runners</span>
+        <span id="svc-github" class="hint">checking…</span>
+      </div>
+      <div class="row">
+        <button id="btn-connect-drive" class="btn ghost">Connect to Google</button>
+        <button id="btn-connect-github" class="btn ghost">Connect to GitHub</button>
+        <button id="btn-connect-refresh" class="btn ghost small">Refresh status</button>
+      </div>
+
+      <h3>Appearance</h3>
+      <div class="swatch-row" id="theme-row"></div>
+
+      <div class="row">
+        <span class="spacer"></span>
+        <button id="btn-settings-close" class="btn primary">Done</button>
+      </div>
     </dialog>
 
     <div id="toast" class="toast" hidden></div>

@@ -24,7 +24,9 @@ export interface Env {
   // (default: the first user who ever signed in).
   ADMIN_EMAIL?: string;
 
-  // Secret (optional) — GitHub PAT with repo scope, for repository_dispatch
+  // Optional — deploy-wide fallback GitHub PAT with repo scope for
+  // repository_dispatch. Preferred path: every account presses
+  // "Connect to GitHub" in Settings and dispatch uses that per-account token.
   GHA_TOKEN?: string;
 
   // Optional (UPDATE 1/3/5) — metadata: MPAA + fingerprints via OMDb

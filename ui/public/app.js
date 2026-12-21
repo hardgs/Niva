@@ -9,7 +9,25 @@
   var AT_KEY = "niva.at";
   var PROFILE_KEY = "niva.profile";
   var LANG_KEY = "niva.lang";
+  var THEME_KEY = "niva.theme";
   var I18N = {};
+
+  /** Theme engine — every palette is a color-wheel (Newton) harmony set:
+   *  one dominant hue for surfaces, a complementary accent, analogous
+   *  support, all AA-checked. See styles.css "THEMES" for the color math. */
+  var THEME_COLORS = {
+    midnight: "#0d1226",
+    noir: "#0c0f0e",
+    daylight: "#f2f5fc",
+    matcha: "#0c120e",
+  };
+  function applyTheme(id) {
+    var name = THEME_COLORS[id] ? id : "midnight";
+    document.documentElement.dataset.theme = name;
+    try { localStorage.setItem(THEME_KEY, name); } catch (e) { /* private mode */ }
+    var meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) meta.setAttribute("content", THEME_COLORS[name]);
+  }
 
   var state = {
     user: null,
@@ -43,6 +61,9 @@
         var v = attrs[k];
         if (v === null || v === undefined || v === false) return;
         if (k === "class") el.className = v;
+        else if (k === "dataset" && v && typeof v === "object") {
+          Object.keys(v).forEach(function (dk) { el.dataset[dk] = String(v[dk]); });
+        }
         else if (k.slice(0, 2) === "on" && typeof v === "function") el.addEventListener(k.slice(2).toLowerCase(), v);
         else el.setAttribute(k, v === true ? "" : String(v));
       });
@@ -896,82 +917,27 @@
 
   function passwordCard() {
     var user = h("input", { type: "text", autocomplete: "username", required: "" });
-    var pass = h("input", { type: "password", autocomplete: "current-password", required: "" });
-    var fresh = h("input", { type: "password", autocomplete: "new-password", minlength: "10" });
-    var freshField = h("div", { class: "field", hidden: "" }, h("label", null, "New password (10+ characters)"), fresh);
+    var pass = h("input", { type: "password", autocomplete: "current-password", required: "", minlength: "10" });
     var msg = h("p", { class: "muted small", role: "alert" });
     async function send(kind) {
       msg.textContent = "";
       var res = await fetch("/api/auth/" + kind, {
         method: "POST", redirect: "manual",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ username: user.value, password: pass.value, newPassword: fresh.value }),
+        body: JSON.stringify({ username: user.value, password: pass.value }),
       });
-      if (res.type === "opaqueredirect") { clearSaved(); location.hash = user.value.trim().toLowerCase() === "admin" ? "#/admin" : "#/auth"; location.reload(); return; }
+      if (res.type === "opaqueredirect") { location.hash = "#/auth"; location.reload(); return; }
       var data = await res.json().catch(function () { return {}; });
-      if (data.mustChange) { freshField.removeAttribute("hidden"); fresh.required = true; fresh.focus(); msg.textContent = "Choose a new password, then press Sign in."; return; }
       msg.textContent = data.message || "Sign-in failed (" + res.status + ")";
     }
     return h("form", { class: "card", style: "max-width:420px;margin:1.5rem auto",
       onsubmit: function (ev) { ev.preventDefault(); send("login"); } },
       h("h2", null, "Sign in with a username"),
       h("div", { class: "field" }, h("label", null, "Username"), user),
-      h("div", { class: "field" }, h("label", null, "Password"), pass), freshField,
+      h("div", { class: "field" }, h("label", null, "Password"), pass),
       btn("Sign in", "user", { class: "btn btn-primary", type: "submit" }), " ",
       btn("Create account", "plus", { class: "btn btn-ghost", type: "button", onclick: function () { send("signup"); } }),
       msg);
-  }
-
-  function passwordChangeCard() {
-    if (!state.user || state.user.provider !== "password") return "";
-    var old = h("input", { type: "password", autocomplete: "current-password" });
-    var next = h("input", { type: "password", autocomplete: "new-password" });
-    return h("div", { class: "card", style: "margin-bottom:1rem" }, h("h2", null, "Change password"),
-      h("div", { class: "field" }, h("label", null, "Current password"), old),
-      h("div", { class: "field" }, h("label", null, "New password"), next),
-      btn("Change", "check", { class: "btn btn-primary btn-small", onclick: async function () {
-        var res = await fetch("/api/auth/login", { method: "POST", redirect: "manual", headers: { "content-type": "application/json" },
-          body: JSON.stringify({ username: state.user.name, password: old.value, newPassword: next.value }) });
-        if (res.type === "opaqueredirect") { old.value = next.value = ""; toast("Password changed"); return; }
-        var data = await res.json().catch(function () { return {}; });
-        toast(data.message || "Could not change the password", "error");
-      } }));
-  }
-
-  function renderAdmin() {
-    var box = h("div");
-    shell(h("div", null, h("h1", null, "Admin dashboard"), box), "settings");
-    function send(body) {
-      return restJson("/api/admin/panel", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) })
-        .then(show).catch(function (e) { toast(e.message, "error"); });
-    }
-    function show(data) {
-      var signup = h("input", { type: "checkbox", onchange: function () { send({ action: "signup", allowSignup: signup.checked }); } });
-      signup.checked = data.allowSignup;
-      var name = h("input", { type: "text", placeholder: "username", autocomplete: "off" });
-      var pass = h("input", { type: "password", placeholder: "temporary password", autocomplete: "new-password" });
-      box.replaceChildren(
-        h("div", { class: "card", style: "margin-bottom:1rem" }, h("h2", null, "Global settings"),
-          h("label", null, signup, " Let people create their own accounts"),
-          h("p", null, h("a", { href: "#/settings" }, "Drive and integrations"))),
-        h("div", { class: "card" }, h("h2", null, "Users"),
-          h("div", { class: "field" }, name, " ", pass, " ",
-            btn("Add user", "plus", { class: "btn btn-primary btn-small", onclick: function () { send({ action: "create", username: name.value, password: pass.value }); } })),
-        ));
-      var card = box.lastChild;
-      data.users.forEach(function (u) {
-        var mine = u.id === data.me;
-        card.append(h("div", { class: "field" }, h("span", null, u.name + " (" + u.provider + ")"), " ",
-          u.provider === "password" && !mine ? btn("Reset password", "refresh", { class: "btn btn-ghost btn-small", onclick: function () {
-            if (pass.value.length < 10) { toast("Type a temporary password in the box above first", "error"); return; }
-            send({ action: "reset", userId: u.id, password: pass.value });
-          } }) : null,
-          mine ? null : btn("Delete", "close", { class: "btn btn-ghost btn-small", onclick: function () {
-            if (confirm("Delete the account " + u.name + "?")) send({ action: "delete", userId: u.id });
-          } })));
-      });
-    }
-    restJson("/api/admin/panel").then(show).catch(function (e) { box.replaceChildren(errorBox(e)); });
   }
 
   function keysCard() {
@@ -1004,35 +970,33 @@
     };
 
     var signIn = passwordCard();
+    signIn.setAttribute("id", "niva-signin");
     var hero = h(
       "section",
       { class: "hero landing-hero" },
-      h("span", { class: "hero-kicker" }, window.icon ? window.icon("bolt") : null, "One-click sign-in"),
+      h("span", { class: "hero-kicker" }, window.icon ? window.icon("user") : null, "Username & password — that's all"),
       h("h1", null, "Your media. ", h("span", { class: "grad" }, "One click away.")),
       h(
         "p",
         { class: "lede" },
-        "Niva acquires releases, generates subtitles automatically, and streams your library " +
-          "to every screen you own — no third-party credentials, no manual setup.",
+        "Niva scores the best release, generates AI subtitles, and streams your library " +
+          "to every screen you own — no third-party logins, no hand-made tokens.",
       ),
       h(
         "div",
         { class: "hero-actions" },
-        (function () {
-          var g = h("a", { class: "btn btn-primary btn-auth", href: "/auth/google" });
-          if (window.icon) g.append(window.icon("google"));
-          g.append(document.createTextNode("Continue with Google"));
-          return g;
-        })(),
-        (function () {
-          var gh = h("a", { class: "btn btn-auth", href: "/auth/github" });
-          if (window.icon) gh.append(window.icon("github"));
-          gh.append(document.createTextNode("Continue with GitHub"));
-          return gh;
-        })(),
+        btn(t("landing_signin_cta", "Sign in below"), "user", {
+          class: "btn btn-primary btn-auth",
+          onclick: function () {
+            var el = document.getElementById("niva-signin");
+            if (el) el.scrollIntoView({ behavior: "smooth", block: "center" });
+            var input = el && el.querySelector("input");
+            if (input) input.focus();
+          },
+        }),
       ),
       h("div", { class: "trust-strip" },
-        chip(t("landing_private", "No passwords, ever"), "", "shield"),
+        chip(t("landing_private", "Just a username & password"), "", "shield"),
         chip(t("landing_yours", "Media stays in your Drive"), "", "cloud"),
         chip(t("landing_fast", "Under 120 KB, served from the edge"), "", "bolt")),
     );
@@ -1058,38 +1022,28 @@
 
   // ------------------------------------------------------------------ auth callback
 
+  /** Legacy #/auth route. OAuth sign-in was removed — the page now points at
+   *  the username/password card. Service-connect flows return to Settings,
+   *  not here. */
   function renderAuth(query) {
-    var error = query && query.get("error");
-    var card = h("div", { class: "card", style: "max-width:520px;margin:3rem auto;text-align:center" });
-
-    if (error) {
-      card.append(
-        h("h1", null, "Sign-in failed"),
-        h("p", { class: "muted" }, "The provider reported: " + error),
-        h("p", null, btn("Try again", "refresh", { class: "btn btn-primary", onclick: function () { location.hash = "#/"; route(); } })),
-        h("p", null, h("a", { href: "/auth/google" }, "Google"), "  ·  ", h("a", { href: "/auth/github" }, "GitHub")),
-      );
-      shell(card, "auth");
+    if (state.user) {
+      location.hash = "#/home";
+      route();
       return;
     }
-
-    var spin = h("span", { class: "spin", style: "display:inline-block" });
-    if (window.icon) spin.append(window.icon("refresh"));
-    card.append(spin, h("h1", null, "Finishing sign-in…"), h("p", { class: "muted" }, "Connecting your session."));
+    var card = h(
+      "div",
+      { class: "card", style: "max-width:520px;margin:3rem auto;text-align:center" },
+      h("h1", null, "Sign in"),
+      h(
+        "p",
+        { class: "muted" },
+        "Niva signs you in with a username and a password. Google and GitHub are not login " +
+          "options — they are services you connect in Settings once you are in.",
+      ),
+    );
+    card.append(passwordCard());
     shell(card, "auth");
-
-    loadSession().then(function (data) {
-      if (data && data.user) {
-        location.hash = "#/home";
-        route();
-      } else {
-        card.replaceChildren(
-          h("h1", null, "Sign-in incomplete"),
-          h("p", { class: "muted" }, "We could not read your session. This usually means the OAuth cookies were blocked."),
-          h("p", null, btn("Try again", "refresh", { class: "btn btn-primary", onclick: function () { location.hash = "#/auth"; route(); } })),
-        );
-      }
-    });
   }
 
   // ------------------------------------------------------------------ library (UPDATE 2d rows + 2g progress bars)
@@ -2784,6 +2738,14 @@
     var content = h("div", null, h("h1", null, t("settings")));
     shell(content, "settings");
 
+    // Service-connect callbacks land on #/settings?connected=… / ?connect_error=…
+    var rq = parseRoute().query;
+    if (rq.get("connected") === "github") toast("GitHub connected ✓ — jobs will dispatch with your account", "ok");
+    if (rq.get("connect_error")) toast("Connect failed: " + rq.get("connect_error").replace(/_/g, " "), "error");
+    if (rq.get("connected") || rq.get("connect_error")) {
+      history.replaceState(null, "", location.pathname + "#/settings");
+    }
+
     var profilesBox = h("div", { class: "row-list" });
     var profileSelect = h("select", { "aria-label": "Active profile" });
 
@@ -2986,9 +2948,77 @@
       h("div", { class: "field" }, h("label", null, "Active profile"), profileSelect),
     );
 
-    var adminLink = h("p", { hidden: "" }, h("a", { class: "btn btn-primary", href: "#/admin" }, "Admin dashboard"));
-    restJson("/api/admin/panel").then(function () { adminLink.removeAttribute("hidden"); }).catch(function () { /* not admin */ });
-    content.append(adminLink, passwordChangeCard(), keysCard(), cleanupCard());
+    content.append(keysCard(), cleanupCard());
+
+    // ---- connected services (Connect to Google / Connect to GitHub) ------
+    // Platform sign-in is username + password; Google and GitHub are services
+    // the account authorizes on the provider's own page — one click, no
+    // hand-made tokens. Drive = media storage; GitHub = job runners.
+    var servicesCard = h("div", { class: "card", style: "margin-bottom:1rem" },
+      h("h2", null, t("services", "Connected services")),
+      h("p", { class: "muted small" }, "One click on the provider's official page. Every account connects its own services — no hand-made tokens."));
+    var driveSvc = h("p", { class: "svc-status muted" }, "Checking Google Drive…");
+    var ghSvc = h("p", { class: "svc-status muted" }, "Checking GitHub…");
+    servicesCard.append(driveSvc, ghSvc);
+    restJson("/api/connect").then(function (c) {
+      driveSvc.replaceChildren(
+        h("div", { class: "svc-row" },
+          h("span", { class: "svc-name" }, window.icon ? window.icon("cloud") : null, " Google Drive — media storage"),
+          c.drive && c.drive.connected
+            ? chip("Connected", "ok", "check")
+            : h("a", { class: "btn btn-primary btn-small", href: "/auth/drive" }, "Connect to Google")));
+      ghSvc.replaceChildren(
+        h("div", { class: "svc-row" },
+          h("span", { class: "svc-name" }, window.icon ? window.icon("github") : null, " GitHub — download & subtitle runners"),
+          c.github && c.github.connected
+            ? h("span", { class: "svc-linked" },
+                chip("Connected · @" + (c.github.login || "github") + " ····" + (c.github.last4 || ""), "ok", "check"),
+                btn(t("disconnect"), "close", {
+                  class: "btn btn-danger btn-small",
+                  onclick: function () {
+                    restJson("/api/connect/github/disconnect", { method: "POST" })
+                      .then(function () { toast("GitHub disconnected", "ok"); renderSettings(); })
+                      .catch(function (e) { toast(e.message, "error"); });
+                  },
+                }))
+            : h("a", { class: "btn btn-primary btn-small", href: "/auth/github/connect" }, "Connect to GitHub")));
+    }).catch(function () {
+      driveSvc.textContent = "Could not load service status (offline?).";
+      ghSvc.textContent = "";
+    });
+
+    // ---- appearance (themes — Newton color-wheel palettes) ----------------
+    var THEMES = [
+      ["midnight", "Midnight", "Indigo night · amber accent"],
+      ["noir", "Noir", "Charcoal · teal & coral"],
+      ["daylight", "Daylight", "Light · blue & orange"],
+      ["matcha", "Matcha", "Deep green · lime & rose"],
+    ];
+    var appearanceCard = h("div", { class: "card", style: "margin-bottom:1rem" },
+      h("h2", null, t("appearance", "Appearance")),
+      h("p", { class: "muted small" }, "Palettes follow the color wheel (Newton-style harmony): each accent has a complementary partner and analogous support, and every theme passes WCAG AA."));
+    var swatches = h("div", { class: "swatch-row", role: "radiogroup", "aria-label": t("appearance", "Appearance") });
+    THEMES.forEach(function (th) {
+      var on = (localStorage.getItem("niva.theme") || "midnight") === th[0];
+      var b = h("button", {
+        class: "swatch" + (on ? " on" : ""),
+        type: "button",
+        role: "radio",
+        "aria-checked": on ? "true" : "false",
+        title: th[2],
+        dataset: { theme: th[0] },
+      }, h("span", { class: "swatch-dot theme-dot-" + th[0] }), h("span", null, th[1]));
+      b.addEventListener("click", function () {
+        applyTheme(th[0]);
+        swatches.querySelectorAll(".swatch").forEach(function (s) {
+          var active = s.dataset.theme === th[0];
+          s.classList.toggle("on", active);
+          s.setAttribute("aria-checked", active ? "true" : "false");
+        });
+      });
+      swatches.append(b);
+    });
+    appearanceCard.append(swatches);
 
     // ---- integrations + data ----
     var integrationCard = h("div", { class: "card", style: "margin-bottom:1rem" }, h("h2", null, t("import") + " & sync"));
@@ -3318,6 +3348,8 @@
     content.replaceChildren(
       h("h1", null, t("settings")),
       h("section", { class: "settings-grid" }, userCard, driveCard),
+      h("h2", { class: "section-title" }, "Services"),
+      servicesCard,
       h("h2", { class: "section-title" }, t("profiles")),
       profilesBox,
       h("div", { class: "card", style: "margin-top:1rem" },
@@ -3327,7 +3359,7 @@
         h("div", { style: "margin-top:.75rem" }, addBtn)),
       h("section", { class: "settings-grid", style: "margin-top:1.5rem" }, integrationCard, playerCard),
       h("section", { class: "settings-grid", style: "margin-top:1rem" }, backupCard, sessionsCard),
-      h("section", { class: "settings-grid", style: "margin-top:1rem" }, advancedCard),
+      h("section", { class: "settings-grid", style: "margin-top:1rem" }, appearanceCard, advancedCard),
     );
 
     refreshProfileUI();
@@ -3385,7 +3417,6 @@
       case "downloads": renderDownloads(seq); break;
       case "jobs": renderJobs(); break;
       case "settings": renderSettings(); break;
-      case "admin": renderAdmin(); break;
       case "year": renderYear(seq); break;
       case "u": renderPublicProfile(r.parts[1] || "", seq); break;
       case "p": renderSharedPlaylist(r.parts[1] || "", seq); break;
@@ -3419,6 +3450,7 @@
   // ------------------------------------------------------------------ boot
 
   async function boot() {
+    applyTheme(localStorage.getItem(THEME_KEY) || "midnight");
     app.replaceChildren(h("div", { class: "splash" }, "Loading Niva…"));
     await loadI18n();
     var session = await loadSession();

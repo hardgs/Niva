@@ -88,6 +88,36 @@ class NivaApi(private val server: String, private val accessToken: String? = nul
     }
 
     companion object {
+        /**
+         * Platform sign-in: username + password ONLY (no third-party OAuth).
+         * Native clients send `x-niva-client: native` and receive both tokens
+         * in the JSON body. Returns (access, refresh).
+         */
+        fun login(server: String, username: String, password: String): Pair<String, String> {
+            val request = Request.Builder()
+                .url("${server.trimEnd('/')}/api/auth/login")
+                .header("x-niva-client", "native")
+                .post(
+                    JSONObject()
+                        .put("username", username)
+                        .put("password", password)
+                        .toString()
+                        .toRequestBody(jsonType),
+                )
+                .build()
+            OkHttpClient().newCall(request).execute().use { resp ->
+                val text = resp.body?.string() ?: "{}"
+                val body = JSONObject(text)
+                if (!resp.isSuccessful) {
+                    throw IOException(body.optString("message", "Sign-in failed (HTTP ${resp.code})"))
+                }
+                val access = body.optString("access_token", "")
+                val refresh = body.optString("refresh_token", "")
+                if (access.isBlank()) throw IOException("Sign-in response had no access token")
+                return access to refresh
+            }
+        }
+
         /** Full streaming URL for a signed token response {url, token}. */
         fun streamUrl(server: String, url: String, token: String): String {
             val sep = if (url.contains('?')) "&" else "?"

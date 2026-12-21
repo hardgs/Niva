@@ -7,7 +7,10 @@ no follow graph and no feed. Everything public is reportable.
 ## Report flow
 
 1. **Report button** on public profiles, playlists and shared views →
-   `POST /api/report {targetType, targetId, reason}`.
+   `POST /api/report {targetType, targetId, reason, profileId?}`.
+   `targetType` accepts `profile | playlist | reaction | review`
+   (`reaction`/`review` are reserved for future public surfaces); `reason` is
+   capped at 500 chars.
 2. **Rate limit:** 5 reports/day per profile (429 + Retry-After beyond).
 3. **Auto-hide:** 3 open reports on the same target → the target is hidden
    from public view pending review (`auto_hide` logged in the structured

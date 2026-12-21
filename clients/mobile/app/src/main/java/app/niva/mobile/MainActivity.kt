@@ -4,18 +4,23 @@ import android.annotation.SuppressLint
 import android.content.Intent
 import android.content.SharedPreferences
 import android.os.Bundle
-import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.EditText
 import android.widget.ListView
 import android.widget.Toast
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
+import org.json.JSONArray
 import org.json.JSONObject
 import kotlin.concurrent.thread
 
 /**
- * Library browser. Holds the token pair, browses titles and hands
- * releases to [PlayerActivity].
+ * Library browser. Holds the token pair, browses titles, runs the smart
+ * torrent search (best-file list — file size matters) and hands releases to
+ * [PlayerActivity].
+ *
+ * Sign-in is username + password via [LoginActivity]. Google / GitHub are
+ * NOT login options; they are per-account services connected on the website.
  */
 class MainActivity : AppCompatActivity() {
 
@@ -34,18 +39,12 @@ class MainActivity : AppCompatActivity() {
 
         serverInput.setText(prefs.getString(KEY_SERVER, "https://niva.your-name.workers.dev"))
 
-        findViewById<Button>(R.id.btnGoogle).setOnClickListener {
-            startLogin("google")
-        }
-        findViewById<Button>(R.id.btnGithub).setOnClickListener {
-            startLogin("github")
-        }
-        findViewById<Button>(R.id.btnRefresh).setOnClickListener {
-            loadLibrary()
-        }
+        findViewById<Button>(R.id.btnSignIn).setOnClickListener { startLogin() }
+        findViewById<Button>(R.id.btnSearch).setOnClickListener { showSmartSearch() }
+        findViewById<Button>(R.id.btnRefresh).setOnClickListener { loadLibrary() }
         findViewById<Button>(R.id.btnLogout).setOnClickListener {
             prefs.edit().remove(KEY_AT).remove(KEY_RT).apply()
-            toast("Logged out")
+            toast(getString(R.string.logged_out))
         }
 
         // Deep links (UPDATE 6c/6d + 11): niva://watch/<titleId>?t=… and
@@ -86,7 +85,7 @@ class MainActivity : AppCompatActivity() {
                 val state = res.optJSONObject("state") ?: JSONObject()
                 if (titleId.isNotBlank()) {
                     runOnUiThread {
-                        toast("Continued from another device")
+                        toast(getString(R.string.handoff_claimed))
                         openTitleById(titleId, state.optDouble("position_seconds", 0.0))
                     }
                 }
@@ -115,26 +114,28 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun startLogin(provider: String) {
+    // ---------------------------------------------------------------- sign-in
+
+    private fun startLogin() {
         val server = currentServer()
         if (server.isBlank()) {
-            toast("Enter the server URL first")
+            toast(getString(R.string.error_no_server))
             return
         }
         prefs.edit().putString(KEY_SERVER, server).apply()
-        val intent = Intent(this, WebViewLoginActivity::class.java)
-            .putExtra(EXTRA_SERVER, server)
-            .putExtra(EXTRA_PROVIDER, provider)
+        val intent = Intent(this, LoginActivity::class.java).putExtra(EXTRA_SERVER, server)
         loginLauncher.launch(intent)
     }
 
     private val loginLauncher =
         registerForActivityResult(androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult()) { result ->
             if (result.resultCode == RESULT_OK) {
-                toast("Signed in")
+                toast(getString(R.string.signed_in))
                 loadLibrary()
             }
         }
+
+    // ---------------------------------------------------------------- transport
 
     private fun currentServer(): String = serverInput.text.toString().trim().trimEnd('/')
 
@@ -156,14 +157,16 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    // ---------------------------------------------------------------- library
+
     private fun loadLibrary() {
         val server = currentServer()
         if (server.isBlank()) {
-            toast("Enter the server URL first")
+            toast(getString(R.string.error_no_server))
             return
         }
         if (prefs.getString(KEY_AT, null).isNullOrBlank()) {
-            toast("Sign in first (one-click OAuth)")
+            toast(getString(R.string.please_sign_in))
             return
         }
         thread {
@@ -178,6 +181,7 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    @SuppressLint("SetTextI18n")
     private fun renderList() {
         val rows = titles.map { t ->
             val releases = t.optJSONArray("releases")?.length() ?: 0
@@ -186,20 +190,130 @@ class MainActivity : AppCompatActivity() {
             }
             "${t.optString("name")} (${t.optInt("year")}) · $ready/$releases ready"
         }
-        list.adapter = ArrayAdapter(
+        list.adapter = android.widget.ArrayAdapter(
             this,
             android.R.layout.simple_list_item_1,
-            rows.ifEmpty { listOf("Library empty — add media from the website") },
+            rows.ifEmpty { listOf(getString(R.string.library_empty)) },
         )
         list.setOnItemClickListener { _, _, pos, _ ->
             if (pos < titles.size) openTitle(titles[pos])
         }
     }
 
+    // ---------------------------------------------------------------- smart search
+
+    /** Smart torrent search across every indexer (Knaben, YTS, TorrentGalaxy,
+     *  1337x…): the backend merges, dedupes and RANKS candidates with file
+     *  size as a first-class factor (≤ 8 GiB, HEVC, 1080p, seeders). Pick one,
+     *  optionally with AI subtitles, and the pipeline does the rest. */
+    @SuppressLint("SetTextI18n", "InflateParams")
+    private fun showSmartSearch() {
+        if (prefs.getString(KEY_AT, null).isNullOrBlank()) {
+            toast(getString(R.string.please_sign_in))
+            return
+        }
+        val container = android.widget.LinearLayout(this).apply {
+            orientation = android.widget.LinearLayout.VERTICAL
+            setPadding(48, 24, 48, 12)
+        }
+        val query = EditText(this).apply {
+            hint = getString(R.string.search_hint)
+            singleLine = true
+        }
+        val aiSub = android.widget.CheckBox(this).apply {
+            text = getString(R.string.ai_subtitles)
+            isChecked = true
+        }
+        container.addView(query)
+        container.addView(aiSub)
+        val results = android.widget.TextView(this).apply {
+            setPadding(0, 16, 0, 0)
+            text = ""
+        }
+        container.addView(results)
+
+        val dialog = AlertDialog.Builder(this)
+            .setTitle(getString(R.string.smart_search))
+            .setView(container)
+            .setPositiveButton(getString(R.string.search_go), null)
+            .setNegativeButton(android.R.string.cancel, null)
+            .create()
+
+        val searchNow = {
+            val q = query.text.toString().trim()
+            if (q.isNotEmpty()) {
+                results.text = getString(R.string.searching)
+                thread {
+                    try {
+                        val data = callAuthed("SearchTitles", JSONObject().put("query", q))
+                        val releases = data.optJSONArray("releases") ?: JSONArray()
+                        val best = (0 until releases.length())
+                            .map { releases.getJSONObject(it) }
+                            .sortedByDescending { it.optDouble("score", 0.0) }
+                            .take(15)
+                        runOnUiThread {
+                            if (best.isEmpty()) {
+                                results.text = getString(R.string.no_releases)
+                                return@runOnUiThread
+                            }
+                            results.text = ""
+                            best.forEach { r ->
+                                val size = r.optLong("sizeBytes", 0)
+                                val gb = if (size > 0) String.format("%.2f GB", size / 1024.0 / 1024.0 / 1024.0) else "?"
+                                val row = android.widget.Button(this).apply {
+                                    text = "${r.optString("releaseName")} · $gb · S:${r.optInt("seeders", 0)}"
+                                    isAllCaps = false
+                                    setOnClickListener { acquire(r, q, aiSub.isChecked); dialog.dismiss() }
+                                }
+                                results.addView(row)
+                            }
+                        }
+                    } catch (e: Exception) {
+                        runOnUiThread { results.text = "Search failed: ${e.message}" }
+                    }
+                }
+            }
+        }
+
+        dialog.setOnShowListener {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE)?.setOnClickListener { searchNow() }
+        }
+        dialog.show()
+    }
+
+    private fun acquire(r: JSONObject, query: String, makeSubtitle: Boolean) {
+        // "Movie 2019" / "Movie (2019)" -> name + year for the catalog shell.
+        val m = Regex("^(.*?)[\\s(]+(\\d{4})\\)?$").find(query.trim())
+        val titleName = (m?.groupValues?.get(1)?.trim() ?: query.trim()).ifBlank { r.optString("releaseName") }
+        val year = m?.groupValues?.get(2)?.toIntOrNull() ?: 0
+        thread {
+            try {
+                val job = callAuthed(
+                    "StartJob",
+                    JSONObject()
+                        .put("kind", "acquire")
+                        .put("magnet", r.optString("magnet"))
+                        .put("source", if (r.optString("source").lowercase().contains("newznab")) "newznab" else "torrent")
+                        .put("titleName", titleName)
+                        .put("year", year)
+                        .put("releaseName", r.optString("releaseName"))
+                        .put("makeSubtitle", makeSubtitle),
+                )
+                runOnUiThread {
+                    toast(getString(R.string.job_started) + " (" + job.optString("id", "").take(8) + ")")
+                }
+            } catch (e: Exception) {
+                runOnUiThread { toast("Start failed: ${e.message}") }
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------- title -> player
+
     private fun openTitle(title: org.json.JSONObject, startAtSeconds: Double = 0.0) {
         val releases = title.optJSONArray("releases")
         if (releases == null || releases.length() == 0) {
-            toast("No releases for this title yet")
+            toast(getString(R.string.no_releases_title))
             return
         }
         // Prefer the first release that finished uploading to Drive (has "file").
@@ -210,6 +324,10 @@ class MainActivity : AppCompatActivity() {
                 chosen = r
                 break
             }
+        }
+        if (chosen.optString("file").isBlank()) {
+            toast(getString(R.string.not_on_drive_yet))
+            return
         }
         thread {
             try {
@@ -244,7 +362,8 @@ class MainActivity : AppCompatActivity() {
                             .putExtra(EXTRA_FILE, chosen.optString("file"))
                             .putExtra(EXTRA_NAME, title.optString("name"))
                             .putExtra(EXTRA_T, startAtSeconds)
-                            .putExtra(EXTRA_SEGMENTS, segments),
+                            .putExtra(EXTRA_SEGMENTS, segments)
+                            .putExtra(EXTRA_CHAPTERS, title.optJSONArray("chapters")?.toString()),
                     )
                 }
             } catch (e: Exception) {
@@ -263,7 +382,6 @@ class MainActivity : AppCompatActivity() {
         const val KEY_RT = "refresh_token"
         const val KEY_DEVICE = "device_id"
         const val EXTRA_SERVER = "server"
-        const val EXTRA_PROVIDER = "provider"
         const val EXTRA_URL = "url"
         const val EXTRA_TITLE_ID = "titleId"
         const val EXTRA_FILE = "file"
@@ -272,5 +390,6 @@ class MainActivity : AppCompatActivity() {
         const val EXTRA_SKIP = "skip"
         const val EXTRA_MUTE = "mute"
         const val EXTRA_SEGMENTS = "segments"
+        const val EXTRA_CHAPTERS = "chapters"
     }
 }

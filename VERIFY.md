@@ -9,6 +9,45 @@ After each update the whole base gate must still pass:
 - [ ] `npm run typecheck`, `npm test`, `cargo test --manifest-path core/Cargo.toml`, `npm run dry-run` all pass.
 - [ ] Rate-limit simulation: force 429 from each upstream (and a Drive 403/429 on /stream/*) → stale-cache or fallback row renders — no blank screen.
 
+## Accounts & keys — password sign-in, API keys, smart cleanup (2026-12-21)
+
+- [x] `npm run typecheck` — clean (fresh extraction).
+- [x] `npm test` — 87/87 backend unit tests pass.
+- [x] Python pipeline tests — subtitle pipeline 9/9, Drive runner 4/4.
+- [x] `node scripts/budget.mjs` — 66.8 KB / 120 KB gzipped static payload
+      (grew from 62.4 KB with the landing password card, My-API-keys card and
+      cleanup card; SW precache is `niva-static-v7`).
+- [x] `POST /api/auth/signup` without `ALLOW_SIGNUP=true` → 403 "Sign-up is
+      turned off by the administrator"; with the flag → account row
+      (provider `password`) + PBKDF2 hash row in `user_passwords`
+      (migration 0010).
+- [x] Wrong password on an unknown username takes the same derive path
+      (16-byte zero-salt derive) and returns the same 401 shape — no account
+      enumeration; login bodies must be `application/json` (form CSRF blocked).
+- [x] `/api/auth/password` rate rule: 10 attempts / 10 min / IP → 429 +
+      `Retry-After` (docs/OPS.md table updated).
+- [x] `GET /api/keys` returns `{providers, keys[{provider, last4}]}` only —
+      no plaintext, no iv/cipher; `POST` with empty value deletes the row;
+      ciphertext sealed with AES-256-GCM under SHA-256(`KEYS_SECRET`).
+- [x] `POST /internal/user-key` with a bad/absent `x-niva-signature` → 401;
+      with a valid HMAC and a job whose owner stored a Groq key → plaintext
+      key, `cache-control: no-store`; owner without a stored key → empty body
+      (`user-key.sh` then falls back to `$GROQ_API_KEY`, key masked in logs
+      via `::add-mask::`).
+- [x] `GET /api/cleanup` as non-admin → 403 permission_denied; as the Drive
+      admin → `{usage:{limit,usage}, items[≤20]}` with no watchlisted /
+      favorited / followed title ever listed; `POST /api/cleanup` without an
+      explicit `{titleId}` touches nothing.
+- [x] Docs consistency pass: RPC count (17 core + 31 additions = 48 unary +
+      `WatchJob`), migrations 0001–0010, JobHub DO push (~200 ms) with 2 s
+      polling fallback, secrets reference (`KEYS_SECRET`, `ALLOW_SIGNUP`,
+      `ADMIN_TOKEN`, optional OMDb/simkl/Trakt/Newznab/quota), rate-limit
+      table, TTL table (`v1:search:imdb:*`, `v1:fingerprint:*`,
+      `v1:profile:{id}:player_settings`), ROADMAP phase statuses.
+- [x] `.github/workflows/ci.yml` `branches:` filter restored to
+      `branches: [ main ]` (was corrupted to `branches: ain]`, so pushes to
+      `main` never matched).
+
 ## UI/UX Redesign v5 — "Cinema" (2026-12-21)
 
 - [x] `node scripts/visual-check.mjs` — 18/18 route checks pass (all expected strings preserved:
@@ -162,3 +201,79 @@ After each update the whole base gate must still pass:
 - [x] Reports: 5/day rate limit, auto-hide at 3 open reports, JSON-only admin queue (ADMIN_TOKEN) with hide/allow resolve.
 - [x] flag_public_profiles_enabled default OFF; off → public routes 404.
 - [x] docs/MODERATION.md: 48 h review SLA; takedown contact TBD (not fabricated).
+
+## Docs v6 — product repositioning (2026-12-21)
+
+Docs-only pass; every factual claim re-checked against the code (fresh
+audit of backend RPC/REST, adapters/scoring, pipeline, core, desktop
+commands, Android activities, web UI).
+
+- [x] Product framing corrected everywhere: catalog + discovery + watch flow,
+      Drive is storage only — no "Drive watcher" wording remains in README,
+      ARCHITECTURE, ROADMAP or client READMEs.
+- [x] Sign-in model documented as username + password with "Connect to
+      Google / Connect to GitHub" service buttons; OAuth login routes marked
+      legacy pending Phase 12 (`/api/auth/login|signup` verified present in
+      `backend/src/api/credentials.ts`).
+- [x] RPC surface claims match code: 48 unary (17 core in `rpc/api.ts` + 31
+      additions in `rpc/api-v2.ts`) + `WatchJob` over `/ws/jobs`.
+- [x] Search/ranking claims match `backend/src/adapters/*` + `search/knaben.ts`
+      + `core/src/scoring.rs`: 0.40 HEVC / 0.25 1080p / 0.20 seeders /
+      0.15 size ≤ 8 GiB, +0.05 per confirming source (cap +0.15), top 25
+      merged / top 10 Knaben-only.
+- [x] Pipeline claims match `backend/src/jobs/pipeline.ts` +
+      `actions/subtitle_pipeline.py`: stages search→acquire→transcribe→
+      translate→sync→mirror→finalize; Groq `whisper-large-v3` ASR,
+      `llama-3.3-70b-versatile` translation, timestamps never sent to the LLM.
+- [x] Client reality documented honestly: desktop spawns system mpv (libmpv
+      embedding = Phase 13) with the invalid `--secondary-sub-file` and
+      refresh-token bugs listed; Android has no chapters/skips UI and
+      `Downloads.kt` is dead code (Phase 14); the 300→100 watch-batch flush
+      bug is documented.
+- [x] ROADMAP statuses corrected (desktop/mobile phases now `[~]` with the
+      real gaps) and the v6 build order (Phases 12–16) added.
+- [x] Six new ADRs appended to docs/DECISIONS.md, all dated 2026-12-21.
+- [x] CACHE.md never-cache list no longer references the nonexistent
+      `/api/new-this-week` route (`/api/incoming` no-store semantics kept).
+- [x] CHANGELOG.md carries the Docs-v6 entry; `.github/workflows/` presence
+      re-confirmed (ci/deploy/release/acquire/subtitle) so README CI claims
+      stay valid.
+
+## v6 — auth flip, service connects, themes, native-client fixes (2026-12-21)
+
+- [x] `npm run typecheck` — clean after the auth/provider rewrite.
+- [x] `npm test` — 87/87 backend unit tests pass (no test imported the
+      removed OAuth login routes; the never-cache list is unchanged).
+- [x] `node scripts/visual-check.mjs` — 18/18 route checks, twice in a row
+      (landing expectation updated to the new username-first copy; stub
+      server covers `GET /api/connect`).
+- [x] `npm run a11y` — axe gate green on home/library/search/title/player.
+- [x] `node scripts/budget.mjs` — 70.8 / 120 KB gzipped (grew from 66.8 KB
+      with the theme blocks + motion layer; SW precache bumped to
+      `niva-static-v8` so installed PWAs re-fetch the new shell).
+- [x] `node scripts/cache-audit.mjs` — passed.
+- [x] `npx wrangler deploy --dry-run` — clean.
+- [x] Python pipeline tests — subtitle pipeline OK, Drive runner OK.
+- [x] OAuth login surface gone: no `/auth/google|github` references remain
+      in ui/, ui-dist/, mobile sources (grep-verified); `#/auth` renders the
+      password card; noscript text updated.
+- [x] Connect flows: `/auth/github/connect` requires a session and 302s to
+      GitHub's authorize page with `repo` scope; callback seals
+      `v1:github_runner:{userId}` (AES-GCM, Drive seal format);
+      `GET /api/connect` → `{drive, github:{login,last4}}`;
+      `POST /api/connect/github/disconnect` deletes the record.
+- [x] Dispatch order: per-account token (kv) → `GHA_TOKEN` → typed error
+      pointing at the Connect button (unit-covered paths untouched).
+- [x] Native login: `x-niva-client: native` on `/api/auth/login` returns
+      `{user, access_token, refresh_token, session_id}` (sessions row
+      written); desktop wizard + Android `LoginActivity` consume it.
+- [x] Desktop: `open_in_browser` registered; `--secondary-sub-file` replaced
+      with `--sub-file` × 2 + `--secondary-sid=auto`; `--start` resume; JSON
+      IPC tracker posts `UpdateWatchPosition` every 10 s (unix-only, best
+      effort). Rust compile not runnable in this sandbox — CI build covers it.
+- [x] Android: `WebViewLoginActivity` deleted (code + manifest + layout);
+      player overlay wires skip/chapters/speed; flush sends ≤ 100 and removes
+      exactly the sent ids; new Midnight palette in `colors.xml` mirrors the
+      web theme.
+- [x] `sync-ui.mjs` copies `ui/public` → `backend/public`,
+      `clients/desktop/ui-src`, `clients/mobile/app/src/main/assets/web`.

@@ -1,44 +1,133 @@
 # Niva
 
-**Ultra-optimized media platform — one Cloudflare Worker, one command deploy, one-click sign-in.**
+**Your personal IMDb + streaming service — discover titles, grab the best release with AI subtitles, watch anywhere.**
 
-> **2026-12-21 — v4 update menu applied.** UPDATEs 0-13 from the Google Drive
-> edition master prompt are integrated: D1 kv helper + feature flags, PWA polish
-> + a11y CI + fuzzy search + i18n scaffold, downloads/playlists/watchlist/smart
-> rows/watched rule, cross-device watch sync + SkipDB/simkl/kids-moral profiles
-> + PIN + calendar, full API caching with stampede protection, recommendations +
-> Letterboxd/Trakt imports + discovery, player extras (chapters, HDR, deep links,
-> subtitle presets, dual subtitles), ops (logs/errors/sessions/export/backup/rate
-> limits), JobHub Durable Object, multi-indexer + Usenet acquisition, transcript
-> search, session handoff, language-learning mode, Year in Review + Time Machine
-> + public profiles. See CHANGELOG.md and VERIFY.md. Storage stays Google Drive
-> only - no R2, ever.
+> **2026-12-21 — v6 wired into code.** Niva is *not* a "Google Drive watcher".
+> Google Drive is only the storage. The product is an **IMDb-like catalog backed by
+> many metadata APIs**, a **Netflix-style home full of discovery shelves**, a
+> **smart torrent search that ranks the best file (file size matters)**, a
+> **download → transcribe → AI-translate → Drive pipeline with AI subtitles**, and
+> **three independent clients** (web PWA, desktop with embedded libmpv, Android
+> with Media3/ExoPlayer) that are offline-first and are **not mirrors of the PWA**.
+> Sign-in is **username + password** — the Google / GitHub OAuth *login*
+> routes and buttons are **removed from the code**; Google / GitHub appear
+> only as one-click **"Connect to…" service buttons** (storage, runners) in
+> Settings. This file matches the shipped code (see docs/ROADMAP.md for what
+> is next).
 
+## What Niva is
 
-Niva is a monorepo with the backend (Cloudflare Worker: auth, API, streaming, job
-orchestration) and **three clients**: the official website (a static PWA served by
-the same Worker), a Tauri 2 desktop app and an Android app. Sign in with Google or
-GitHub by clicking one button — no passwords, no third-party credentials in any
-client, nothing to configure at runtime.
+Niva is a monorepo with one backend (a Cloudflare Worker: catalog, auth, RPC,
+streaming, job orchestration) and **three independent clients**:
+
+1. **The catalog (our IMDb-like DB)** — every title lives in D1 (`titles`, with
+   aliases, ratings, fingerprints, chapters, releases) and is enriched by many
+   APIs: IMDb Suggestion (canonical tt ids + posters), OMDb (MPAA, genres,
+   cast, runtime), IMDb Parents Guide + Screenwise (age safety), SkipDB/IntroDB
+   (intro/recap/outro segments), Simkl + Trakt (air dates, history sync),
+   dictionaryapi.dev/Wiktionary (language learning).
+2. **Discovery** — the home screen is built like Netflix: a featured hero plus
+   shelves (Continue Watching, Watch Next, Recommended, Recently added, Popular,
+   Recently watched, Family collection, Favorites, Watchlist, Coming soon,
+   New this week, Finish tonight) fed by `ListHomeRows`, `/api/discover` mood
+   buckets, and your imports (Trakt, Letterboxd).
+3. **Smart acquisition** — search scans multiple indexers at once (Knaben,
+   YTS, TorrentGalaxy, 1337x, optional Usenet), merges and dedupes everything,
+   and **ranks candidates by a score that weights file size, codec and
+   seeders**: `0.40·HEVC + 0.25·1080p + 0.20·seeders + 0.15·size ≤ 8 GiB`
+   (+ source-confirmation bonus, top 25). You pick the release you want.
+4. **The pipeline** — with one click (and an optional **AI subtitle** toggle):
+   download the file → transcribe the audio (Groq Whisper, 10-minute chunks) →
+   agentic AI translation (the LLM **never sees timestamps**) → upload to
+   Google Drive → done. Watch it streamed, download it for offline, or just
+   prepare it on Drive for later.
+5. **Watch anywhere** — web player (progressive HTTP + Range seeking), desktop
+   (**libmpv embedded, with its own native controls**), Android
+   (**Media3/ExoPlayer, chapters + skip segments**). All three sync positions,
+   favorites, watchlists and playlists; all three can download and play offline.
 
 ```
-┌────────────────────────── one deploy (wrangler deploy) ──────────────────────────┐
-│  Cloudflare Worker                                                               │
-│   ├─ official website        static PWA (ui/public, <120 KB gzipped)             │
-│   ├─ /auth/google|github     click-auth OAuth → JWT 15 min + refresh 30 days     │
-│   ├─ /niva.v1.Api/*          Connect-JSON RPC (50+ unary RPCs, niva.proto)        │
-│   ├─ /ws/jobs                live job progress (JobHub Durable Object)          │
-│   ├─ /stream/*               Google Drive playback, HMAC-signed short tokens     │
-│   ├─ /auth/drive             owner connects Google Drive once (drive.file scope) │
-│   └─ /internal/*             HMAC-verified runner callbacks + Drive token        │
-│   bindings: D1 (users/jobs/library/drive map) · ASSETS (site)                    │
-└──────────────────────────────────────────────────────────────────────────────────┘
-            ▲                                    │ repository_dispatch
-            │ signed stream URLs                 ▼
-     browsers / PWA                    GitHub Actions runners (acquire.yml,
-                                       subtitle.yml): download → ASR → agentic
-                                       translate → upload to Google Drive → callback
+                 ┌──────────────────────────── the backend (one Worker) ───────────┐
+ metadata APIs ─▶│ catalog (D1)   auth (user+pass)   RPC /niva.v1.Api/* (48+stream)│
+ IMDb · OMDb ·   │ discovery rows   smart search + ranking   job orchestration     │
+ Screenwise ·    │ /stream/*  signed URLs   /ws/jobs live progress   /internal/*   │
+ Simkl · Trakt   └────────────┬─────────────────────────────────┬─────────────────┘
+                              │ Connect-JSON RPC + REST + WS    │ repository_dispatch
+              ┌───────────────┼───────────────┐                 ▼
+        web PWA        desktop (Tauri 2)   Android       GitHub Actions runners
+        (PWA, SW       (libmpv embedded,   (ExoPlayer,   download → transcribe →
+        offline)        native controls)    skips)        AI translate → Drive
+                              │                 │
+                              └── offline downloads (sidecar download.json, LWW sync)
+                                        ▼
+                                 Google Drive "Niva Media" (owner's storage, drive.file scope)
 ```
+
+## Signing in (shipped)
+
+- **Platform login = username + password. Period.** No Google button, no GitHub
+  button — the OAuth login routes (`/auth/google`, `/auth/github`) and their
+  UI were removed from the code.
+- **Service connect = one click, official pages.** A **"Connect to Google"**
+  button opens Google's official consent page and links the Drive storage that
+  holds your media (`drive.file` scope — Niva only sees files it created).
+  A **"Connect to GitHub"** button (`/auth/github/connect`, `repo` scope)
+  seals a per-account runner token in D1 — job dispatch uses **your** token,
+  with the deploy-level `GHA_TOKEN` as fallback. No hand-made tokens, no
+  copy-paste secrets in the happy path. Status lives at `GET /api/connect`.
+- **Native clients** sign in with `POST /api/auth/login` + the
+  `x-niva-client: native` header and receive both tokens in the body
+  (PBKDF2-SHA256 100k, rate-limited; open sign-up to households with
+  `ALLOW_SIGNUP="true"`).
+- **Themes** — four Newton color-wheel palettes (Midnight / Noir / Daylight /
+  Matcha: one dominant hue, a complementary accent, analogous support, WCAG
+  AA everywhere) switchable in Settings → Appearance, with a richer motion
+  layer that degrades under `prefers-reduced-motion`.
+
+## Repository layout
+
+| Path | What it is |
+| --- | --- |
+| `proto/niva/v1/niva.proto` | API contract: 48 unary RPCs + `WatchJob` (delivered over `/ws/jobs`) |
+| `backend/src/` | Worker: auth (password-first), Connect-JSON RPC, D1 catalog, discovery, smart search, streaming, JobHub WebSocket hub, per-account API keys |
+| `backend/migrations/` | D1 schema — 0001–0010 (users, profiles, favorites, watch_history, jobs, refresh_tokens, titles, kv, drive_files + UPDATE tables + user_passwords/user_secrets) |
+| `backend/actions/` | Runner helpers: HMAC callbacks + subtitle pipeline (Groq ASR → agentic translation) + Drive uploads + per-job user-key fetch |
+| `ui/public/` | Official website + web client — vanilla JS PWA, zero dependencies, no build step |
+| `core/` | Rust `niva-core`: Connect client, multi-connection downloader, SQLite cache index, LWW sync, subtitle parser, release scoring, stream tokens, vocab trainer |
+| `clients/desktop/` | **Tauri 2 desktop app** — own UI (`ui-dist`: connect wizard + shelves + smart search + themes) and native commands; playback via mpv with its own controls and background position sync |
+| `clients/mobile/` | **Android app** — Kotlin + Media3/ExoPlayer (chapters, skip, speed), password sign-in, offline downloads and watch sync |
+| `backend/scripts/sync-ui.mjs` | Copies `ui/public` into `backend/public` and each client's owned UI copy (`clients/desktop/ui-src`, `clients/mobile/app/src/main/assets/web`) — shared by copy, overridden where native wins |
+| `scripts/deploy.mjs` (`npm run go`) | Clone-to-live in one command |
+| `.github/workflows/` | `ci.yml`, `deploy.yml`, `release.yml`, `acquire.yml` + `subtitle.yml` (job runners) |
+| `docs/` | DEPLOY, ARCHITECTURE, API, ROADMAP, CACHE, OPS, ACCESSIBILITY, MODERATION, DECISIONS |
+
+## Non-negotiable rules
+
+1. **The Worker is the only control plane.** Clients never talk to storage or
+   metadata APIs directly — only to the Worker (RPC/REST/WS/stream).
+2. **Native clients are independent apps, not PWA mirrors.** They share UI
+   files (copied from `ui/public`) but own their navigation, their native
+   players (libmpv on desktop, ExoPlayer on Android) and their offline storage.
+3. **Storage is the owner's Google Drive** (`drive.file` scope), streamed by
+   the Worker with HMAC-SHA256 signed 1-hour, single-file tokens. Clients
+   never talk to Google.
+4. **File size matters when ranking releases.** The scorer caps at 8 GiB,
+   rewards HEVC/x265 and 1080p, weighs seeders, and merges every indexer that
+   confirms a release.
+5. **The translation LLM never sees subtitle timestamps** — cues are stripped
+   to numbered text lines and timing is re-attached afterwards
+   (`backend/actions/subtitle_pipeline.py`).
+6. **No third-party credentials in any client.** Clients hold only Niva
+   tokens. Per-account API keys (e.g. a personal Groq key) are AES-GCM-sealed
+   in D1; clients see at most the last 4 chars.
+7. **Colors follow the color wheel.** Palettes are built with Newton-style
+   harmony (complementary accent, analogous support) and must pass WCAG AA on
+   every theme — no arbitrary hex picks. Themes are switchable.
+8. **Job runners verify with HMAC signatures** (`x-niva-signature`), never
+   with user tokens.
+9. **Accessibility + performance are CI gates**: 120 KB gzipped static budget,
+   axe-core zero critical/serious, `prefers-reduced-motion` honored (more
+   animation is welcome — it must degrade gracefully).
 
 ## Quickstart (1 line)
 
@@ -46,60 +135,24 @@ client, nothing to configure at runtime.
 git clone <your-fork> niva && cd niva && npm run go
 ```
 
-`npm run go` is fully automatic and idempotent (re-run it for every update):
-installs deps → Cloudflare login (browser, once) → creates D1 → applies
-migrations → deploys → generates secrets once (never rotated on redeploy) →
-wires GitHub runner secrets if `gh` is logged in → health check → prints your URL.
+`npm run go` is fully automatic and idempotent: installs deps → Cloudflare
+login (browser, once) → creates D1 → applies migrations → deploys → generates
+secrets once → wires GitHub runner secrets if `gh` is logged in → health check
+→ prints your URL.
 
 Manual steps left (Google/GitHub dashboards have no API):
-1. Register the redirect URIs it prints (Google needs `/auth/google/callback` **and**
-   `/auth/drive/callback`), put the client id/secret in `.env.deploy`
-   (see `bootstrap/.env.deploy.example`) and run `npm run go` again.
-2. Open your site, sign in (first account = library owner), then open `/auth/drive`
-   once and allow access. Media is stored in a "Niva Media" folder in your Drive.
-   Set the Google OAuth consent screen to **In production** or Google expires the
-   Drive login every 7 days.
+1. Register the redirect URIs it prints (Google needs `/auth/drive/callback`,
+   GitHub needs `/auth/github/connect/callback`) and put the client id/secret
+   in `.env.deploy` (see `bootstrap/.env.deploy.example`), then re-run
+   `npm run go`. There is no login OAuth to register — the Google app exists
+   only for the **Connect to Google** storage button, the GitHub app only for
+   **Connect to GitHub**.
+2. Open your site, create your account (first account = library owner), then
+   press **Connect to Google** once and allow access. Media is stored in a
+   "Niva Media" folder in your Drive. Set the Google OAuth consent screen to
+   **In production** or Google expires the Drive login every 7 days.
 
 Detailed walkthrough: [docs/DEPLOY.md](docs/DEPLOY.md).
-
-## Repository layout
-
-| Path | What it is |
-| --- | --- |
-| `proto/niva/v1/niva.proto` | API contract: 17 unary RPCs + `WatchJob` streaming (delivered over `/ws/jobs`) |
-| `backend/src/` | Worker: auth, Connect-JSON RPC, D1, Drive streaming, WebSocket hub |
-| `backend/migrations/` | D1 schema — 0001–0009 (users, profiles, favorites, watch_history, jobs, refresh_tokens, titles, kv, drive_files + UPDATE 1–13 tables) |
-| `backend/actions/` | Runner helpers: HMAC callbacks + subtitle pipeline (Groq ASR → agentic translation) |
-| `ui/public/` | Official website + web client — vanilla JS PWA, zero dependencies, no build step |
-| `core/` | Rust `niva-core`: Connect client, multi-connection downloader, SQLite cache index, LWW sync, subtitle parser, release scoring, stream tokens |
-| `clients/desktop/` | **Tauri 2 desktop app** (implemented): webview UI + native commands — mpv playback, resumable downloads, job watcher |
-| `clients/mobile/` | **Android app** (implemented): Kotlin + Media3/ExoPlayer, WebView one-click OAuth sign-in, watch-position sync |
-| `scripts/deploy.mjs` (`npm run go`) | Clone-to-live in one command |
-| `.github/workflows/` | `ci.yml` (compile + tests + artifacts), `deploy.yml` (push-to-main auto deploy), `release.yml` (tagged release assets), `acquire.yml` + `subtitle.yml` (job runners) |
-| `docs/` | DEPLOY, ARCHITECTURE, API, ROADMAP |
-
-## Non-negotiable rules (enforced by design)
-
-1. The Worker is the only control plane. Clients never talk to storage directly.
-2. The mobile player is native (Media3/ExoPlayer on Android, AVPlayer on iOS); the
-   desktop player falls back to a dynamically-linked system mpv for HEVC 10-bit / MKV.
-3. Storage is the owner's Google Drive (`drive.file` scope: Niva only sees files it
-   created). Clients never talk to Google: the Worker streams Drive with HMAC-SHA256
-   signed, 1-hour, single-file tokens and HTTP Range.
-4. The translation LLM **never sees subtitle timestamps** — the pipeline strips
-   cues to numbered text lines and re-attaches timing afterwards
-   (`backend/actions/subtitle_pipeline.py`).
-5. No third-party credentials in any client. Browser, desktop and mobile only
-   ever hold Niva tokens.
-6. Icons are an inline Font Awesome-style SVG subset — no webfont download.
-7. Performance budget is a CI gate: the whole static payload must stay under
-   **120 KB gzipped** (`npm run budget`).
-8. Job runners verify themselves to the Worker with HMAC signatures
-   (`x-niva-signature`), never with user tokens.
-9. The web player is progressive HTTP with HTTP Range seeking; MKV/HEVC-10bit is
-   handled by the desktop client (mpv, dynamically linked).
-10. Accessibility: keyboard-navigable, landmarks, reduced-motion support, WCAG
-   AA contrast.
 
 ## Development
 
@@ -108,34 +161,43 @@ cd backend && cp .dev.vars.example .dev.vars   # fill in for local dev
 npm run dev                                    # wrangler dev (local D1 simulation)
 
 npm run typecheck                              # tsc --noEmit (backend + tests)
-npm test                                       # backend unit tests (vitest)
+npm test                                       # backend unit tests (vitest, 87)
 cargo test --manifest-path core/Cargo.toml     # niva-core Rust tests
 cargo build --manifest-path clients/desktop/src-tauri/Cargo.toml   # desktop shell
 gradle assembleDebug -p clients/mobile         # Android debug APK (needs SDK 34)
-python3 backend/actions/test_subtitle_pipeline.py   # pipeline tests
-npm run budget                                 # static payload gate
+python3 backend/actions/test_subtitle_pipeline.py   # pipeline tests (9)
+python3 backend/actions/test_niva_drive.py          # Drive runner tests (4)
+npm run budget                                 # static payload gate (66.8 / 120 KB)
+npm run a11y                                   # axe-core gate (dev server, zero critical/serious)
+npm run cache-audit                            # getOrFetch coverage gate
+node scripts/visual-check.mjs                  # 18-route render check (needs the stub server)
 npm run deploy                                 # full idempotent deploy (same as npm run go)
 ```
 
 ## CI / CD
 
-- **Every push/PR** (`ci.yml`):
-  - `backend`: typecheck + unit tests + 120 KB budget gate + `wrangler deploy --dry-run` → `niva-build-output`
-  - `core`: Rust tests + release build → `niva-core-libs`
-  - `desktop`: Tauri 2 **installers on Linux / Windows / macOS** → `niva-desktop-linux|windows|macos` (.deb, .AppImage, .exe, universal .dmg)
-  - `mobile`: Android APK → `niva-mobile-apk` (debug always; signed release when a key is configured)
-  - `pipeline`: subtitle pipeline tests
-- **Every push to `main`** (`deploy.yml`): provisions D1, migrates, deploys the Worker, syncs secrets.
-  Only repository secret required: `CLOUDFLARE_API_TOKEN`.
-- **Tagged versions** (`release.yml`): `git tag v0.1.0 && git push --tags` publishes one GitHub Release with the
-  worker bundle, website, API contract, desktop installers for all three OSes and the Android APK
-  (version number is taken from the tag).
-- **Stable Android signing (optional, once):** `node scripts/android-keystore.mjs` creates a key and stores it as
-  Actions secrets, so new APKs install over old ones. Without it you still get a working debug-signed APK.
+- **Every push/PR** (`ci.yml`): backend typecheck + tests + cache-audit +
+  budget + a11y + render check + pipeline tests + `wrangler deploy --dry-run`;
+  Rust core tests + libs; **desktop installers on Linux / Windows / macOS**
+  (.deb/.AppImage, .exe, universal .dmg); Android APK (signed release when a
+  keystore is configured); subtitle pipeline tests.
+- **Every push to `main`** (`deploy.yml`): provisions D1, migrates, deploys
+  the Worker, syncs secrets. Only repository secret required:
+  `CLOUDFLARE_API_TOKEN`.
+- **Tagged versions** (`release.yml`): `git tag v0.1.0 && git push --tags`
+  publishes one GitHub Release with the worker bundle, website, API contract,
+  desktop installers for all three OSes and the Android APK.
+- **Stable Android signing (optional, once):** `node scripts/android-keystore.mjs`.
 
 ## Docs
 
-- [docs/DEPLOY.md](docs/DEPLOY.md) — every step of going live (OAuth apps, secrets, runners)
-- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — components, data flow, threat model notes
-- [docs/API.md](docs/API.md) — RPC examples, auth flow, WS frames, stream tokens
-- [docs/ROADMAP.md](docs/ROADMAP.md) — the 11-phase build order and current status
+- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — the platform: catalog, discovery, watch flow, clients, threat model
+- [docs/API.md](docs/API.md) — RPC + REST reference, auth flow, WS frames, stream tokens
+- [docs/ROADMAP.md](docs/ROADMAP.md) — shipped status + the v6 build order (auth flip, libmpv/ExoPlayer, themes)
+- [docs/DECISIONS.md](docs/DECISIONS.md) — dated architecture decision log
+- [docs/DEPLOY.md](docs/DEPLOY.md) — every step of going live
+- [docs/CACHE.md](docs/CACHE.md) — TTL table, never-cache list, stampede protection
+- [docs/OPS.md](docs/OPS.md) — runbook: logs, errors, sessions, backups, rate limits, cleanup
+- [docs/ACCESSIBILITY.md](docs/ACCESSIBILITY.md) — a11y CI gate + manual checklist
+- [docs/MODERATION.md](docs/MODERATION.md) — public-surface report flow + admin queue
+- [VERIFY.md](VERIFY.md) — append-only verification checklist (per update)

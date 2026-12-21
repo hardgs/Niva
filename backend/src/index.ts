@@ -6,7 +6,10 @@
 
 import type { Env } from "./env";
 import { ConnectError, connectErrorResponse, json, preflight, withCors } from "./http";
-import { beginOAuth, oauthCallback, type Provider } from "./auth/providers";
+// Service connects only (v6): Google = Drive storage (/auth/drive), GitHub =
+// runner token (/auth/github/connect). OAuth LOGIN was removed — the platform
+// sign-in is username + password (POST /api/auth/login|signup).
+import { beginGithubConnect, githubConnectCallback, handleConnectStatus, handleGithubDisconnect } from "./auth/providers";
 import { handleLogout, handleRefresh, handleSession } from "./auth/session";
 import { handleConnect } from "./rpc/connect";
 import "./rpc/api"; // registers the original 17 unary RPCs
@@ -70,12 +73,9 @@ import { logRequest, newErrorId, pruneOpsTables, recordError } from "./lib/ops";
 import { sweepExpiredKv } from "./lib/kv";
 import { runNightlyBackup } from "./ops/backup";
 import { handleCleanup } from "./api/cleanup";
-import { handleAdmin } from "./api/admin";
 import { handleKeys, handlePasswordAuth, handleRunnerKey } from "./api/credentials";
 import { RateLimitError, rateLimitResponse } from "./lib/ratelimit";
 import type { UserRow } from "./env";
-
-const PROVIDERS: Provider[] = ["google", "github"];
 
 export { JobHub }; // Durable Object export (UPDATE 8)
 
@@ -121,21 +121,24 @@ async function route(req: Request, env: Env, url: URL, execCtx: ExecutionContext
   // Liveness probe.
   if (path === "/healthz") return json({ status: "ok", t: Date.now() });
 
-  // ---- OAuth click-auth ----------------------------------------------
-  if (path === "/auth/google" || path === "/auth/github") {
-    const provider = path === "/auth/google" ? "google" : "github";
-    return withCors(beginOAuth(provider, env, url));
-  }
-  for (const provider of PROVIDERS) {
-    if (path === `/auth/${provider}/callback`) {
-      return withCors(await oauthCallback(provider, req, env, url));
-    }
-  }
+  // ---- service connect flows (official provider pages, per account) ------
+  //   /auth/drive                  -> Google Drive storage (owner, drive.file)
+  //   /auth/github/connect         -> GitHub runner token (per account)
+  // OAuth LOGIN routes (/auth/google, /auth/github) were removed: the
+  // platform sign-in is username + password only (POST /api/auth/login).
+  if (path === "/auth/github/connect") return await beginGithubConnect(req, env, url);
+  if (path === "/auth/github/connect/callback") return await githubConnectCallback(req, env, url);
 
   // ---- Google Drive storage (owner connects once) -----------------------
   if (path === "/auth/drive") return await beginDriveConnect(req, env, url);
   if (path === "/auth/drive/callback") return await driveCallback(req, env, url);
   if (path === "/api/drive" && method === "GET") return withCors(await handleDriveStatus(req, env));
+
+  // ---- connected-services status + disconnect (Settings page) ------------
+  if (path === "/api/connect" && method === "GET") return withCors(await handleConnectStatus(req, env));
+  if (path === "/api/connect/github/disconnect" && method === "POST") {
+    return withCors(await handleGithubDisconnect(req, env));
+  }
 
   // ---- session REST ----------------------------------------------------
   if (path === "/api/session" && (method === "GET" || method === "POST")) {
@@ -145,7 +148,6 @@ async function route(req: Request, env: Env, url: URL, execCtx: ExecutionContext
     return withCors(await handlePasswordAuth(req, env, url, path.endsWith("signup")));
   }
   if (path === "/api/cleanup" && (method === "GET" || method === "POST")) return withCors(await handleCleanup(req, env));
-  if (path === "/api/admin/panel" && (method === "GET" || method === "POST")) return withCors(await handleAdmin(req, env));
   if (path === "/api/keys" && (method === "GET" || method === "POST")) return withCors(await handleKeys(req, env));
   if (path === "/internal/user-key" && method === "POST") return handleRunnerKey(req, env);
   if (path === "/api/refresh" && method === "POST") {

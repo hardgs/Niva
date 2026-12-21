@@ -1,19 +1,40 @@
 # Niva Desktop — Tauri 2
 
-Native desktop client for Niva. Rust shell (Tauri 2) + built-in webview UI,
-backed by `niva-core` for everything native: Connect-JSON RPC, token
-refresh, resumable multi-connection downloads and mpv playback.
+The desktop client of the Niva platform. Independent app — it talks to the
+Worker over Connect-JSON RPC, REST and signed stream URLs only; it is not a
+mirror of the PWA. Rust shell (Tauri 2) + `niva-core` for everything native:
+RPC, token refresh, resumable multi-connection downloads, playback.
 
 ## What is implemented
 
 | Piece | Where | Notes |
 | --- | --- | --- |
-| Tauri commands | `src-tauri/src/lib.rs` | `niva_call`, `niva_refresh`, `get_stream_url`, `watch_job`, `play_with_mpv`, `download_release` |
-| Webview UI | `ui-dist/` | Library grid, search, add-media (magnet → job), player, job watcher — no build step, vanilla JS |
-| Sign-in | one-click OAuth | `Sign in with Google / GitHub` via the device flow: app shows the login URL, browser completes the OAuth click, tokens are pasted back from `/device.html` |
-| Playback | HTML5 video (webview) + mpv | HEVC 10-bit / MKV falls back to `mpv` when installed (`play_with_mpv`) |
-| Downloads | `niva-core/src/downloader.rs` | Multi-connection Range download with `.part` resume |
-| Cache + sync | `niva-core/src/cache.rs`, `sync.rs` | SQLite LRU cache index and last-write-wins favorites/history merge |
+| Tauri commands | `src-tauri/src/lib.rs` | 9 commands: `niva_call`, `niva_refresh`, `get_stream_url`, `watch_job`, `play_with_mpv`, `play_with_options` (resume + fixed dual subs + IPC position tracker), `download_release`, `download_title`, `open_in_browser` |
+| Webview UI | `ui-dist/` | Own interface (rewritten 2026-12-21): **connect wizard** (backend URL + `/healthz` test → username/password sign-in), Netflix-style shelves, **smart search** (ranked releases, size first, AI-subtitle toggle, watch/download/prepare follow-up), themes, settings. The shared UI layer is copied to `ui-src/` by `backend/scripts/sync-ui.mjs` |
+| Sign-in | Connect wizard | **Username + password, in-app** (`POST /api/auth/login` + `x-niva-client: native`). Manual token paste survives under "Advanced" for TV/headless setups. Services connect via `open_in_browser` on the provider's official page |
+| Playback | mpv (spawned, its own window + controls) | HEVC 10-bit / MKV safe; resume via `--start`; dual subtitles via `--sub-file` × 2 + `--secondary-sid=auto`; a JSON-IPC tracker thread posts `UpdateWatchPosition` every 10 s (unix) |
+| Downloads | `niva-core/src/downloader.rs` | 1–16 connection Range download, `.part` resume, `download.json` sidecar (skip segments, 90-day expiry) |
+
+## Fixed (2026-12-21)
+
+- **"Add my backend"** is now the connect wizard: URL + test + password
+  sign-in — no token paste in the happy path.
+- `--secondary-sub-file` (never a valid mpv option) replaced with
+  `--sub-file` × 2 + `--secondary-sid=auto` — dual subtitles work again.
+- The UI pre-refreshes the access token (`ensureAccess()`) before every
+  native command, so long job watches no longer hit JWT expiry.
+- Watch position is saved during mpv playback (background IPC tracker).
+- Download is offered for every release that has a file, subtitle or not.
+
+## Still open
+
+- libmpv runs as a spawned process (its own window + controls), not embedded
+  inside the Tauri window.
+- The IPC position tracker is unix-only (Windows named-pipe pending).
+- Offline screen + `WatchEventQueue` (niva-core `cache.rs`/`sync.rs`) are
+  compiled but unwired.
+- `niva-core` `cache.rs` / `sync.rs` are compiled in but unused; no offline
+  screen yet.
 
 ## Build
 
@@ -27,9 +48,8 @@ sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicat
 cargo build --release --manifest-path clients/desktop/src-tauri/Cargo.toml
 ```
 
-CI builds the binary on every push and uploads it as the
-`niva-desktop-binary` artifact (see `.github/workflows/ci.yml`). Full
-bundle (`.deb` / `.dmg` / `.msi`) needs the Tauri CLI:
+CI builds installers on every push (`.github/workflows/ci.yml`). Full bundle
+(.deb/.AppImage/.exe/.dmg) needs the Tauri CLI:
 
 ```bash
 npm exec --yes @tauri-apps/cli@2 -- build --config clients/desktop/src-tauri/tauri.conf.json
@@ -43,14 +63,16 @@ cd clients/desktop/src-tauri && cargo run
 
 1. First start opens **Settings** — paste your Worker URL
    (`https://niva.<your-subdomain>.workers.dev`).
-2. Press *Copy login URL* → open it in your browser → click through the
-   OAuth provider → copy the access/refresh tokens from the device page.
+2. Press *Copy login URL* → open it in your browser → complete sign-in →
+   copy the access/refresh tokens from the device page.
 3. Paste the tokens, *Save & connect* → your library appears.
 
 ## Non-negotiables honored
 
-- Zero third-party credentials in the client — only Niva-signed,
-  short-lived stream tokens are used for playback.
-- Google Drive is never touched from the client; the Worker streams it with short-lived signed tokens.
-- The libmpv integration spawns a **dynamically linked** system mpv, keeping
-  the desktop app LGPL-compliant.
+- Zero third-party credentials in the client — only Niva-signed, short-lived
+  stream tokens are used for playback.
+- Google Drive is never touched from the client; the Worker streams it with
+  short-lived signed tokens.
+- mpv stays **dynamically linked** (spawned system binary today; in-window
+  embedding is the remaining Phase 13 item), keeping the desktop app
+  LGPL-compliant.

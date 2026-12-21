@@ -8,7 +8,7 @@ import { startStubServer } from "./stub-server.mjs";
 const SHOTS = process.argv.includes("--shots");
 
 const CHECKS = [
-  ["landing", "#/", false, "One-click sign-in"],
+  ["landing", "#/", false, "Username & password"],
   ["library rows", "#/library", true, "Continue Watching"],
   ["library tile", "#/library", true, "Dune: Part Two"],
   ["player controls", "#/watch/t1?file=Dune.mp4", true, "Skip silence"],

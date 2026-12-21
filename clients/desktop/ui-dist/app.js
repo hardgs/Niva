@@ -1,18 +1,33 @@
 // Niva desktop UI — vanilla JS, no build step.
 //
-// Runs inside the Tauri webview (window.__TAURI__ present) where native
-// commands are used for token refresh, mpv playback, resumable downloads
-// and job watching. Falls back to plain fetch calls when opened in a
-// regular browser.
+// An independent native client (NOT a PWA mirror): it talks to the user's
+// backend over the same Connect-JSON API/RPC as every other client, and uses
+// Tauri commands for what the webview cannot do — mpv playback with its own
+// controls, resumable multi-connection downloads and long job watches.
+//
+// Connect flow (fixes "I can't add my backend"):
+//   1. paste the backend URL  -> Test hits GET /healthz
+//   2. sign in with username + password (x-niva-client: native) -> token pair
+//   3. done — advanced token paste survives for TV/headless setups.
 "use strict";
 
 const $ = (id) => document.getElementById(id);
+const THE_METRICS = {
+  midnight: "Midnight — indigo night, amber accent",
+  noir: "Noir — charcoal, teal & coral",
+  daylight: "Daylight — light, blue & orange",
+  matcha: "Matcha — deep green, lime & rose",
+};
+
 const state = {
   server: localStorage.getItem("niva_server") || "",
   access: localStorage.getItem("niva_at") || "",
   refresh: localStorage.getItem("niva_rt") || "",
+  user: null,
   titles: [],
+  history: [],
   current: null,
+  lastSearch: null,
 };
 const isTauri = typeof window.__TAURI__ !== "undefined";
 const native = isTauri ? window.__TAURI__.core : null;
@@ -23,7 +38,17 @@ function toast(msg, isError = false) {
   el.classList.toggle("error", isError);
   el.hidden = false;
   clearTimeout(toast._t);
-  toast._t = setTimeout(() => (el.hidden = true), 3200);
+  toast._t = setTimeout(() => (el.hidden = true), 3600);
+}
+
+function escapeHtml(s) {
+  return String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+}
+
+function fmtGB(bytes) {
+  if (!bytes || bytes <= 0) return "?";
+  const gb = bytes / 1024 ** 3;
+  return gb >= 1 ? gb.toFixed(2) + " GB" : (bytes / 1024 ** 2).toFixed(0) + " MB";
 }
 
 // ---------------------------------------------------------------- transport
@@ -48,7 +73,6 @@ async function rpc(method, body = {}) {
   return data;
 }
 
-/** Authenticated GET on a REST route (e.g. /api/skip/tt123). */
 async function rest(path) {
   const res = await fetch(`${state.server.replace(/\/$/, "")}${path}`, {
     headers: state.access ? { authorization: `Bearer ${state.access}` } : {},
@@ -112,191 +136,357 @@ async function tryRefresh() {
   }
 }
 
-// ---------------------------------------------------------------- settings
+// ---------------------------------------------------------------- themes
 
-function openSettings() {
-  $("in-server").value = state.server;
-  $("in-at").value = state.access;
-  $("in-rt").value = state.refresh;
-  $("login-link").textContent = `${state.server || "https://…"}/auth/google?flow=device`;
-  $("dlg-settings").showModal();
+function applyTheme(id) {
+  const name = ["midnight", "noir", "daylight", "matcha"].includes(id) ? id : "midnight";
+  document.documentElement.dataset.theme = name;
+  localStorage.setItem("niva_theme", name);
+  renderThemeRow();
 }
 
-async function saveSettings() {
-  state.server = $("in-server").value.trim().replace(/\/$/, "");
-  state.access = $("in-at").value.trim();
-  state.refresh = $("in-rt").value.trim();
-  if (!state.server) return toast("server URL required", true);
+function currentTheme() {
+  return localStorage.getItem("niva_theme") || "midnight";
+}
+
+function renderThemeRow() {
+  const row = $("theme-row");
+  if (!row) return;
+  row.innerHTML = "";
+  for (const id of Object.keys(THE_METRICS)) {
+    const b = document.createElement("button");
+    b.className = "swatch" + (currentTheme() === id ? " on" : "");
+    b.title = THE_METRICS[id];
+    b.innerHTML = `<span class="swatch-dot dot-${id}"></span>${id[0].toUpperCase() + id.slice(1)}`;
+    b.addEventListener("click", () => applyTheme(id));
+    row.append(b);
+  }
+}
+
+// ---------------------------------------------------------------- connect flow
+
+async function testServer() {
+  const url = $("in-server").value.trim().replace(/\/$/, "");
+  const out = $("test-result");
+  if (!/^https?:\/\/.+/.test(url)) {
+    out.textContent = "Enter a http(s) URL";
+    out.className = "error";
+    $("btn-next-login").disabled = true;
+    return;
+  }
+  out.textContent = "Testing…";
+  out.className = "hint";
+  try {
+    const res = await fetch(`${url}/healthz`, { method: "GET" });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const data = await res.json().catch(() => ({}));
+    out.textContent = data.status === "ok" ? "Backend reachable ✓" : `Unexpected response: ${JSON.stringify(data).slice(0, 60)}`;
+    out.className = data.status === "ok" ? "hint" : "error";
+    $("btn-next-login").disabled = data.status !== "ok";
+  } catch (e) {
+    out.textContent = `Not reachable: ${e.message}`;
+    out.className = "error";
+    $("btn-next-login").disabled = true;
+  }
+}
+
+async function login() {
+  const server = $("in-server").value.trim().replace(/\/$/, "");
+  const username = $("in-user").value.trim();
+  const password = $("in-pass").value;
+  const err = $("login-error");
+  err.textContent = "";
+  try {
+    const res = await fetch(`${server}/api/auth/login`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-niva-client": "native" },
+      body: JSON.stringify({ username, password }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.access_token) throw new Error(data.message || `HTTP ${res.status}`);
+    state.server = server;
+    state.access = data.access_token;
+    state.refresh = data.refresh_token || "";
+    persistSession();
+    await enterApp();
+  } catch (e) {
+    err.textContent = e.message;
+  }
+}
+
+function persistSession() {
   localStorage.setItem("niva_server", state.server);
   localStorage.setItem("niva_at", state.access);
   localStorage.setItem("niva_rt", state.refresh);
-  $("dlg-settings").close();
-  await bootstrap();
+}
+
+function showConnect(loginStep) {
+  $("view-app").hidden = true;
+  $("view-connect").hidden = false;
+  $("in-server").value = state.server;
+  $("step-server").hidden = false;
+  $("step-login").hidden = !loginStep;
+  if (loginStep) $("in-user").focus();
 }
 
 function logout() {
   state.access = "";
   state.refresh = "";
+  state.user = null;
   localStorage.removeItem("niva_at");
   localStorage.removeItem("niva_rt");
   $("dlg-settings").close();
-  $("user-chip").hidden = true;
-  $("grid").innerHTML = "";
+  showConnect(false);
   toast("logged out");
 }
 
-async function copyLoginUrl() {
-  const url = `${state.server}/auth/google?flow=device`;
+// ---------------------------------------------------------------- app bootstrap
+
+async function bootstrap() {
+  applyTheme(currentTheme());
+  if (!state.server) return showConnect(false);
+  if (!state.access && !state.refresh) return showConnect(false);
   try {
-    await navigator.clipboard.writeText(url);
-    toast("login URL copied — open it in your browser");
-  } catch {
-    toast(url, true);
+    const me = await rpc("GetMe", {});
+    state.user = me;
+    await enterApp();
+  } catch (e) {
+    if (state.refresh || state.access) {
+      showConnect(false);
+      toast(e.message, true);
+    } else {
+      showConnect(false);
+    }
   }
 }
 
-// ---------------------------------------------------------------- library
+async function enterApp() {
+  $("view-connect").hidden = true;
+  $("view-app").hidden = false;
+  document.body.classList.remove("fade-in");
+  void document.body.offsetWidth; // restart the entry animation
+  document.body.classList.add("fade-in");
+  const chip = $("user-chip");
+  chip.textContent = state.user?.name || state.user?.email || "connected";
+  chip.hidden = false;
+  await loadLibrary();
+}
 
-async function bootstrap() {
-  if (!state.server) return openSettings();
+async function loadLibrary() {
   try {
-    const me = await rpc("GetMe", {});
-    const chip = $("user-chip");
-    chip.textContent = me.name || me.email || "connected";
-    chip.hidden = false;
-    await loadLibrary();
+    const [lib, hist] = await Promise.all([
+      rpc("ListTitles", { limit: 200 }),
+      rpc("ListHistory", { limit: 60 }).catch(() => ({ items: [] })),
+    ]);
+    state.titles = lib.titles || [];
+    state.history = hist.items || [];
+    renderShelves();
   } catch (e) {
-    openSettings();
     toast(e.message, true);
   }
 }
 
-async function loadLibrary() {
-  const data = await rpc("ListTitles", { limit: 200 });
-  state.titles = data.titles || [];
-  renderGrid(state.titles);
+function readyReleases(t) {
+  return (t.releases || []).filter((r) => r.file);
 }
 
-function renderGrid(titles) {
-  $("empty").hidden = titles.length > 0;
-  $("grid").innerHTML = titles
-    .map(
-      (t) => `
-      <div class="card" data-id="${t.id}">
-        <div class="poster">${escapeHtml((t.name || "?")[0].toUpperCase())}</div>
-        <div class="meta">
-          <div class="name">${escapeHtml(t.name)}</div>
-          <div class="sub">${t.year ? t.year + " · " : ""}${t.releases?.length || 0} release(s)</div>
-        </div>
-      </div>`,
-    )
+function cardHtml(t) {
+  const hist = state.history.find((h) => h.titleId === t.id);
+  const pct = hist && hist.progressFraction > 0.05 && hist.progressFraction < 0.9
+    ? `<div class="progress"><span style="width:${Math.round(hist.progressFraction * 100)}%"></span></div>`
+    : "";
+  const ready = readyReleases(t).length;
+  return `
+    <div class="card" data-id="${escapeHtml(t.id)}" tabindex="0" role="button" aria-label="${escapeHtml(t.name)}">
+      <div class="poster">${escapeHtml((t.name || "?")[0].toUpperCase())}</div>
+      <div class="meta">
+        <div class="name">${escapeHtml(t.name)}</div>
+        <div class="sub">${t.year ? t.year + " · " : ""}${ready} ready</div>
+      </div>
+      ${pct}
+    </div>`;
+}
+
+function renderShelves() {
+  const shelves = [];
+  const continuing = state.titles.filter((t) => {
+    const h = state.history.find((x) => x.titleId === t.id);
+    return h && h.progressFraction > 0.05 && h.progressFraction < 0.9;
+  });
+  if (continuing.length) {
+    shelves.push(["Continue watching", continuing]);
+  }
+  const ready = state.titles.filter((t) => readyReleases(t).length > 0);
+  if (ready.length) shelves.push(["Ready to watch", ready]);
+  const acquiring = state.titles.filter((t) => readyReleases(t).length === 0);
+  if (acquiring.length) shelves.push(["Acquiring", acquiring]);
+  if (!state.titles.length) shelves.push(["Library", state.titles]);
+
+  const host = $("shelves");
+  host.innerHTML = shelves
+    .map(([name, list]) => `<section class="shelf"><h2>${escapeHtml(name)}</h2><div class="shelf-row">${list.map(cardHtml).join("")}</div></section>`)
     .join("");
-  for (const card of $("grid").children) {
-    card.addEventListener("click", () => openTitle(card.dataset.id));
+  $("empty").hidden = state.titles.length > 0;
+  for (const card of host.querySelectorAll(".card")) {
+    const open = () => openTitle(card.dataset.id);
+    card.addEventListener("click", open);
+    card.addEventListener("keydown", (ev) => { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); open(); } });
   }
 }
 
-function escapeHtml(s) {
-  return String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+// ---------------------------------------------------------------- smart search
+
+async function runSmartSearch() {
+  const q = $("in-query").value.trim();
+  const err = $("search-error");
+  err.textContent = "";
+  if (!q) return;
+  const host = $("search-results");
+  host.innerHTML = `<p class="hint">Scanning indexers…</p>`;
+  try {
+    const data = await rpc("SearchTitles", { query: q });
+    const releases = (data.releases || []).slice(0, 25);
+    state.lastSearch = { query: q, releases };
+    if (!releases.length) {
+      host.innerHTML = `<p class="hint">No releases found. Try adding the year.</p>`;
+      return;
+    }
+    host.innerHTML = releases
+      .map((r, i) => {
+        const score = Math.max(0, Math.min(1, Number(r.score) || 0));
+        const reasons = (r.reasons || []).map((x) => escapeHtml(String(x))).join(" · ");
+        return `
+        <div class="release">
+          <span class="rname" title="${escapeHtml(r.releaseName)}">${escapeHtml(r.releaseName)}</span>
+          <span class="scorebar" title="score ${score.toFixed(2)}"><span style="width:${Math.round(score * 100)}%"></span></span>
+          <span class="rsize" title="file size — the ranking weights size ≤ 8 GiB">${fmtGB(r.sizeBytes)}</span>
+          <span class="rmeta">${escapeHtml(r.source)} · S:${r.seeders ?? "?"}${reasons ? " · " + reasons : ""}</span>
+          <button data-i="${i}" data-act="get">Get</button>
+        </div>`;
+      })
+      .join("");
+    for (const btn of host.querySelectorAll("button")) {
+      btn.addEventListener("click", () => acquireRelease(releases[Number(btn.dataset.i)]));
+    }
+  } catch (e) {
+    host.innerHTML = "";
+    err.textContent = e.message;
+  }
+}
+
+async function acquireRelease(rel) {
+  if (!rel) return;
+  const err = $("search-error");
+  err.textContent = "";
+  const makeSubtitle = $("in-sub").checked;
+  const after = $("in-after").value;
+  // Derive a clean title name + year from the query ("Movie 2019" / "Movie (2019)").
+  const m = state.lastSearch.query.match(/^(.*?)[\s(]+(\d{4})\)?$/);
+  const titleName = (m ? m[1] : state.lastSearch.query).trim() || rel.releaseName;
+  const year = m ? Number(m[2]) : 0;
+  try {
+    const job = await rpc("StartJob", {
+      kind: "acquire",
+      magnet: rel.magnet || "",
+      source: rel.source && rel.source.toLowerCase().includes("newznab") ? "newznab" : "torrent",
+      titleName,
+      year,
+      releaseName: rel.releaseName || "",
+      makeSubtitle,
+    });
+    $("dlg-smart").close();
+    $("in-query").value = "";
+    $("search-results").innerHTML = "";
+    watchJob(job.id, { after, titleName, year, releaseName: rel.releaseName || "" });
+  } catch (e) {
+    err.textContent = e.message;
+  }
+}
+
+async function watchJob(jobId, opts = {}) {
+  $("dlg-job").showModal();
+  $("job-detail").textContent = "waiting for runner…";
+  $("job-bar").style.width = "0%";
+  try {
+    await ensureAccess();
+    const last = native
+      ? await native.invoke("watch_job", { server: state.server, jobId, timeoutSecs: 3600, access: state.access || null, refresh: state.refresh || null })
+      : await pollUntilDone(jobId);
+    $("job-bar").style.width = `${Math.round((last.progress || 0) * 100)}%`;
+    $("job-detail").textContent = `${last.stage || ""} — ${last.detail || last.error || "done"}`;
+    await loadLibrary();
+    if (last.status === "JOB_STATUS_DONE" && opts.after && opts.after !== "prepare") {
+      await afterReady(opts, last);
+    }
+  } catch (e) {
+    $("job-detail").textContent = e.message;
+  }
+}
+
+async function pollUntilDone(jobId) {
+  for (;;) {
+    const job = await rpc("GetJob", { id: jobId });
+    $("job-bar").style.width = `${Math.round((job.progress || 0) * 100)}%`;
+    $("job-detail").textContent = `${job.stage} — ${job.detail || ""}`;
+    if (["JOB_STATUS_DONE", "JOB_STATUS_FAILED", "JOB_STATUS_CANCELLED"].includes(job.status)) return job;
+    await new Promise((r) => setTimeout(r, 2000));
+  }
+}
+
+/** After a job completes: "watch" -> play in mpv; "download" -> pull the file
+ *  with the download.json sidecar; "prepare" -> nothing (already on Drive). */
+async function afterReady(opts, last) {
+  try {
+    const title = await rpc("GetTitle", { id: last.titleId || "" });
+    const rel = (title.releases || []).find((r) => r.file && (!opts.releaseName || r.releaseName === opts.releaseName)) || (title.releases || []).find((r) => r.file);
+    if (!rel) return toast("Job finished but no playable file was reported", true);
+    if (opts.after === "watch") {
+      await playRelease(title, rel);
+    } else if (opts.after === "download") {
+      await downloadRelease(title, rel);
+    }
+  } catch (e) {
+    toast(e.message, true);
+  }
 }
 
 // ---------------------------------------------------------------- title detail
 
 async function openTitle(id) {
-  const title = state.titles.find((t) => t.id === id);
+  let title = state.titles.find((t) => t.id === id);
+  if (!title) {
+    try { title = await rpc("GetTitle", { id }); } catch (e) { return toast(e.message, true); }
+  }
   if (!title) return;
   state.current = title;
   $("t-name").textContent = `${title.name}${title.year ? " (" + title.year + ")" : ""}`;
   $("player").hidden = true;
   $("player").removeAttribute("src");
+  $("dl-progress").textContent = "";
   const releases = title.releases || [];
   const ready = releases.filter((r) => r.file);
-  $("t-meta").textContent = `${releases.length} release(s) · ${ready.length} ready to stream`;
+  $("t-meta").textContent = `${releases.length} release(s) · ${ready.length} ready to stream${title.imdbId ? " · " + title.imdbId : ""}`;
   $("releases").innerHTML = releases
     .map((r, i) => {
-      const sizeGB = (r.sizeBytes / 1024 ** 3).toFixed(2);
+      const sizeGB = r.sizeBytes ? fmtGB(r.sizeBytes) : "?";
       return `
       <div class="release">
-        <span class="rname">${escapeHtml(r.releaseName)}</span>
-        <span class="rmeta">${r.source} · ${sizeGB} GB · S:${r.seeders} · score ${(r.score).toFixed(2)}</span>
+        <span class="rname">${escapeHtml(r.releaseName || r.file || "release")}</span>
+        <span class="rsize">${r.file ? fmtGB(r.sizeBytes) : sizeGB}</span>
+        <span class="rmeta">${escapeHtml(r.source || "")}${r.hasSubtitle ? " · subs ✓" : ""}</span>
         ${r.file ? `<button data-i="${i}" data-act="play">Play</button>` : ""}
-        ${r.file && r.hasSubtitle ? `<button data-i="${i}" data-act="dl">Download</button>` : ""}
+        ${r.file ? `<button data-i="${i}" data-act="dl" class="dl">Download</button>` : ""}
       </div>`;
     })
     .join("");
   for (const btn of $("releases").querySelectorAll("button")) {
-    btn.addEventListener("click", () => onReleaseAction(title, releases[Number(btn.dataset.i)], btn.dataset.act));
+    btn.addEventListener("click", () => {
+      const rel = releases[Number(btn.dataset.i)];
+      if (btn.dataset.act === "play") playRelease(title, rel).catch((e) => toast(e.message, true));
+      else downloadRelease(title, rel).catch((e) => toast(e.message, true));
+    });
   }
   $("dlg-title").showModal();
-}
-
-async function onReleaseAction(title, release, act) {
-  try {
-    if (act === "play") {
-      // Skip segments (UPDATE 3c) + resume position (UPDATE 3a) + player
-      // settings (UPDATE 6) — hydrated before playback starts.
-      const segments = await fetchSegments(title);
-      const history = await resumePosition(title);
-      const settings = await rpc("GetPlayerSettings", {}).catch(() => ({}));
-      const startAt = (history && history.positionSeconds > 5 && history.positionSeconds < (history.durationSeconds || 1e9) - 10) ? history.positionSeconds : 0;
-      if (native) {
-        await ensureAccess();
-        const url = await native.invoke("get_stream_url", {
-          server: state.server,
-          titleId: title.id,
-          file: release.file,
-          access: state.access || null,
-          refresh: state.refresh || null,
-        });
-        // Native path: mpv with the per-profile options (skip silence,
-        // loudness, speed, subtitle offset, dual subs, bandwidth cap).
-        const ok = await native
-          .invoke("play_with_options", {
-            url,
-            title: title.name,
-            options: {
-              skipSilence: settings.skip_silence === true,
-              loudnessNormalize: settings.loudness_normalize === true,
-              speed: settings.default_speed || null,
-              subOffset: null,
-              secondarySub: null,
-              maxBandwidthKbps: settings.max_bandwidth_kbps || null,
-            },
-          })
-          .catch(() => false);
-        if (!ok) playInline(url, title, startAt, segments);
-        if (startAt > 0) toast(`resuming at ${Math.floor(startAt / 60)}:${String(Math.floor(startAt % 60)).padStart(2, "0")}`);
-      } else {
-        const data = await rpc("GetStreamToken", { titleId: title.id, file: release.file });
-        playInline(`${state.server}${data.url}?t=${data.token}`, title, startAt, segments);
-      }
-    } else if (act === "dl") {
-      const data = await rpc("GetStreamToken", { titleId: title.id, file: release.file });
-      const url = `${state.server}${data.url}?t=${data.token}`;
-      // Skip segments hydrated at download time so offline intro-skip works
-      // (UPDATE 2a) + the download.json sidecar is written next to the media.
-      const segments = await fetchSegments(title);
-      const history = await resumePosition(title);
-      if (native) {
-        $("dl-progress").textContent = "downloading…";
-        const out = await native.invoke("download_title", {
-          url,
-          outDir: (await defaultOutDir()) || ".",
-          title: title.name,
-          imdbId: title.imdbId || "",
-          durationSeconds: (title.runtimeMinutes || 0) * 60,
-          segmentsJson: JSON.stringify(segments),
-          watchedAtDownload: history ? history.progressFraction || 0 : 0,
-          connections: 6,
-        });
-        $("dl-progress").textContent = `saved → ${out.path} (+ download.json sidecar)`;
-      } else {
-        window.open(url, "_blank");
-      }
-    }
-  } catch (e) {
-    toast(e.message, true);
-  }
 }
 
 /** SkipDB/IntroDB segments for the title (graceful miss → []). */
@@ -321,9 +511,89 @@ async function resumePosition(title) {
   }
 }
 
-/** Inline playback with a Skip Intro button (UPDATE 3c) and watch-position
- *  events (UPDATE 3a — idempotent, offline queue is a PWA/native concern;
- *  the desktop inline player simply posts every 15 s). */
+async function playRelease(title, release) {
+  if (!release || !release.file) return toast("This release is not on Drive yet", true);
+  const segments = await fetchSegments(title);
+  const history = await resumePosition(title);
+  const startAt =
+    history && history.positionSeconds > 5 && history.positionSeconds < (history.durationSeconds || 1e9) - 10
+      ? history.positionSeconds
+      : 0;
+  const settings = await rpc("GetPlayerSettings", {}).catch(() => ({}));
+  if (native) {
+    await ensureAccess();
+    const url = await native.invoke("get_stream_url", {
+      server: state.server,
+      titleId: title.id,
+      file: release.file,
+      access: state.access || null,
+      refresh: state.refresh || null,
+    });
+    // Native path: mpv with its own controls — resume, player options, and a
+    // background watcher that keeps the server-side position in sync.
+    const ok = await native
+      .invoke("play_with_options", {
+        url,
+        title: title.name,
+        options: {
+          skipSilence: settings.skip_silence === true,
+          loudnessNormalize: settings.loudness_normalize === true,
+          speed: settings.default_speed || null,
+          subOffset: null,
+          secondarySub: null,
+          maxBandwidthKbps: settings.max_bandwidth_kbps || null,
+          resumeSeconds: startAt > 0 ? startAt : null,
+          track: {
+            server: state.server,
+            titleId: title.id,
+            access: state.access || null,
+            deviceId: DEVICE_ID,
+          },
+        },
+      })
+      .catch((e) => {
+        toast(String(e), true);
+        return false;
+      });
+    if (!ok) playInline(`${state.server}${await streamPath(title.id, release.file)}`, title, startAt, segments);
+    else if (startAt > 0) toast(`resuming at ${Math.floor(startAt / 60)}:${String(Math.floor(startAt % 60)).padStart(2, "0")}`);
+  } else {
+    const data = await rpc("GetStreamToken", { titleId: title.id, file: release.file });
+    playInline(`${state.server}${data.url}?t=${data.token}`, title, startAt, segments);
+  }
+}
+
+async function streamPath(titleId, file) {
+  const data = await rpc("GetStreamToken", { titleId, file });
+  return `${data.url}?t=${data.token}`;
+}
+
+async function downloadRelease(title, release) {
+  if (!release || !release.file) return toast("This release is not on Drive yet", true);
+  const data = await rpc("GetStreamToken", { titleId: title.id, file: release.file });
+  const url = `${state.server}${data.url}?t=${data.token}`;
+  const segments = await fetchSegments(title);
+  const history = await resumePosition(title);
+  if (native) {
+    $("dl-progress").textContent = "downloading…";
+    const out = await native.invoke("download_title", {
+      url,
+      outDir: (await defaultOutDir()) || ".",
+      title: title.name,
+      imdbId: title.imdbId || "",
+      durationSeconds: (title.runtimeMinutes || 0) * 60,
+      segmentsJson: JSON.stringify(segments),
+      watchedAtDownload: history ? history.progressFraction || 0 : 0,
+      connections: 6,
+    });
+    $("dl-progress").textContent = `saved → ${out.path} (+ download.json sidecar)`;
+    toast("Download complete — plays offline");
+  } else {
+    window.open(url, "_blank");
+  }
+}
+
+/** Inline playback with a Skip Intro button + watch-position events. */
 function playInline(url, title, startAt, segments) {
   const player = $("player");
   let skipBtn = document.getElementById("skip-btn");
@@ -332,16 +602,16 @@ function playInline(url, title, startAt, segments) {
     skipBtn.id = "skip-btn";
     skipBtn.textContent = "Skip Intro ⏭";
     skipBtn.style.cssText =
-      "position:absolute;left:1rem;bottom:4.5rem;display:none;padding:.6rem 1.1rem;border-radius:999px;border:1px solid #555;background:rgba(0,0,0,.8);color:#fff;cursor:pointer";
+      "position:absolute;left:1rem;bottom:4.5rem;display:none;padding:.6rem 1.1rem;border-radius:999px;border:1px solid var(--line);background:rgba(0,0,0,.8);color:#fff;cursor:pointer";
     skipBtn.addEventListener("click", () => {
       const seg = skipBtn._seg;
       if (seg) player.currentTime = seg.endSeconds;
     });
     player.parentElement.appendChild(skipBtn);
   }
-  player.src = url;
   player.hidden = false;
-  player.play().catch(() => toast("webview cannot decode this codec — install mpv", true));
+  player.src = url;
+  player.play().catch(() => toast("webview cannot decode this codec — mpv was unavailable", true));
   player.onloadedmetadata = () => {
     if (startAt > 0) player.currentTime = Math.min(startAt, Math.max(0, player.duration - 5));
   };
@@ -376,78 +646,100 @@ async function defaultOutDir() {
   return ".";
 }
 
-// ---------------------------------------------------------------- add media
+// ---------------------------------------------------------------- settings
 
-function openAdd() {
-  $("add-error").textContent = "";
-  $("dlg-add").showModal();
+async function openSettings() {
+  $("set-server-label").textContent = `Connected to ${state.server}${state.user ? " as " + (state.user.name || state.user.email) : ""}`;
+  renderThemeRow();
+  refreshServices();
+  $("dlg-settings").showModal();
 }
 
-async function startJob() {
-  const name = $("in-name").value.trim();
-  const magnet = $("in-magnet").value.trim();
-  const year = Number($("in-year").value) || 0;
-  if (!name || !magnet) {
-    $("add-error").textContent = "title name and magnet are required";
-    return;
-  }
+async function refreshServices() {
+  const d = $("svc-drive");
+  const g = $("svc-github");
+  d.textContent = "checking…";
+  g.textContent = "checking…";
   try {
-    const job = await rpc("StartJob", {
-      kind: "acquire",
-      magnet,
-      titleName: name,
-      year,
-      makeSubtitle: $("in-sub").checked,
-      releaseName: "",
-    });
-    $("dlg-add").close();
-    watchJob(job.id);
+    const c = await rest("/api/connect");
+    d.textContent = c.drive?.connected ? "Connected ✓" : "Not connected";
+    d.style.color = c.drive?.connected ? "var(--ok)" : "var(--muted)";
+    g.textContent = c.github?.connected ? `Connected ✓ (@${c.github.login || "github"})` : "Not connected";
+    g.style.color = c.github?.connected ? "var(--ok)" : "var(--muted)";
   } catch (e) {
-    $("add-error").textContent = e.message;
+    d.textContent = "status unavailable";
+    g.textContent = "";
   }
 }
 
-async function watchJob(jobId) {
-  $("dlg-job").showModal();
-  $("job-detail").textContent = "waiting for runner…";
-  $("job-bar").style.width = "0%";
-  try {
-    await ensureAccess();
-    const last = native
-      ? await native.invoke("watch_job", { server: state.server, jobId, timeoutSecs: 3600, access: state.access || null, refresh: state.refresh || null })
-      : await pollUntilDone(jobId);
-    $("job-bar").style.width = `${Math.round((last.progress || 0) * 100)}%`;
-    $("job-detail").textContent = `${last.stage || ""} — ${last.detail || last.error || "done"}`;
-    await loadLibrary();
-  } catch (e) {
-    $("job-detail").textContent = e.message;
+async function openService(urlPath) {
+  const url = `${state.server.replace(/\/$/, "")}${urlPath}`;
+  if (native) {
+    try {
+      await native.invoke("open_in_browser", { url });
+      toast("Opening your browser — approve access on the provider's page");
+      return;
+    } catch (e) {
+      toast(String(e), true);
+    }
   }
-}
-
-async function pollUntilDone(jobId) {
-  for (;;) {
-    const job = await rpc("GetJob", { id: jobId });
-    $("job-bar").style.width = `${Math.round((job.progress || 0) * 100)}%`;
-    $("job-detail").textContent = `${job.stage} — ${job.detail || ""}`;
-    if (["JOB_STATUS_DONE", "JOB_STATUS_FAILED", "JOB_STATUS_CANCELLED"].includes(job.status)) return job;
-    await new Promise((r) => setTimeout(r, 2000));
-  }
+  window.open(url, "_blank");
 }
 
 // ---------------------------------------------------------------- wiring
 
+$("btn-test").addEventListener("click", testServer);
+$("btn-next-login").addEventListener("click", () => {
+  $("step-server").hidden = true;
+  $("step-login").hidden = false;
+  $("in-user").focus();
+});
+$("btn-login").addEventListener("click", login);
+$("in-pass").addEventListener("keydown", (e) => { if (e.key === "Enter") login(); });
+$("btn-save-tokens").addEventListener("click", () => {
+  state.server = $("in-server").value.trim().replace(/\/$/, "");
+  state.access = $("in-at").value.trim();
+  state.refresh = $("in-rt").value.trim();
+  if (!state.server) return toast("server URL required", true);
+  persistSession();
+  bootstrap();
+});
+
 $("btn-settings").addEventListener("click", openSettings);
-$("btn-save").addEventListener("click", saveSettings);
+$("btn-settings-close").addEventListener("click", () => $("dlg-settings").close());
+$("btn-change-backend").addEventListener("click", () => {
+  $("dlg-settings").close();
+  showConnect(false);
+});
 $("btn-logout").addEventListener("click", logout);
-$("btn-copy-login").addEventListener("click", copyLoginUrl);
-$("btn-add").addEventListener("click", openAdd);
-$("btn-add-start").addEventListener("click", startJob);
-$("btn-add-cancel").addEventListener("click", () => $("dlg-add").close());
+$("btn-connect-drive").addEventListener("click", () => openService("/auth/drive"));
+$("btn-connect-github").addEventListener("click", () => openService("/auth/github/connect"));
+$("btn-connect-refresh").addEventListener("click", refreshServices);
+
+$("btn-smart").addEventListener("click", () => {
+  $("search-error").textContent = "";
+  $("dlg-smart").showModal();
+  $("in-query").focus();
+});
+$("btn-run-search").addEventListener("click", runSmartSearch);
+$("in-query").addEventListener("keydown", (e) => { if (e.key === "Enter") runSmartSearch(); });
+$("btn-smart-close").addEventListener("click", () => $("dlg-smart").close());
+$("btn-add") && $("btn-add").addEventListener("click", () => $("dlg-smart").showModal());
+
+$("btn-offline").addEventListener("click", () => {
+  $("offline-note").hidden = false;
+  toast("Offline downloads live in your Downloads folder with a download.json sidecar");
+});
 $("btn-close-title").addEventListener("click", () => $("dlg-title").close());
 $("btn-job-close").addEventListener("click", () => $("dlg-job").close());
 $("search").addEventListener("input", (e) => {
   const q = e.target.value.toLowerCase();
-  renderGrid(state.titles.filter((t) => (t.name || "").toLowerCase().includes(q)));
+  const filtered = state.titles.filter((t) => (t.name || "").toLowerCase().includes(q));
+  const host = $("shelves");
+  host.innerHTML = `<section class="shelf"><h2>Matches</h2><div class="shelf-row">${filtered.map(cardHtml).join("")}</div></section>`;
+  for (const card of host.querySelectorAll(".card")) {
+    card.addEventListener("click", () => openTitle(card.dataset.id));
+  }
 });
 
 bootstrap();

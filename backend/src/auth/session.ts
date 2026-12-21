@@ -1,8 +1,11 @@
-// Session lifecycle: issue (OAuth callback), refresh (rotation), logout.
+// Session lifecycle: issue (password sign-in), refresh (rotation), logout.
 //
 // Access token : JWT HS256, 15 min, Bearer header or niva_at cookie.
 // Refresh token: 32 random bytes, 30 days, stored SHA-256-hashed in D1,
 //                HttpOnly niva_rt cookie (Path=/api) for the web client.
+// Native clients (desktop / Android) authenticate with POST /api/auth/login
+// and the `x-niva-client: native` header and receive BOTH tokens in the JSON
+// body (issueSessionJson below) — they have no cookie jar to receive them in.
 
 import { cookie, parseCookies, randomToken, sha256Hex, uuid } from "../util";
 import type { Env, UserRow } from "../env";
@@ -51,7 +54,7 @@ export async function issueSessionResponse(
     });
   }
 
-  const headers = new Headers({ location: `${origin}/#/auth`, "cache-control": "no-store" });
+  const headers = new Headers({ location: `${origin}/#/home`, "cache-control": "no-store" });
   headers.append(
     "set-cookie",
     cookie(AT_COOKIE, access, { maxAge: AT_TTL_SECONDS, path: "/", httpOnly: true, secure, sameSite: "Lax" }),
@@ -61,6 +64,45 @@ export async function issueSessionResponse(
     cookie(RT_COOKIE, refresh, { maxAge: RT_TTL_SECONDS, path: "/api", httpOnly: true, secure, sameSite: "Lax" }),
   );
   return new Response(null, { status: 302, headers });
+}
+
+/** JSON session issue for NATIVE clients (desktop / Android): both tokens in
+ *  the body, no cookies, no redirect. Used by POST /api/auth/login when the
+ *  client sends `x-niva-client: native`. The refresh token rotates on every
+ *  use, so the client MUST persist the pair it receives here. */
+export async function issueSessionJson(env: Env, user: UserRow, req: Request): Promise<Response> {
+  const access = await signJwt({ sub: user.id, email: user.email, name: user.name }, env.JWT_SECRET, AT_TTL_SECONDS);
+  const refresh = randomToken(32);
+  const tokenId = uuid();
+  await env.DB.prepare(
+    "INSERT INTO refresh_tokens (id, user_id, token_hash, expires_at, created_at) VALUES (?, ?, ?, ?, ?)",
+  )
+    .bind(tokenId, user.id, await sha256Hex(refresh), Date.now() + RT_TTL_SECONDS * 1000, Date.now())
+    .run();
+  // Session list (UPDATE 7c): one row per device, same as token refresh does.
+  const ua = (req.headers.get("user-agent") ?? "").slice(0, 200);
+  const ip = req.headers.get("cf-connecting-ip") ?? "";
+  await env.DB.prepare(
+    `INSERT INTO sessions (id, user_id, ua, ip_hash, created_at, last_seen_at)
+     VALUES (?, ?, ?, ?, ?, ?)
+     ON CONFLICT(id) DO UPDATE SET last_seen_at = excluded.last_seen_at, ua = excluded.ua`,
+  )
+    .bind(tokenId, user.id, ua, await sha256Hex(`${env.JWT_SECRET}:ip:${ip}`), Date.now(), Date.now())
+    .run()
+    .catch(() => {
+      /* pre-migration deploys have no sessions table — non-fatal */
+    });
+  return json(
+    {
+      user: toUser(user),
+      access_token: access,
+      refresh_token: refresh,
+      expires_in: AT_TTL_SECONDS,
+      session_id: tokenId,
+    },
+    200,
+    { "cache-control": "no-store" },
+  );
 }
 
 function bearerToken(req: Request): string | null {

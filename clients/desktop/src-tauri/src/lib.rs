@@ -2,12 +2,18 @@
 //!
 //! The webview UI (../ui-dist) talks to the Worker directly over
 //! Connect-JSON for library browsing; native commands here add what the
-//! webview cannot do: playback via mpv, resumable multi-connection
-//! downloads and long-running job watching — all backed by niva-core.
+//! webview cannot do: playback via mpv (with its own native controls),
+//! resumable multi-connection downloads and long-running job watching — all
+//! backed by niva-core.
+//!
+//! v6 client contract: the desktop app is an independent client. It signs in
+//! with username + password (`x-niva-client: native`, done in the webview via
+//! fetch) and never touches Google/GitHub — "Connect to …" buttons open the
+//! provider's official page in the system browser (`open_in_browser` below).
 
 use niva_core::connect::NivaClient;
-use niva_core::{download, DownloadResult};
 use niva_core::offline::DownloadSidecar;
+use niva_core::{download, DownloadResult};
 use serde_json::Value;
 use std::path::PathBuf;
 
@@ -23,10 +29,26 @@ struct PlayerOptions {
     speed: Option<f64>,
     /// Subtitle sync offset in seconds (±30).
     sub_offset: Option<f64>,
-    /// Secondary subtitle file (dual subtitles, UPDATE 12a: --secondary-sid).
+    /// Secondary subtitle file (dual subtitles — loaded as track 2 and
+    /// selected via --secondary-sid; the previous `--secondary-sub-file`
+    /// flag does not exist in mpv and made the dual-sub path dead).
     secondary_sub: Option<String>,
     /// Bandwidth cap in kbps (0 = unlimited).
     max_bandwidth_kbps: Option<u64>,
+    /// Resume position in seconds (mpv `--start`).
+    resume_seconds: Option<f64>,
+    /// Server + title context for background watch-position sync while the
+    /// external mpv window plays (mpv JSON IPC, unix only; best effort).
+    track: Option<TrackContext>,
+}
+
+#[derive(Default, serde::Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+struct TrackContext {
+    server: String,
+    title_id: String,
+    access: Option<String>,
+    device_id: Option<String>,
 }
 
 /// Builds a client with the access token only. Refresh tokens rotate on use, so
@@ -92,6 +114,106 @@ fn watch_job(
     client.wait_job(&job_id, timeout_secs).map_err(|e| e.to_string())
 }
 
+/// Open a URL in the system browser (used by the "Connect to Google" /
+/// "Connect to GitHub" buttons so authorization happens on the provider's
+/// official page, per account — never with hand-made tokens).
+#[tauri::command]
+fn open_in_browser(url: String) -> Result<bool, String> {
+    // Only http(s) — this command exists to open OAuth pages.
+    if !url.starts_with("http://") && !url.starts_with("https://") {
+        return Err("only http(s) URLs can be opened".into());
+    }
+    #[cfg(target_os = "macos")]
+    let mut cmd = {
+        let mut c = std::process::Command::new("open");
+        c.arg(&url);
+        c
+    };
+    #[cfg(target_os = "windows")]
+    let mut cmd = {
+        let mut c = std::process::Command::new("cmd");
+        c.args(["/c", "start", "", &url]);
+        c
+    };
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let mut cmd = {
+        let mut c = std::process::Command::new("xdg-open");
+        c.arg(&url);
+        c
+    };
+    cmd.spawn().map_err(|e| format!("cannot open a browser: {e}"))?;
+    Ok(true)
+}
+
+/// Background watch-position sync for external mpv playback.
+///
+/// mpv is started with `--input-ipc-server=<socket>`; this thread polls
+/// `time-pos` every 10 s and posts `UpdateWatchPosition` over Connect-JSON.
+/// Best effort by design: any failure (no socket, mpv closed, offline) just
+/// ends the thread — playback itself is never disturbed. Unix only; on
+/// Windows the watch thread is skipped (named-pipe IPC can be added later).
+#[cfg(unix)]
+fn spawn_position_tracker(sock: PathBuf, track: TrackContext) {
+    std::thread::spawn(move || {
+        use std::io::{BufRead, BufReader, Write};
+        let client = NivaClient::new(&track.server);
+        client.set_tokens(track.access.as_deref(), None);
+        let device = track.device_id.clone().unwrap_or_else(|| "desktop".into());
+        // mpv creates the socket shortly after spawn — retry for ~5 s.
+        let mut reader = None;
+        for _ in 0..10 {
+            if let Ok(s) = std::os::unix::net::UnixStream::connect(&sock) {
+                reader = Some(s);
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(500));
+        }
+        let mut stream = match reader {
+            Some(s) => s,
+            None => return,
+        };
+        let mut last: f64 = 0.0;
+        loop {
+            let req = "{\"command\":[\"get_property\",\"time-pos\"]}\n";
+            if stream.write_all(req.as_bytes()).is_err() {
+                return; // mpv closed the socket
+            }
+            let mut line = String::new();
+            let mut buf = BufReader::new(stream.try_clone().expect("stream clone"));
+            if buf.read_line(&mut line).is_err() {
+                return;
+            }
+            if let Ok(v) = serde_json::from_str::<Value>(line.trim()) {
+                if let Some(pos) = v.get("data").and_then(|d| d.as_f64()) {
+                    if (pos - last).abs() >= 8.0 && pos > 0.0 {
+                        last = pos;
+                        let body = serde_json::json!({
+                            "titleId": track.title_id,
+                            "positionSeconds": pos,
+                            "eventAt": now_ms(),
+                            "deviceId": device,
+                        });
+                        // Idempotent on the server (LWW by event_at); failures
+                        // are silently dropped — the next tick retries anyway.
+                        let _ = client.call("UpdateWatchPosition", &body);
+                    }
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_secs(10));
+        }
+    });
+}
+
+#[cfg(not(unix))]
+fn spawn_position_tracker(_sock: PathBuf, _track: TrackContext) {}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or_default()
+}
+
 /// Play a URL with mpv (must be installed on the host).
 /// HEVC 10-bit does not play in every webview — mpv is the reliable path.
 #[tauri::command]
@@ -107,10 +229,24 @@ fn play_with_mpv(url: String, title: Option<String>) -> Result<bool, String> {
 
 /// Play with the per-profile player options (UPDATE 6): skip-silence,
 /// loudness normalization, pitch-preserving speed, subtitle sync offset, dual
-/// subtitles (--secondary-sid) and the bandwidth cap. mpv preserves pitch by
-/// default, so 2× never sounds like chipmunks (UPDATE 6h).
+/// subtitles (`--sub-file` × 2 + `--secondary-sid=auto`), the bandwidth cap
+/// and a resume position. When a track context is given, a background thread
+/// keeps the server-side watch position in sync over mpv's JSON IPC.
+/// mpv preserves pitch by default, so 2× never sounds like chipmunks (UPDATE 6h).
 #[tauri::command]
 fn play_with_options(url: String, title: Option<String>, options: PlayerOptions) -> Result<bool, String> {
+    // JSON IPC socket for the background position tracker (unix only).
+    #[cfg(unix)]
+    let ipc_path: Option<PathBuf> = if options.track.is_some() {
+        let mut p = std::env::temp_dir();
+        p.push(format!("niva-mpv-{}.sock", std::process::id()));
+        Some(p)
+    } else {
+        None
+    };
+    #[cfg(not(unix))]
+    let ipc_path: Option<PathBuf> = None;
+
     let mut cmd = std::process::Command::new("mpv");
     cmd.arg("--force-window=yes")
         .arg(&format!("--title={}", title.unwrap_or_else(|| "Niva".into())));
@@ -129,9 +265,9 @@ fn play_with_options(url: String, title: Option<String>, options: PlayerOptions)
         cmd.arg(format!("--sub-delay={offset}"));
     }
     if let Some(sub) = &options.secondary_sub {
+        // Dual subtitles: load the secondary file as an extra track and mark
+        // it secondary. (`--secondary-sub-file` never existed in mpv.)
         cmd.arg(format!("--sub-file={sub}"))
-            .arg("--secondary-sub-file")
-            .arg(sub)
             .arg("--secondary-sid=auto");
     }
     if let Some(kbps) = options.max_bandwidth_kbps {
@@ -139,9 +275,27 @@ fn play_with_options(url: String, title: Option<String>, options: PlayerOptions)
             cmd.arg(format!("--bandwidth={kbps}")); // UPDATE 6m (native only)
         }
     }
-    cmd.arg(&url)
-        .spawn()
-        .map_err(|e| format!("mpv not available: {e}"))?;
+    if let Some(start) = options.resume_seconds {
+        if start > 0.0 {
+            cmd.arg(format!("--start={start}"));
+        }
+    }
+    if let Some(sock) = &ipc_path {
+        cmd.arg(format!("--input-ipc-server={}", sock.to_string_lossy()));
+    }
+    cmd.arg(&url);
+    cmd.spawn().map_err(|e| format!("mpv not available: {e}"))?;
+
+    // Keep the server-side position in sync while the external window plays.
+    // Detached: the tracker thread ends when mpv closes its socket.
+    if let Some(sock) = ipc_path {
+        if let Some(track) = options.track {
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(300));
+                spawn_position_tracker(sock, track);
+            });
+        }
+    }
     Ok(true)
 }
 
@@ -176,10 +330,7 @@ fn download_title(
     let segments: Vec<niva_core::offline::SkipSegment> = segments_json
         .and_then(|s| serde_json::from_str(&s).ok())
         .unwrap_or_default();
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or_default();
+    let now = now_ms();
     let sidecar = DownloadSidecar {
         title,
         imdb_id,
@@ -242,7 +393,8 @@ pub fn run() {
             play_with_mpv,
             play_with_options,
             download_release,
-            download_title
+            download_title,
+            open_in_browser
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

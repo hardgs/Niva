@@ -2,20 +2,69 @@
 
 Base URL: your Worker origin (e.g. `https://niva.<subdomain>.workers.dev`).
 
-## Sign-in (click-auth)
+## Sign-in
+
+The product sign-in is **username + password. Period.** Google/GitHub OAuth
+login was **removed** (v6): those providers exist only as one-click **service
+connects** — "Connect to Google" for Drive storage, "Connect to GitHub" for
+job runners — and every account authorizes its own services on the provider's
+official page.
 
 | Endpoint | Method | Description |
 | --- | --- | --- |
-| `/auth/google` | GET | 302 → Google authorize (web flow; `?flow=device` for clients) |
-| `/auth/google/callback` | GET | OAuth callback, sets session, 302 → `/#/auth` |
-| `/auth/github`, `/auth/github/callback` | GET | Same for GitHub |
+| `/api/auth/login` | POST | **Username/password sign-in** (JSON body `{username, password}`; rate limited 10 / 10 min per IP). Browsers get cookies + redirect; native clients add **`x-niva-client: native`** and receive `{user, access_token, refresh_token, expires_in, session_id}` in the JSON body |
+| `/api/auth/signup` | POST | Create a password account — **403 unless `ALLOW_SIGNUP="true"`** (households set it; strangers cannot join by default) |
 | `/api/session` | GET | Cookie/bearer → `{user, access_token, expires_in, profiles}` |
-| `/api/refresh` | POST | Rotates refresh token → new access token (cookies) |
+| `/api/refresh` | POST | Rotates refresh token → new access token. Web clients send the `niva_rt` cookie and get the new refresh token back as a cookie only; native clients send `x-niva-refresh` (or Bearer) and receive `refresh_token` **in the body** (plus `session_id`) |
 | `/api/logout` | POST | Revokes the presented refresh token, clears cookies |
+| `/api/keys` | GET/POST | Per-account API keys (see below) |
+| `/api/drive` | GET | Drive connection status for the signed-in user (`{connected, admin, usage:{limit, usage}}`) |
+| `/api/connect` | GET | **Connected-services status** — `{drive:{connected}, github:{connected, login, last4}}` for the Settings page |
+| `/api/connect/github/disconnect` | POST | Forgets this account's GitHub runner token |
+| `/auth/drive` + `/auth/drive/callback` | GET | **Connect to Google** — official consent page, `drive.file` scope, links the owner's Drive storage |
+| `/auth/github/connect` + `/auth/github/connect/callback` | GET | **Connect to GitHub** — official authorize page (`repo` scope), requires a Niva session; seals a per-account runner token in D1. Jobs dispatch with it (GHA_TOKEN stays a deploy fallback) |
 | `/healthz` | GET | Liveness |
 
-For clients (desktop/mobile) append `?flow=device` to the authorize URL; the
-callback lands on `/device.html` with one-time `at`/`rt` tokens to paste.
+The old `/auth/google`, `/auth/github` (and their callbacks) **login routes
+are gone** — requests fall through to the SPA shell, which shows the password
+sign-in card.
+
+Native clients (desktop / Android) sign in with `POST /api/auth/login` +
+`x-niva-client: native` and store both tokens; refresh with
+`POST /api/refresh` + `x-niva-refresh`. No WebView, no `/device.html` token
+copy-paste anymore.
+
+### Username/password sign-in
+
+The password provider (`users.provider = 'password'`) is the platform
+sign-in (docs/DECISIONS.md, 2026-12-21):
+
+- `POST /api/auth/signup` is rejected with 403 unless the `ALLOW_SIGNUP` secret/var
+  is exactly `"true"`. Usernames are `3–32` chars `[a-z0-9_.-]`; passwords `10–128` chars.
+- Hashes are PBKDF2-SHA256, 100,000 iterations (the Workers runtime maximum for
+  PBKDF2), 16-byte random salt, stored in `user_passwords` (migration 0010).
+- Sign-in derives the hash even for unknown usernames and compares with a
+  timing-safe equal, so responses do not reveal which names exist.
+- The route only accepts `content-type: application/json` bodies — a cross-site
+  HTML form cannot send JSON, which blocks login CSRF. Rate limited 10 / 10 min
+  per IP (docs/OPS.md).
+
+### Per-account API keys (`/api/keys`)
+
+`GET` lists the supported providers and stored keys (metadata only):
+
+```json
+{"providers": ["groq", "google", "openai", "openrouter"],
+ "keys": [{"provider": "groq", "last4": "ab12"}]}
+```
+
+`POST {provider, value}` stores or replaces a key; `POST {provider, value: ""}`
+deletes it. Values are validated (no whitespace, ≤ 500 chars), sealed with
+AES-256-GCM (key = SHA-256 of the `KEYS_SECRET` secret) and stored in
+`user_secrets` — the plaintext is never returned to any client, only `last4`.
+Subtitle jobs use the job owner's stored Groq key when present
+(`POST /internal/user-key`, below); the runner falls back to the repo-wide
+`GROQ_API_KEY` Actions secret otherwise.
 
 ## RPC — Connect-JSON
 
@@ -24,7 +73,8 @@ Every unary RPC: `POST /niva.v1.Api/<Method>`
 ```bash
 AT="<access token>"
 
-# Search releases (Knaben, Niva scoring, top 10)
+# Search releases (multi-indexer merge, Niva scoring — top 25;
+# Knaben-only fallback returns top 10)
 curl -X POST "https://<host>/niva.v1.Api/SearchTitles" \
   -H "authorization: Bearer $AT" \
   -H "content-type: application/json" \
@@ -55,27 +105,49 @@ Responses are proto-JSON (camelCase, enum value names such as
 
 with the standard Connect HTTP status mapping (401/403/404/409/429/501...).
 
-### The 17 unary RPCs
+### The 48 unary RPCs
+
+**Core (17)** — registered in `backend/src/rpc/api.ts`:
 
 `GetMe` · `ListProfiles` · `CreateProfile` · `DeleteProfile` · `GetStreamToken`
 · `ListTitles` · `GetTitle` · `SearchTitles` · `StartJob` · `GetJob` ·
 `ListJobs` · `CancelJob` · `AddFavorite` · `RemoveFavorite` · `ListFavorites` ·
 `UpsertHistory` · `ListHistory`
 
+**UPDATE 1–13 additions (31)** — registered in `backend/src/rpc/api-v2.ts`:
+
+`UpdateWatchPosition` (accepts a `batch[]` of up to 100 queued offline events)
+· `SetWatchlist` · `ListWatchlist` · `SwitchProfile` · `SetProfilePin` ·
+`SetProfileVisibility` · `CreatePlaylist` · `UpdatePlaylist` · `DeletePlaylist`
+· `ListPlaylists` (includes smart: unfinished/short/rewatchable/leaving_soon)
+· `AddToPlaylist` · `RemoveFromPlaylist` · `ReorderPlaylistItem` ·
+`GetSharedPlaylist` · `SetTitleRating` · `RecommendMore` · `NeverShowAgain` ·
+`SeedProfile` · `SuggestTitles` · `ListHomeRows` · `MarkWatched` ·
+`ImportLetterboxd` · `ImportTrakt` · `ExportProfile` · `CreateHandoff` ·
+`ClaimHandoff` · `GetPlayerSettings` · `SetPlayerSettings` ·
+`ListPendingDownloads` · `ListNotifications` · `DecideForMe`
+
 Streaming: `WatchJob` is declared server-streaming in `niva.proto` and is
 delivered over WebSocket (below).
 
 ## WebSocket — `/ws/jobs?token=<access token>`
+
+The socket is served by the **JobHub Durable Object** (UPDATE 8): job updates are
+pushed within ~200 ms of the runner callback (the DO is notified after the D1
+write). If the DO binding is unavailable the stateless polling hub takes over
+with a 2 s D1 snapshot cadence — the frame format is identical.
 
 JSON frames:
 
 | Direction | Frame |
 | --- | --- |
 | server → client | `{"type":"hello","userId":"...","t":...}` |
-| server → client | `{"type":"jobs","jobs":[Job...]}` (pushed when changed, 2 s cadence) |
+| server → client | `{"type":"jobs","jobs":[Job...]}` (pushed on change; ~200 ms via the DO, 2 s in the polling fallback) |
 | client → server | `{"type":"ping"}` → `{"type":"pong","t":...}` |
 
-Job objects use the same proto-JSON shape as the RPCs.
+Job objects use the same proto-JSON shape as the RPCs. Clients reconnect with
+exponential backoff (1→2→4→8…60 s) and fall back to `GET /api/jobs?since=<ts>`
+polling.
 
 ## Streaming playback
 
@@ -88,8 +160,9 @@ Range: bytes=0-            (optional; suffix ranges supported)
   — valid 1 hour, single file, issued only by `GetStreamToken`.
 - Full responses are `200`, ranged responses `206` with `Content-Range`;
   unsatisfiable ranges return `416`.
-- Browser-supported containers (mp4/webm) play in the web player; MKV needs the
-  desktop client (planned, libmpv).
+- Browser-supported containers (mp4/webm) play in the web player; MKV/HEVC
+  10-bit plays in the desktop client via libmpv (today: webview player with
+  a spawned system-mpv fallback — embedded libmpv lands in Phase 13).
 
 ## Runner callbacks (internal)
 
@@ -98,7 +171,18 @@ POST /internal/job-update
 x-niva-signature: base64url(HMAC-SHA256(INTERNAL_HMAC_SECRET, rawBody))
 ```
 
-Body:
+Every `/internal/*` route verifies the same `x-niva-signature` header over the
+raw body:
+
+| Route | Purpose |
+| --- | --- |
+| `POST /internal/job-update` | job status/stage/progress + library metadata merge |
+| `POST /internal/drive-session` | ~1 h Google Drive access token + folder id for uploads |
+| `POST /internal/scene-sync` | scene-segment ingest (manual import path) |
+| `POST /internal/transcript-sync` | ASR chunks → FTS5 transcript index |
+| `POST /internal/user-key` | returns the **job owner's** stored Groq key (`{jobId}` → plaintext, `no-store`) so runners do not need a repo-wide `GROQ_API_KEY`; empty body when the user stored none (the runner's `user-key.sh` then falls back to `$GROQ_API_KEY`) |
+
+Body (`job-update`):
 
 ```json
 {
@@ -126,7 +210,9 @@ Unknown stages/statuses are rejected; invalid signatures get 401.
 migrations 0003–0009: aliases/mpaa columns, playlists + watchlist + ratings,
 episode-keyed watch_history + events + kids/moral profiles, fingerprints +
 oauth_tokens, chapters/HDR/source-health + sessions + ops tables, transcripts
-+ FTS5, handoffs + vocab + public-profile moderation tables.
++ FTS5, handoffs + vocab + public-profile moderation tables. Migration
+**0010_password_keys.sql** adds `user_passwords` (PBKDF2 username/password
+sign-in) and `user_secrets` (AES-GCM-sealed per-account API keys).
 
 ---
 
@@ -178,6 +264,16 @@ Errors follow `{code, message, error_id?}`; rate-limited routes return 429 +
   (header `x-niva-admin`).
 - `POST /api/backup/encrypted` — ciphertext-only upload.
 
+### Admin storage cleanup
+- `GET /api/cleanup` — **admin only** (Drive admin check). Returns the owner's
+  Drive storage usage plus up to 20 cleanup suggestions: titles not followed,
+  not on any watchlist/favorites, and unwatched for 60 days (or last watched
+  ≥ 30 days ago), largest first. Never deletes anything by itself.
+- `POST /api/cleanup {titleId}` — deletes **one** title's Drive files (explicit
+  confirmation in the UI), removes the `drive_files` rows and clears the
+  releases' `file`/`hasSubtitle` mapping. If Drive refuses a delete (except
+  404) the record is kept so nothing is orphaned; answers 502.
+
 ### Tools (UPDATEs 6/10/11/12)
 - `GET /api/jobs?since=` — WS polling fallback.
 - `POST /api/handoff/create` / `POST /api/handoff/claim` (90 s single-use
@@ -189,10 +285,14 @@ Errors follow `{code, message, error_id?}`; rate-limited routes return 429 +
   snippet; supports AND OR NOT "phrase" and prefix `foo*`.
 - `GET /api/notifications` · `POST /api/notifications/read` · `GET /api/flags`.
 
+### Year in Review (UPDATE 13a)
+- `GET /api/year-in-review` — stats for the profile (24 h cache).
+- `POST /api/year-in-review/share` — mints a share token.
+- `GET /api/year-in-review/shared?token=` — public share view (no `profile_id`).
+
 ### Public (UPDATE 13 / 2b — no auth)
 - `GET /p/{shareToken}` — shared playlist.
 - `GET /u/{username}` — opt-in public profile (flag-gated).
-- `GET /api/year-in-review/shared?token=` — Year-in-Review share.
 - `GET /api/report` is **not** public: `POST /api/report` (auth) +
   `GET /api/admin/reports` / `POST /api/admin/reports/{id}/resolve`
   (admin token).

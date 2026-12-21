@@ -5,6 +5,178 @@ All notable changes to Niva are documented here. Format follows
 
 ## Unreleased
 
+## v6 — auth flip, service connects, themes, native-client fixes (2026-12-21)
+
+The code now matches the repositioned product: the OAuth login surface is
+gone, services are connected per account on the provider's own page, and both
+native clients sign in with username + password. Docs-only claims from the
+previous entry are now implemented behavior.
+
+### Removed
+- **OAuth login** (Google + GitHub): routes `/auth/google`, `/auth/github`
+  and their callbacks deleted from the Worker (`auth/providers.ts` rewritten
+  as the service-connect module); "Continue with Google/GitHub" buttons
+  removed from the web landing page, `#/auth` repurposed to the password
+  card, noscript login links removed; Android `WebViewLoginActivity` deleted
+  (code, manifest entry and layout).
+
+### Added
+- **Native sign-in mode**: `POST /api/auth/login` with the
+  `x-niva-client: native` header returns `{user, access_token,
+  refresh_token, session_id}` in the body (`issueSessionJson`, sessions
+  table row included). Browser flow unchanged (cookies + redirect).
+- **Connect to GitHub** (`GET /auth/github/connect` + callback, `repo`
+  scope): requires a Niva session, seals a per-account runner token in D1
+  (`kv`, AES-256-GCM via the Drive seal), shows `@login ····last4` in
+  Settings. `GET /api/connect` reports Drive + GitHub status;
+  `POST /api/connect/github/disconnect` forgets it.
+- **Job dispatch per account**: `dispatchJob` uses the job owner's connected
+  GitHub token first, `GHA_TOKEN` as fallback; clearer "runner not
+  authorized" errors point at the Connect button.
+- **Theme engine** (web): four Newton color-wheel palettes — Midnight
+  (indigo surfaces + amber complementary accent + violet analogous support),
+  Noir, Daylight (light), Matcha — over `data-theme`, persisted in
+  `niva.theme`, applied pre-paint; Settings → Appearance swatches.
+- **Motion layer** (web): staggered shelf reveals, card lift + poster zoom,
+  dialog scale-in, toast slide, animated gradient — all behind the global
+  `prefers-reduced-motion` override.
+- **Desktop connect wizard** (`ui-dist` rewrite): backend URL + `/healthz`
+  test → username/password sign-in → library; manual token paste kept under
+  "Advanced"; Settings with service-connect buttons (`open_in_browser`
+  command) + the same theme swatches; smart-search dialog with ranked
+  releases (size first) + AI-subtitle toggle + watch/download/prepare
+  follow-up.
+- **Android password login** (`LoginActivity` + form layout), **ExoPlayer
+  native controls** (Skip Intro/Recap, chapter prev/next + list from
+  `title.chapters`, pitch-preserving speed cycling) and the shared-UI copies
+  (`sync-ui.mjs` → `clients/desktop/ui-src`,
+  `clients/mobile/app/src/main/assets/web`).
+
+### Fixed
+- **Desktop**: dead dual-subtitle path (`--secondary-sub-file` never existed
+  in mpv → `--sub-file` × 2 + `--secondary-sid=auto`); watch position now
+  saves during external mpv playback (JSON-IPC tracker thread, unix);
+  resume via `--start`; releases without subtitles still offer Download.
+- **Android**: offline watch-queue flush dropped up to 200 events (queue of
+  300 cleared while the server consumes 100) — batches now send ≤ 100 and
+  remove exactly the sent ids.
+- `scripts/deploy.mjs` prints the correct redirect URIs (Drive + GitHub
+  connect; no login OAuth), and `scripts/visual-check.mjs` expects the new
+  landing copy; the stub server stubs `/api/connect`.
+
+### Verified
+- `npm run typecheck` clean; `npm test` 87/87; visual check 18/18 (twice);
+  `npm run a11y` gate green; budget 70.8 / 120 KB gzipped; cache-audit green;
+  `wrangler deploy --dry-run` clean; Python pipeline tests 9/9 + 4/4.
+
+## Docs v6 — product repositioning (2026-12-21)
+
+Docs-only change (no backend/UI code touched). The documentation previously
+framed Niva as a "Google Drive media watcher" — wrong, and now corrected to
+the actual product: **an IMDb-like discovery platform** (own catalog in D1 +
+many metadata APIs, Netflix-style home shelves) with **smart multi-indexer
+torrent search ranked by file size**, a **download → transcribe →
+AI-translate → Drive pipeline with AI subtitles**, and **three independent
+native clients**. Produced from a fresh code audit (backend RPC/REST surface,
+adapters + scoring, runner pipeline, Rust core, Tauri commands, Android
+activities, web UI).
+
+### Changed
+- **README.md rewritten** around the platform identity: catalog + discovery +
+  watch flow (search → pick file → AI subtitles → pipeline → watch /
+  download / prepared on Drive), the decided **username + password sign-in**
+  model with "Connect to Google / Connect to GitHub" service buttons, and the
+  client-independence rule. Status markers separate shipped from planned.
+- **docs/ARCHITECTURE.md rewritten**: new sections for the catalog ("our
+  IMDb-like DB" — D1 `titles` + IMDb Suggestion / OMDb / Parents Guide /
+  Screenwise / SkipDB / Simkl / Trakt / dictionary), the discovery home, the
+  full search-to-screen flow (multi-indexer merge, scoring with the size
+  factor, top 25), the native-client contract (independent apps, shared UI
+  files by copy, libmpv / ExoPlayer, offline-first) and a known-bugs table
+  for desktop/Android.
+- **docs/ROADMAP.md rewritten**: corrected Phase 9/10 reality (desktop spawns
+  a system mpv — libmpv embedding is new work; Android `Downloads.kt` is
+  dead code; the 300→100 watch-batch flush bug), and added the **v6 build
+  order** — Phase 12 password-first login + service-connect buttons, Phase 13
+  desktop libmpv + server-setup screen, Phase 14 Android UI-files + ExoPlayer
+  chapters/skips + offline wiring, Phase 15 theme engine + Newton
+  (color-wheel) palettes + motion, Phase 16 long-range search + catalog
+  polish.
+- **docs/DECISIONS.md**: six new ADRs — password-first sign-in with OAuth
+  reserved for service connect; native clients independent (not PWA
+  mirrors); desktop embeds libmpv with native controls; Android ExoPlayer
+  with chapters + skips first-class; colors derived from color-wheel harmony
+  with switchable themes; release ranking keeps file size as a first-class
+  factor.
+- **docs/API.md**: sign-in section reordered to password-first with OAuth
+  routes marked legacy/service-connect; `SearchTitles` corrected to top 25
+  merged (top 10 Knaben-only); streaming note updated for the libmpv plan.
+- **docs/DEPLOY.md**: prerequisites and verification steps reframed for
+  password sign-up + "Connect to Google"; OAuth apps documented as service
+  connect; `ALLOW_SIGNUP=true` noted as the household default.
+- **docs/CACHE.md**: removed the nonexistent `/api/new-this-week` route from
+  the never-cache list (incoming rows are no-store, per-isolate only).
+- **clients/desktop/README.md + clients/mobile/README.md rewritten**: honest
+  current state (8 Tauri commands; WebView/device-flow sign-in; ExoPlayer
+  without chapters/skips UI), explicit known-bug lists, and the Phase 13/14
+  direction (embedded libmpv, password forms, bundled UI files, wired
+  offline downloads).
+
+### Fixed
+- Docs no longer claim OAuth is the default sign-in, that the desktop
+  bundles libmpv, that Android ships offline downloads, or that
+  `/api/new-this-week` exists.
+
+## Accounts & keys — password sign-in, per-account API keys, smart cleanup (2026-12-21)
+
+Backend + UI additions on top of the v5 "Cinema" build, all verified against a
+fresh extraction (see VERIFY.md). Storage stays Google Drive only.
+
+### Added
+- **Username/password sign-in (opt-in)**: `POST /api/auth/login` and
+  `POST /api/auth/signup` (`backend/src/api/credentials.ts`), backed by the new
+  migration `0010_password_keys.sql` (`user_passwords`). Sign-up is rejected
+  with 403 unless the `ALLOW_SIGNUP` secret/var is exactly `"true"` — the
+  library is shared, so strangers cannot join by default. Hashes are
+  PBKDF2-SHA256 with 100,000 iterations (the Workers runtime maximum for
+  PBKDF2) + 16-byte random salt; login derives a hash even for unknown
+  usernames and compares timing-safely so account existence is not observable;
+  JSON-only bodies block cross-site form login CSRF; rate limited 10 / 10 min
+  per IP (`/api/auth/password` rule). The landing page shows a username card
+  next to the OAuth buttons.
+- **Per-account API keys**: `GET/POST /api/keys` (`user_secrets` table) for
+  `groq | google | openai | openrouter`. Values are sealed with AES-256-GCM
+  (key = SHA-256 of the new `KEYS_SECRET` secret) and only the provider name +
+  `last4` ever return to a client; an empty value deletes the key. Settings
+  gains a "My API keys" card.
+- **Runner Groq-key handshake**: `POST /internal/user-key` (HMAC over the raw
+  body) returns the **job owner's** stored Groq key for a given `jobId`.
+  `backend/actions/user-key.sh` fetches it (masked in Actions logs) and falls
+  back to the repo-wide `GROQ_API_KEY` secret, which is now optional for
+  single-household deployments.
+- **Admin smart cleanup**: `GET /api/cleanup` suggests up to 20 Drive files to
+  remove (never watchlisted/favorited/followed titles; unwatched ≥ 30 d or
+  never-watched ≥ 60 d, largest first) together with the owner's Drive storage
+  quota; `POST /api/cleanup {titleId}` deletes exactly one title after an
+  explicit UI confirmation and clears its `drive_files` rows + release file
+  mapping (502 without deletion if Drive refuses, so nothing is orphaned).
+- `GET /api/drive` now surfaces the owner's Drive usage (`limit`/`usage`) for
+  the settings screen.
+
+### Changed
+- Docs updated to the current code: 48 unary RPCs + `WatchJob` (was "17"),
+  migrations 0001–0010 (was 0001–0009), `/ws/jobs` JobHub DO push (~200 ms,
+  was "2 s cadence"), static payload 66.8 KB / 120 KB (was 62.4 KB), SW
+  precache `niva-static-v7` (was v3), rate-limit table + secrets reference
+  refreshed (`KEYS_SECRET`, `ALLOW_SIGNUP`, `ADMIN_TOKEN`, optional OMDb /
+  simkl / Trakt / Newznab / quota settings).
+
+### Fixed
+- `.github/workflows/ci.yml` had a corrupted `branches:` filter
+  (`branches: ain]`) — restored to `branches: [ main ]`. *(noted during the
+  docs pass)*
+
+
 ## UI/UX Redesign v5 — "Cinema" cross-platform interface (2026-12-21)
 
 Complete product-level UI transformation across web PWA, desktop shell, Android theme and a new

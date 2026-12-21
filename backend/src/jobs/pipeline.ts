@@ -1,8 +1,15 @@
 // Job dispatch: hands a queued job to the GitHub Actions runner via
 // repository_dispatch. The runner downloads, transcribes, translates,
 // uploads to Google Drive, then reports back on POST /internal/job-update.
+//
+// Runner authorization (v6): the job owner's own **Connect to GitHub** token
+// (sealed per account in D1 by /auth/github/connect) is preferred; the
+// deploy-level GHA_TOKEN secret remains as a fallback for self-hosted setups.
+// Every account authorizes its own runner access with one click on GitHub's
+// official page — nobody hand-makes a PAT.
 
 import type { Env } from "../env";
+import { getGithubRunnerToken } from "../auth/providers";
 
 export interface DispatchJob {
   id: string;
@@ -16,13 +23,35 @@ async function markError(env: Env, jobId: string, message: string): Promise<void
     .run();
 }
 
+/** The GitHub token that may dispatch this job: the job owner's connected
+ *  account token first, then the deploy-wide GHA_TOKEN fallback. */
+async function runnerToken(env: Env, jobId: string): Promise<string | null> {
+  const job = await env.DB.prepare("SELECT user_id FROM jobs WHERE id = ?")
+    .bind(jobId)
+    .first<{ user_id: string }>();
+  if (job?.user_id) {
+    const perUser = await getGithubRunnerToken(env, job.user_id).catch(() => null);
+    if (perUser) return perUser;
+  }
+  return env.GHA_TOKEN ?? null;
+}
+
 export async function dispatchJob(env: Env, job: DispatchJob): Promise<void> {
   try {
-    if (!env.GHA_TOKEN || !env.github_repo || env.github_repo.includes("your-org/")) {
+    if (!env.github_repo || env.github_repo.includes("your-org/")) {
       await markError(
         env,
         job.id,
-        "runner not configured: set the GHA_TOKEN secret and the github_repo var, then re-run the job",
+        "runner not configured: set the github_repo var, press Connect to GitHub in Settings (or set the GHA_TOKEN secret), then re-run the job",
+      );
+      return;
+    }
+    const token = await runnerToken(env, job.id);
+    if (!token) {
+      await markError(
+        env,
+        job.id,
+        "runner not authorized: press Connect to GitHub in Settings (per-account, one click) — or set the GHA_TOKEN secret — then re-run the job",
       );
       return;
     }
@@ -33,7 +62,7 @@ export async function dispatchJob(env: Env, job: DispatchJob): Promise<void> {
     const res = await fetch(`https://api.github.com/repos/${env.github_repo}/dispatches`, {
       method: "POST",
       headers: {
-        authorization: `Bearer ${env.GHA_TOKEN}`,
+        authorization: `Bearer ${token}`,
         accept: "application/vnd.github+json",
         "user-agent": "niva-worker",
         "content-type": "application/json",
@@ -47,7 +76,8 @@ export async function dispatchJob(env: Env, job: DispatchJob): Promise<void> {
 
     if (!res.ok) {
       const text = await res.text().catch(() => "");
-      await markError(env, job.id, `dispatch failed: HTTP ${res.status} ${text.slice(0, 200)}`);
+      const hint = res.status === 401 ? " — the GitHub connection expired, press Connect to GitHub again in Settings" : "";
+      await markError(env, job.id, `dispatch failed: HTTP ${res.status} ${text.slice(0, 200)}${hint}`);
     }
   } catch (err) {
     await markError(env, job.id, `dispatch error: ${err instanceof Error ? err.message : "unknown"}`);

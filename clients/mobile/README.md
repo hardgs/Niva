@@ -1,17 +1,33 @@
 # Niva Mobile — Android
 
-Native Android client (Kotlin + Media3/ExoPlayer). One-click OAuth sign-in
-in an embedded WebView, library browsing, native playback with signed
-stream URLs and background watch-position sync.
+The Android client of the Niva platform. Independent app — Connect-JSON RPC
+over OkHttp, signed stream URLs, native playback with Media3/ExoPlayer. Not
+a mirror of the PWA; it ships its own interface (the shared UI files are
+bundled at `app/src/main/assets/web` by `sync-ui.mjs`) and offline-first
+downloads.
 
 ## What is implemented
 
 | Piece | Where | Notes |
 | --- | --- | --- |
 | Connect-JSON API | `app/src/main/java/app/niva/mobile/NivaApi.kt` | OkHttp; bearer access token; `/api/refresh` rotation via `x-niva-refresh` |
-| One-click sign-in | `WebViewLoginActivity.kt` | Loads `/auth/{google\|github}?flow=device`; intercepts the `device.html?at=…&rt=…` redirect and stores the token pair |
-| Library | `MainActivity.kt` | `ListTitles` + release readiness in one list; hands the first stream-ready release to the player |
-| Player | `PlayerActivity.kt` | Media3 `ExoPlayer`, progressive + HLS (`MimeTypes.APPLICATION_M3U8`); persists `UpsertHistory` every 10 s |
+| Sign-in | `LoginActivity.kt` | **Username + password form** (`POST /api/auth/login` + `x-niva-client: native`, both tokens stored). The OAuth WebView login was removed. `NivaApi.login()` carries the native header flow |
+| Library | `MainActivity.kt` | `ListTitles` + release readiness; editable server URL (SharedPreferences); deep links `niva://watch/{titleId}` and `niva://handoff/{code}` |
+| Player | `PlayerActivity.kt` | Media3 `ExoPlayer` (progressive + HLS), resume, one-shot `?skip=` deep-link seek, **native overlay controls**: Skip Intro/Recap, chapter prev/next + chapter list (`title.chapters`), pitch-preserving speed cycle (1×/1.25×/1.5×/2×); watch-position queue flushed as ≤ 100-event `UpdateWatchPosition` batches, removing exactly the sent ids (flush bug fixed) |
+
+## Known gaps (updated 2026-12-21)
+
+- **Audio/subtitle track selection + subtitle side-loading** — skip/chapter/
+  speed controls shipped; track pickers are next.
+- **`Downloads.kt` is dead code** — the offline manager (queue, Wi-Fi-only
+  toggle, sidecar writer, extract to `Movies/Niva`) is implemented but wired
+  to nothing. Offline-first ("download now, watch next time") lands with the
+  offline library screen.
+- ~~Batch flush bug~~ **fixed (2026-12-21)**: flush batches send ≤ 100
+  events and remove exactly the sent ids, so nothing drops.
+- No background flush (WorkManager) — sync happens while the player lives.
+- `usesCleartextTraffic="false"`: plain-http self-hosted origins are blocked
+  by design.
 
 ## Build
 
@@ -31,18 +47,11 @@ Swift + AVPlayer consuming the same signed stream URLs; libmpv is not used
 on iOS (licensing + platform constraints). The runner already remuxes to
 MP4 for exactly this reason.
 
-## Sign-in experience
-
-1. Tap **Sign in with Google** (or GitHub).
-2. The WebView opens the provider's OAuth page on your Worker origin —
-   one click, no manual credential handling anywhere.
-3. The Worker's device flow bounces back to `device.html` with one-time
-   tokens; the app captures them automatically and closes.
-4. Tokens refresh transparently (`/api/refresh`) whenever they expire.
-
 ## Non-negotiables honored
 
-- Client holds only Niva session tokens — never OAuth client secrets,
-  or any Google credentials.
-- Playback uses short-lived HMAC stream tokens against the Worker, which streams from Google Drive; the app never talks to Google.
-- Mobile playback is native (Media3), satisfying the platform-player rule.
+- Client holds only Niva session tokens — never OAuth client secrets or any
+  Google credentials.
+- Playback uses short-lived HMAC stream tokens against the Worker, which
+  streams from Google Drive; the app never talks to Google.
+- Mobile playback is native (Media3/ExoPlayer), satisfying the
+  platform-player rule.

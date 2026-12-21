@@ -1,13 +1,32 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Niva</string>
-    <string name="login_title">Sign in with Niva</string>
+    <string name="login_title">Sign in to Niva</string>
+    <string name="login_subtitle">Username + password — that\'s all</string>
+    <string name="login_services_note">Google / GitHub are not logins. Connect them as services (Drive storage, runners) in the website Settings.</string>
+    <string name="username_hint">Username</string>
+    <string name="password_hint">Password</string>
+    <string name="sign_in">Sign in</string>
+    <string name="signed_in">Signed in ✓</string>
+    <string name="sign_in_failed">Sign-in failed</string>
     <string name="player_title">Now playing</string>
     <string name="server_hint">https://niva.your-name.workers.dev</string>
-    <string name="sign_in_google">Sign in with Google</string>
-    <string name="sign_in_github">Sign in with GitHub</string>
+    <string name="smart_search">Smart search</string>
+    <string name="search_hint">Movie name (year helps)</string>
+    <string name="ai_subtitles">AI subtitles (transcribe + translate)</string>
+    <string name="search_go">Search</string>
+    <string name="searching">Scanning indexers…</string>
+    <string name="no_releases">No releases found — try adding the year.</string>
+    <string name="job_started">Job started</string>
     <string name="refresh">Refresh library</string>
     <string name="logout">Log out</string>
+    <string name="logged_out">Logged out</string>
+    <string name="please_sign_in">Sign in first (username + password)</string>
+    <string name="error_no_server">Enter the backend URL first</string>
+    <string name="error_missing_credentials">Username and password are required</string>
+    <string name="library_empty">Library empty — use Smart search to grab your first release</string>
+    <string name="no_releases_title">No releases for this title yet</string>
+    <string name="not_on_drive_yet">This release is not on Drive yet</string>
 
     <!-- UPDATE 1e i18n scaffold — externalized user-visible strings (English-only at launch). -->
     <string name="nav_library">Library</string>
@@ -20,7 +39,13 @@
     <string name="download_extracted">Saved to Movies/Niva</string>
     <string name="skip_intro">Skip Intro</string>
     <string name="skip_recap">Skip Recap</string>
+    <string name="skip_segment_fmt">Skip %s</string>
     <string name="auto_skip">Auto-skip</string>
+    <string name="chapters">Chapters</string>
+    <string name="no_chapters">No chapters for this title</string>
+    <string name="chapter_prev">&lt;&lt; Ch</string>
+    <string name="chapter_next">Ch &gt;&gt;</string>
+    <string name="speed_1x">1.00×</string>
     <string name="continue_elsewhere">Continue on another device</string>
     <string name="handoff_code_prompt">Enter the 6-digit code</string>
     <string name="handoff_claimed">Continued from another device</string>

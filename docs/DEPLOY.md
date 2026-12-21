@@ -1,12 +1,13 @@
 # Deploying Niva
 
-From zero to a live Worker with working click-auth in about 10 minutes.
+From zero to a live Worker with password sign-in in about 10 minutes.
 
 ## 0. Prerequisites
 
 - Node.js 20+
 - A Cloudflare account (free plan works: Workers + D1 free tiers suffice; no R2 and no payment method needed)
-- A Google account (OAuth sign-in **and** the Drive that stores your media) and a GitHub account (OAuth + job runners)
+- A Google account — needed **only for the "Connect to Google" storage button** (the Drive that stores your media). Platform sign-in is username + password; you do not need a Google account to log in.
+- A GitHub account — job runners run there (a "Connect to GitHub" button is planned to replace the PAT setup; today: OAuth app + `GHA_TOKEN`)
 
 ## 1. One-command deploy
 
@@ -29,18 +30,27 @@ Flag: `npm run go -- --rotate-internal` regenerates the runner secret on both si
 First time on a brand-new Cloudflare account you must pick a workers.dev
 subdomain once (dashboard → Workers & Pages); the script tells you if so.
 
-## 2. Create the OAuth apps (click-auth)
+## 2. Create the OAuth apps (service connect)
+
+Platform sign-in is username + password (see step 3). OAuth apps are needed
+for **service connect** only: Google for the Drive storage button, GitHub for
+the job-runner plumbing (legacy Google/GitHub login routes still exist for
+old sessions and are removed from the sign-in surface in Phase 12 —
+docs/DECISIONS.md).
 
 ### Google
 
 1. <https://console.cloud.google.com/apis/credentials> → **Create credentials →
    OAuth client ID → Web application**.
-2. Authorized redirect URIs (exactly, add **both**):
+2. Authorized redirect URI (exactly):
 
    ```
-   https://<your-worker>.workers.dev/auth/google/callback
    https://<your-worker>.workers.dev/auth/drive/callback
    ```
+
+   (There is no login OAuth to register — the platform sign-in is username +
+   password. The Google app serves only the "Connect to Google" storage
+   button.)
 
    Also enable the **Google Drive API** (APIs & Services → Library) and, under
    *OAuth consent screen*, click **Publish app** (status "In production").
@@ -95,8 +105,11 @@ step needed.
 curl https://<your-worker>.workers.dev/healthz     # {"status":"ok",...}
 ```
 
-Open the URL and click **Continue with Google / GitHub**. You land in the
-library view, signed in.
+Open the URL and **create your account** (username + password). The first
+account that signs in is the library owner; open sign-up for other household
+members with `ALLOW_SIGNUP="true"` (`.env.deploy` → re-run `npm run go`).
+Then press **Connect to Google** and allow access — media is now ready to
+flow into your Drive.
 
 ## 4. Job runners (acquire + subtitles)
 
@@ -119,7 +132,14 @@ The Worker dispatches jobs to your GitHub repository via
    | --- | --- |
    | `NIVA_WORKER_URL` | set automatically by `npm run go` when `gh` is logged in |
    | `INTERNAL_HMAC_SECRET` | set automatically by `npm run go` when `gh` is logged in |
-   | `GROQ_API_KEY` | <https://console.groq.com> (ASR + translation) |
+   | `GROQ_API_KEY` | optional fallback — <https://console.groq.com> (ASR + translation) |
+
+   Subtitle jobs prefer the **job owner's personal Groq key** stored under
+   Settings → *My API keys* in the web app (sealed in D1, fetched by the
+   runner through `backend/actions/user-key.sh` → `POST /internal/user-key`).
+   Only when the user has stored no key does the runner use the repo-wide
+   `GROQ_API_KEY` secret — so a single-household deployment can skip it
+   entirely.
 
 3. Test: in the web app, **Search → Acquire** on a release. Watch the Jobs page —
    the runner reports each stage (`acquire → transcribe → upload to Drive → finalize`) live
@@ -127,15 +147,30 @@ The Worker dispatches jobs to your GitHub repository via
 
 ## 5. Secrets reference
 
+Required — created automatically by `npm run go`:
+
 | Secret | Set by | Purpose |
 | --- | --- | --- |
-| `JWT_SECRET` | bootstrap | HS256 access tokens (15 min) |
+| `JWT_SECRET` | bootstrap | HS256 access tokens (15 min); also seals the Drive refresh token |
 | `STREAM_HMAC_SECRET` | bootstrap | stream tokens (1 h, per file) |
 | `INTERNAL_HMAC_SECRET` | bootstrap | runner → worker callbacks |
-| `GOOGLE_CLIENT_ID/SECRET` | you | OAuth |
-| `GITHUB_CLIENT_ID/SECRET` | you | OAuth |
+| `GOOGLE_CLIENT_ID/SECRET` | you | **Connect to Google** storage button (+ legacy login until Phase 12) |
+| `GITHUB_CLIENT_ID/SECRET` | you | legacy login until Phase 12; becomes the "Connect to GitHub" runner flow |
 | `ADMIN_EMAIL` | you (optional) | library owner who may connect Drive (default: first user) |
 | `GHA_TOKEN` | you | `repository_dispatch` to runners |
+
+Optional — accounts & integrations:
+
+| Secret / var | Purpose |
+| --- | --- |
+| `KEYS_SECRET` | encrypts per-account API keys (`/api/keys`) with AES-256-GCM. If unset (or changed) stored user keys become unreadable — set it once before users save keys |
+| `ALLOW_SIGNUP` | set to `"true"` to open username/password sign-up (`POST /api/auth/signup`) — recommended for household deployments; default closed |
+| `ADMIN_TOKEN` | admin routes: `GET /api/ops/metrics`, `GET /api/ops/backup`, `GET /api/admin/reports` (header `x-niva-admin`) |
+| `OMDB_API_KEY` | metadata enrichment: MPAA, genres, director/cast, runtime (UPDATE 1/5) |
+| `SIMKL_CLIENT_ID` | simkl incoming calendar (UPDATE 3e) |
+| `TRAKT_CLIENT_ID/SECRET` | Trakt device-flow sync (UPDATE 5f) |
+| `NEWZNAB_URL/KEY` | Usenet indexer (Workers side only; download credentials stay in Actions secrets) (UPDATE 9) |
+| `DEFAULT_DOWNLOAD_QUOTA_BYTES` | default per-profile download quota (UPDATE 2a) |
 
 None of these are ever exposed to clients.
 

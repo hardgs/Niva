@@ -3,10 +3,13 @@
 ## CI gate (UPDATE 1c)
 
 `npm run a11y` runs @axe-core/playwright (dev-only dependency) against the
-top-5 routes — home, search, title detail, player, library — with the API
-surface stubbed by Playwright route interception, so it runs without a
-deployed backend. **Gate: zero critical and zero serious violations on the
-home + player routes.** Wired into `.github/workflows/ci.yml`.
+top-5 routes — home, library, search, title detail and player — with the API
+surface answered by the deterministic stub server (`scripts/stub-server.mjs`),
+so it runs without a deployed backend. **Gate: zero critical and zero serious
+violations on the strict routes — home, library and player** (search and title
+detail are audited and reported, but not gated). Wired into
+`.github/workflows/ci.yml`, next to the 18-route render check
+(`scripts/visual-check.mjs`).
 
 ## Manual keyboard-only checklist (per release)
 

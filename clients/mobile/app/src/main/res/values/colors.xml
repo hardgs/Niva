@@ -1,17 +1,19 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- v5 redesign: aligned with the web "Cinema" design system (styles.css). -->
+<!-- v6 redesign: aligned with the web "Midnight" theme (Newton color-wheel
+     harmony) — indigo-night surfaces, amber complementary accent, violet
+     analogous support. Same palette math as ui/public/styles.css. -->
 <resources>
-    <color name="niva_bg">#0A0E14</color>
-    <color name="niva_bg_soft">#0D121B</color>
-    <color name="niva_panel">#111722</color>
-    <color name="niva_panel_2">#151C2A</color>
-    <color name="niva_line">#1E2634</color>
-    <color name="niva_accent">#5EEAD4</color>
-    <color name="niva_accent_2">#818CF8</color>
+    <color name="niva_bg">#0D1226</color>
+    <color name="niva_bg_soft">#101532</color>
+    <color name="niva_panel">#141A38</color>
+    <color name="niva_panel_2">#182044</color>
+    <color name="niva_line">#252E58</color>
+    <color name="niva_accent">#F5B13D</color>
+    <color name="niva_accent_2">#9D8CFF</color>
     <color name="niva_ok">#4ADE80</color>
     <color name="niva_warn">#FBBF24</color>
-    <color name="niva_danger">#F87171</color>
-    <color name="niva_text">#E8EEF7</color>
-    <color name="niva_muted">#8B98AB</color>
-    <color name="niva_on_accent">#07211C</color>
+    <color name="niva_danger">#FF6B6B</color>
+    <color name="niva_text">#E9EDFB</color>
+    <color name="niva_muted">#9AA5CF</color>
+    <color name="niva_on_accent">#10132A</color>
 </resources>

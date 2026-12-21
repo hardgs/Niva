@@ -1,8 +1,10 @@
 package app.niva.mobile
 
+import android.view.View
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.widget.Button
 import androidx.appcompat.app.AppCompatActivity
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
@@ -21,8 +23,14 @@ import kotlin.concurrent.thread
  * SharedPreferences that flushes on reconnect. Conflict rule:
  * last-write-wins per (profile, title, season, episode) by event_at.
  *
- * UPDATE 6 — deep links (?t= seconds, ?skip=intro, ?mute=1), pitch-preserving
- * speed (PlaybackParameters(speed, pitch = 1.0)) and the skip-silence toggle.
+ * v6 player surface — ExoPlayer owns the controls, with first-class extras:
+ *   • Skip Intro / Skip Recap buttons driven by the skip segments
+ *   • chapter prev/next (title.chapters from the catalog)
+ *   • cycle speed 1× → 1.25× → 1.5× → 2× (pitch stays 1.0)
+ *
+ * The offline flush sends at most 100 events per batch (the server consumes
+ * 100) and removes exactly the events it sent — the old code cleared the
+ * whole 300-event queue and could silently drop up to 200 events.
  */
 class PlayerActivity : AppCompatActivity() {
 
@@ -38,10 +46,16 @@ class PlayerActivity : AppCompatActivity() {
     private val handler = Handler(Looper.getMainLooper())
     private var lastSaved = 0L
     private var deviceId: String = ""
+    private var segments: JSONArray = JSONArray()
+    private var chapters: JSONArray = JSONArray()
+    private var skipButton: Button? = null
+    private val speeds = floatArrayOf(1.0f, 1.25f, 1.5f, 2.0f)
+    private var speedIndex = 0
 
     private val progressSaver = object : Runnable {
         override fun run() {
             saveProgress()
+            updateSkipButton()
             handler.postDelayed(this, 10_000)
         }
     }
@@ -59,6 +73,12 @@ class PlayerActivity : AppCompatActivity() {
         startAtSeconds = intent.getDoubleExtra(MainActivity.EXTRA_T, 0.0)
         autoSkipCategory = intent.getStringExtra(MainActivity.EXTRA_SKIP) ?: ""
         startMuted = intent.getBooleanExtra(MainActivity.EXTRA_MUTE, false)
+        segments = intent.getStringExtra(MainActivity.EXTRA_SEGMENTS)?.let {
+            runCatching { JSONArray(it) }.getOrNull()
+        } ?: JSONArray()
+        chapters = intent.getStringExtra(MainActivity.EXTRA_CHAPTERS)?.let {
+            runCatching { JSONArray(it) }.getOrNull()
+        } ?: JSONArray()
         deviceId = getSharedPreferences("niva", MODE_PRIVATE).getString("device_id", null)
             ?: android.provider.Settings.Secure.getString(contentResolver, android.provider.Settings.Secure.ANDROID_ID)
                 ?.let { "android-$it" } ?: "android-unknown"
@@ -88,21 +108,38 @@ class PlayerActivity : AppCompatActivity() {
             player.seekTo((startAtSeconds * 1000).toLong())
         }
 
-        // Skip-intro deep link: apply the category once segments are known
-        // (segments are fetched by the caller and passed via EXTRA_SEGMENTS).
-        val segments = intent.getStringExtra(MainActivity.EXTRA_SEGMENTS)?.let {
-            runCatching { JSONArray(it) }.getOrNull()
-        }
-        if (segments != null && autoSkipCategory.isNotBlank()) {
-            applyAutoSkip(segments, autoSkipCategory)
+        wireNativeControls()
+
+        // Skip-intro deep link: apply the category once on load.
+        if (autoSkipCategory.isNotBlank()) {
+            applyAutoSkip(autoSkipCategory)
         }
 
         handler.postDelayed(progressSaver, 10_000)
         flushWatchQueue()
     }
 
-    /** UPDATE 6d — ?skip=intro applies the segment immediately on load. */
-    private fun applyAutoSkip(segments: JSONArray, category: String) {
+    /** Native overlay controls: skip intro/recap, chapters, speed. */
+    private fun wireNativeControls() {
+        skipButton = findViewById(R.id.btnSkip)
+        skipButton?.setOnClickListener {
+            val seg = currentSegment() ?: return@setOnClickListener
+            player?.seekTo((seg.optDouble("endSeconds") * 1000).toLong())
+        }
+        findViewById<Button>(R.id.btnChapterPrev)?.setOnClickListener { hopChapter(-1) }
+        findViewById<Button>(R.id.btnChapterNext)?.setOnClickListener { hopChapter(1) }
+        val speedBtn = findViewById<Button>(R.id.btnSpeed)
+        speedBtn?.setOnClickListener {
+            speedIndex = (speedIndex + 1) % speeds.size
+            setSpeed(speeds[speedIndex])
+            speedBtn.text = String.format("%.2f×", speeds[speedIndex])
+        }
+        findViewById<Button>(R.id.btnChaptersList)?.setOnClickListener { showChapters() }
+        updateSkipButton()
+    }
+
+    /** UPDATE 6d — ?skip=<category> applies the segment immediately on load. */
+    private fun applyAutoSkip(category: String) {
         val p = player ?: return
         for (i in 0 until segments.length()) {
             val seg = segments.optJSONObject(i) ?: continue
@@ -111,6 +148,78 @@ class PlayerActivity : AppCompatActivity() {
                 break
             }
         }
+    }
+
+    private fun currentSegment(): JSONObject? {
+        val pos = (player?.currentPosition ?: 0) / 1000.0
+        for (i in 0 until segments.length()) {
+            val seg = segments.optJSONObject(i) ?: continue
+            if (pos >= seg.optDouble("startSeconds", 0.0) && pos < seg.optDouble("endSeconds", 0.0)) return seg
+        }
+        return null
+    }
+
+    private fun updateSkipButton() {
+        val seg = currentSegment() ?: run {
+            skipButton?.visibility = View.GONE
+            return
+        }
+        skipButton?.visibility = View.VISIBLE
+        val type = seg.optString("type", "intro").replace('_', ' ')
+        skipButton?.text = getString(R.string.skip_segment_fmt, type)
+    }
+
+    /** Jump to the previous / next chapter boundary (from title.chapters). */
+    private fun hopChapter(direction: Int) {
+        val p = player ?: return
+        if (chapters.length() == 0) return
+        val posSec = p.currentPosition / 1000.0
+        val bounds = (0 until chapters.length())
+            .mapNotNull { chapters.optJSONObject(it) }
+            .mapNotNull { c ->
+                val start = when {
+                    c.has("startSeconds") -> c.optDouble("startSeconds", 0.0)
+                    c.has("start") -> c.optDouble("start", 0.0)
+                    else -> c.optDouble("start_seconds", Double.NaN)
+                }
+                if (start.isNaN()) null else start to c.optString("name", "")
+            }
+            .sortedBy { it.first }
+        if (bounds.isEmpty()) return
+        val target = if (direction > 0) {
+            bounds.firstOrNull { it.first > posSec + 1.0 }?.first
+        } else {
+            bounds.lastOrNull { it.first < posSec - 3.0 }?.first
+        } ?: return
+        p.seekTo((target * 1000).toLong())
+    }
+
+    private fun showChapters() {
+        if (chapters.length() == 0) {
+            android.widget.Toast.makeText(this, getString(R.string.no_chapters), android.widget.Toast.LENGTH_SHORT).show()
+            return
+        }
+        val names = (0 until chapters.length()).mapNotNull { chapters.optJSONObject(it) }.map { c ->
+            val start = when {
+                c.has("startSeconds") -> c.optDouble("startSeconds", 0.0)
+                else -> c.optDouble("start", 0.0)
+            }
+            val mm = (start / 60).toInt()
+            val ss = (start % 60).toInt()
+            String.format("%02d:%02d · %s", mm, ss, c.optString("name", "?"))
+        }
+        androidx.appcompat.app.AlertDialog.Builder(this)
+            .setTitle(getString(R.string.chapters))
+            .setItems(names.toTypedArray()) { _, which ->
+                val c = chapters.optJSONObject(which) ?: return@setItems
+                val start = when {
+                    c.has("startSeconds") -> c.optDouble("startSeconds", 0.0)
+                    else -> c.optDouble("start", 0.0)
+                }
+                player?.seekTo((start * 1000).toLong())
+            }
+            .setNegativeButton(android.R.string.cancel, null)
+            .show()
     }
 
     /** Pitch-preserving speed (UPDATE 6h): pitch stays 1.0 at any speed —
@@ -149,6 +258,12 @@ class PlayerActivity : AppCompatActivity() {
         prefs.edit().putString("watch_queue", queue.toString()).apply()
     }
 
+    /**
+     * Flush the offline queue. BUGFIX (v6): the server consumes at most 100
+     * events per call, so send the FIRST 100 and remove exactly those — the
+     * old code posted the whole queue (up to 300) and then cleared it, so up
+     * to 200 events could be dropped when the queue had piled up offline.
+     */
     private fun flushWatchQueue() {
         val prefs = getSharedPreferences("niva", MODE_PRIVATE)
         val server = prefs.getString(MainActivity.KEY_SERVER, "") ?: ""
@@ -156,13 +271,26 @@ class PlayerActivity : AppCompatActivity() {
         if (server.isBlank() || token.isNullOrBlank()) return
         val queue = JSONArray(prefs.getString("watch_queue", "[]") ?: "[]")
         if (queue.length() == 0) return
+        val batchSize = minOf(queue.length(), 100)
         val batch = JSONArray()
-        for (i in 0 until queue.length()) batch.put(queue.get(i))
+        val sentIds = HashSet<String>()
+        for (i in 0 until batchSize) {
+            val ev = queue.optJSONObject(i) ?: continue
+            batch.put(ev)
+            sentIds.add(ev.optString("event_id"))
+        }
+        if (batch.length() == 0) return
         thread {
             try {
                 NivaApi(server, token).call("UpdateWatchPosition", JSONObject().put("batch", batch))
-                // Duplicates are answered 200 OK — safe to drop the batch.
-                prefs.edit().putString("watch_queue", "[]").apply()
+                // Drop exactly the events the server accepted (idempotent on
+                // event_id — duplicates would answer 200 OK anyway).
+                val remaining = JSONArray()
+                for (i in 0 until queue.length()) {
+                    val ev = queue.optJSONObject(i) ?: continue
+                    if (i >= batchSize || !sentIds.contains(ev.optString("event_id"))) remaining.put(ev)
+                }
+                prefs.edit().putString("watch_queue", remaining.toString()).apply()
             } catch (e: Exception) {
                 // Offline — the queue stays local and retries on next flush.
             }

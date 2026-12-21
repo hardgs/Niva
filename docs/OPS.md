@@ -68,6 +68,7 @@ Application-level (D1 kv counters, `v1:ratelimit:{route}:{actor}:{window}`,
 
 | Route | Limit |
 |---|---|
+| POST /api/auth/login · POST /api/auth/signup | 10 / 10 min / IP |
 | POST /api/import/letterboxd | 5 / hour |
 | POST /api/import/trakt | 10 / hour |
 | POST /api/trakt/sync | 30 / hour |
@@ -78,6 +79,27 @@ Application-level (D1 kv counters, `v1:ratelimit:{route}:{actor}:{window}`,
 | POST /api/report | 5 / day / profile |
 | GET /api/transcript-search | 120 / hour |
 | GET /api/dict/lookup | 300 / hour |
+
+The password routes count per IP (`cf-connecting-ip`); every other rule counts
+per user or per profile.
+
+## Smart cleanup (admin storage tool)
+
+Drive quota is the household budget, so the owner gets a suggestion pass:
+
+- `GET /api/cleanup` (Drive-admin only) returns the owner's current Drive
+  storage (`about?fields=storageQuota`) plus up to 20 candidate titles:
+  not followed, on no watchlist, not in favorites, and unwatched for 60 days
+  (or last watched ≥ 30 days ago), largest first. **Suggestions only — nothing
+  is deleted by a GET.**
+- `POST /api/cleanup {titleId}` deletes the title's Drive files one by one
+  (explicit UI confirmation), removes its `drive_files` rows and clears the
+  releases' `file`/`hasSubtitle` flags so the library stays consistent. If
+  Drive refuses a delete (anything but 404) the route stops with 502 and keeps
+  the records — nothing is orphaned.
+
+Never suggests anything on a watchlist, in favorites, or from a followed
+series; per-title deletes only.
 
 ## Scheduled jobs (wrangler crons)
 

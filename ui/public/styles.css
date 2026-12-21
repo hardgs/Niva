@@ -5,33 +5,44 @@
    ============================================================================ */
 
 :root {
-  /* surfaces */
-  --bg: #0a0e14;
-  --bg-soft: #0d121b;
-  --panel: #111722;
-  --panel-2: #151c2a;
-  --panel-3: #1a2231;
-  --line: #1e2634;
-  --line-soft: #182030;
+  /* ============================================================================
+     THEMES — Newton color-wheel harmony (default: Midnight)
+     Rule (README §Non-negotiable rules #7): every palette picks ONE dominant
+     hue for surfaces, a COMPLEMENTARY accent (opposite on the wheel) and an
+     ANALOGOUS support hue (±30–40°), then must pass WCAG AA on every pair
+     that carries text. No arbitrary hex picks.
+     Midnight: surfaces 228° indigo · accent 36° amber (complement of ~216°)
+               · support 249° violet (analogous to 228°).
+     ============================================================================ */
+  /* surfaces (dominant hue 228°, low-sat indigo night) */
+  --bg: #0d1226;
+  --bg-soft: #101532;
+  --panel: #141a38;
+  --panel-2: #182044;
+  --panel-3: #1d2652;
+  --line: #252e58;
+  --line-soft: #1f2750;
   /* text */
-  --text: #e8eef7;
-  --muted: #8b98ab;
-  --faint: #7d8ba2;
-  /* accents */
-  --accent: #5eead4;
-  --accent-2: #818cf8;
-  --danger: #f87171;
+  --text: #e9edfb;
+  --muted: #9aa5cf;
+  --faint: #8b96c0;
+  /* accents — amber (complement) + violet (analogous support) */
+  --accent: #f5b13d;
+  --accent-2: #9d8cff;
+  --danger: #ff6b6b;
   --ok: #4ade80;
   --warn: #fbbf24;
   /* signature */
-  --grad: linear-gradient(135deg, #5eead4 0%, #818cf8 100%);
-  --grad-dim: linear-gradient(135deg, rgba(94, 234, 212, .14), rgba(129, 140, 248, .14));
+  --grad: linear-gradient(135deg, #f5b13d 0%, #9d8cff 100%);
+  --grad-dim: linear-gradient(135deg, rgba(245, 177, 61, .14), rgba(157, 140, 255, .14));
+  --ring: rgba(245, 177, 61, .22);
+  --focus-ring: var(--accent);
   /* shape */
   --radius: 16px;
   --radius-sm: 10px;
   --radius-xs: 8px;
-  --shadow: 0 10px 30px rgba(0, 0, 0, 0.35);
-  --shadow-lg: 0 18px 50px rgba(0, 0, 0, 0.5);
+  --shadow: 0 10px 30px rgba(3, 6, 22, 0.45);
+  --shadow-lg: 0 18px 50px rgba(3, 6, 22, 0.6);
   /* layout */
   --sidebar-w: 236px;
   --rail-w: 72px;
@@ -769,7 +780,7 @@ body.tv { font-size: 19px; }
 body.tv .side-link, body.tv .btn, body.tv .tab { font-size: 1.05rem; }
 body.tv :focus-visible {
   outline: 4px solid var(--accent); outline-offset: 3px;
-  box-shadow: 0 0 0 8px rgba(94, 234, 212, .18);
+  box-shadow: 0 0 0 8px var(--ring);
   border-radius: 10px;
 }
 body.tv .tile:focus-within, body.tv .side-link:focus-visible, body.tv a:focus-visible {
@@ -786,4 +797,204 @@ body.tv .feature-hero .fh-title { font-size: clamp(1.8rem, 3.4cqw, 3.2rem); }
 
 @media (prefers-reduced-motion: reduce) {
   * { animation: none !important; transition: none !important; }
+}
+
+/* ============================================================================
+   THEMES (v6) — switchable palettes, all Newton color-wheel harmonies.
+   Selected in Settings → Appearance; persisted in localStorage "niva.theme"
+   and applied to <html data-theme="…"> before first paint (see index.html).
+   ============================================================================ */
+
+/* Noir — surfaces go neutral charcoal (hue stripped), accent teal 172° with
+   its complementary partner coral 352° as support. */
+[data-theme="noir"] {
+  --bg: #0c0f0e;
+  --bg-soft: #101413;
+  --panel: #141917;
+  --panel-2: #191f1d;
+  --panel-3: #1f2624;
+  --line: #29322f;
+  --line-soft: #232b29;
+  --text: #e8eeeb;
+  --muted: #96a29c;
+  --faint: #85918b;
+  --accent: #2dd4bf;
+  --accent-2: #fb7185;
+  --danger: #ff6b6b;
+  --ok: #4ade80;
+  --warn: #fbbf24;
+  --grad: linear-gradient(135deg, #2dd4bf 0%, #fb7185 100%);
+  --grad-dim: linear-gradient(135deg, rgba(45, 212, 191, .14), rgba(251, 113, 133, .14));
+  --ring: rgba(45, 212, 191, .22);
+  --shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
+  --shadow-lg: 0 18px 50px rgba(0, 0, 0, 0.6);
+}
+
+/* Daylight — the one light theme. Surfaces 225° high-lightness low-chroma,
+   accent blue 220°, support orange 25° (complementary). Text is near-black
+   indigo; every text pair keeps ≥ 4.5:1. */
+[data-theme="daylight"] {
+  --bg: #f2f5fc;
+  --bg-soft: #e9eef9;
+  --panel: #ffffff;
+  --panel-2: #f4f7fe;
+  --panel-3: #e8edf9;
+  --line: #d7deee;
+  --line-soft: #dfe5f2;
+  --text: #17203a;
+  --muted: #5a6484;
+  --faint: #6b7694;
+  --accent: #2563eb;
+  --accent-2: #ea580c;
+  --danger: #dc2626;
+  --ok: #15803d;
+  --warn: #b45309;
+  --grad: linear-gradient(135deg, #2563eb 0%, #ea580c 100%);
+  --grad-dim: linear-gradient(135deg, rgba(37, 99, 235, .12), rgba(234, 88, 12, .12));
+  --ring: rgba(37, 99, 235, .18);
+  --shadow: 0 10px 30px rgba(23, 32, 58, 0.10);
+  --shadow-lg: 0 18px 50px rgba(23, 32, 58, 0.16);
+}
+
+/* Matcha — deep green-black surfaces (140° family), accent lime 82°, support
+   rose 350° (complement across the wheel). */
+[data-theme="matcha"] {
+  --bg: #0c120e;
+  --bg-soft: #101711;
+  --panel: #131c15;
+  --panel-2: #17221a;
+  --panel-3: #1d2a20;
+  --line: #28362b;
+  --line-soft: #223026;
+  --text: #e6efe7;
+  --muted: #9aae9f;
+  --faint: #8a9c8f;
+  --accent: #a3e635;
+  --accent-2: #fb7185;
+  --danger: #ff6b6b;
+  --ok: #4ade80;
+  --warn: #fbbf24;
+  --grad: linear-gradient(135deg, #a3e635 0%, #fb7185 100%);
+  --grad-dim: linear-gradient(135deg, rgba(163, 230, 53, .14), rgba(251, 113, 133, .14));
+  --ring: rgba(163, 230, 53, .20);
+  --shadow: 0 10px 30px rgba(1, 6, 3, 0.45);
+  --shadow-lg: 0 18px 50px rgba(1, 6, 3, 0.6);
+}
+
+/* Theme picker swatches (Settings → Appearance) */
+.swatch-row { display: flex; flex-wrap: wrap; gap: .6rem; margin-top: .25rem; }
+.swatch {
+  display: inline-flex; align-items: center; gap: .5rem;
+  padding: .5rem .85rem; border-radius: 999px;
+  border: 1px solid var(--line); background: var(--panel-2); color: var(--text);
+  cursor: pointer; transition: border-color var(--t-fast) var(--ease),
+    transform var(--t-fast) var(--ease), box-shadow var(--t-fast) var(--ease);
+}
+.swatch:hover { border-color: var(--accent); transform: translateY(-1px); }
+.swatch.on { border-color: var(--accent); box-shadow: 0 0 0 3px var(--ring); }
+.swatch-dot { width: 1rem; height: 1rem; border-radius: 50%; border: 1px solid rgba(255,255,255,.25); }
+.theme-dot-midnight { background: linear-gradient(135deg, #f5b13d 50%, #9d8cff 50%); }
+.theme-dot-noir { background: linear-gradient(135deg, #2dd4bf 50%, #fb7185 50%); }
+.theme-dot-daylight { background: linear-gradient(135deg, #2563eb 50%, #ea580c 50%); }
+.theme-dot-matcha { background: linear-gradient(135deg, #a3e635 50%, #fb7185 50%); }
+
+/* Connected-services rows (Settings → Services) */
+.svc-row {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: .75rem; flex-wrap: wrap;
+  padding: .55rem 0; border-bottom: 1px solid var(--line-soft);
+}
+.svc-row:last-child { border-bottom: none; }
+.svc-name { display: inline-flex; align-items: center; gap: .5rem; color: var(--text); font-weight: 600; }
+.svc-linked { display: inline-flex; align-items: center; gap: .5rem; flex-wrap: wrap; }
+
+/* ============================================================================
+   MOTION LAYER (v6) — more animation everywhere, still honest:
+   prefers-reduced-motion (see the media query above) kills ALL of it via the
+   `!important` global override, and nothing here blocks interaction.
+   ============================================================================ */
+
+@keyframes niva-fade-up {
+  from { opacity: 0; transform: translateY(14px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+@keyframes niva-scale-in {
+  from { opacity: 0; transform: scale(.96); }
+  to { opacity: 1; transform: scale(1); }
+}
+@keyframes niva-slide-in {
+  from { opacity: 0; transform: translateX(18px); }
+  to { opacity: 1; transform: translateX(0); }
+}
+@keyframes niva-grad-shift {
+  0% { background-position: 0% 50%; }
+  50% { background-position: 100% 50%; }
+  100% { background-position: 0% 50%; }
+}
+@keyframes niva-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: .55; }
+}
+
+/* Views enter with a soft rise; shelf tiles get a CSS-only stagger. */
+.page > * { animation: niva-fade-up var(--t-med) var(--ease) both; }
+.row-scroll > * { animation: niva-fade-up var(--t-med) var(--ease) both; }
+.row-scroll > *:nth-child(1) { animation-delay: 0ms; }
+.row-scroll > *:nth-child(2) { animation-delay: 30ms; }
+.row-scroll > *:nth-child(3) { animation-delay: 60ms; }
+.row-scroll > *:nth-child(4) { animation-delay: 90ms; }
+.row-scroll > *:nth-child(5) { animation-delay: 120ms; }
+.row-scroll > *:nth-child(6) { animation-delay: 150ms; }
+.row-scroll > *:nth-child(7) { animation-delay: 180ms; }
+.row-scroll > *:nth-child(8) { animation-delay: 210ms; }
+.row-scroll > *:nth-child(n+9) { animation-delay: 240ms; }
+
+/* Cards and tiles respond to the pointer with a lift + accent edge. */
+.card { transition: border-color var(--t-med) var(--ease), box-shadow var(--t-med) var(--ease), transform var(--t-med) var(--ease); }
+.card:hover { border-color: var(--line); box-shadow: var(--shadow); }
+.feature:hover { border-color: var(--accent); transform: translateY(-2px); }
+
+.tile { transition: transform var(--t-med) var(--ease), box-shadow var(--t-med) var(--ease), border-color var(--t-med) var(--ease); }
+.tile:hover, .tile:focus-within {
+  transform: translateY(-6px) scale(1.02);
+  box-shadow: var(--shadow-lg);
+  border-color: var(--accent);
+  z-index: 2;
+}
+.tile img, .tile .poster-art { transition: transform var(--t-med) var(--ease); }
+.tile:hover img, .tile:hover .poster-art { transform: scale(1.06); }
+
+/* Buttons: tactile press + hover glide. */
+.btn { transition: transform var(--t-fast) var(--ease), box-shadow var(--t-fast) var(--ease), filter var(--t-fast) var(--ease), background var(--t-fast) var(--ease), border-color var(--t-fast) var(--ease); }
+.btn:hover { transform: translateY(-1px); filter: brightness(1.06); }
+.btn:active { transform: translateY(0) scale(.97); filter: brightness(.97); }
+.btn:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; box-shadow: 0 0 0 4px var(--ring); }
+
+/* Dialogs scale in; toasts slide in; chips settle. */
+dialog[open] { animation: niva-scale-in var(--t-med) var(--ease) both; }
+.toast { animation: niva-slide-in var(--t-med) var(--ease) both; }
+.chip { transition: transform var(--t-fast) var(--ease), background var(--t-fast) var(--ease); }
+.chip:hover { transform: translateY(-1px); }
+
+/* The hero gradient slowly breathes (12 s loop, GPU-friendly transform-free). */
+.hero .grad, .grad {
+  background-size: 200% 200%;
+  animation: niva-grad-shift 12s ease-in-out infinite;
+}
+.hero { animation: niva-fade-up 480ms var(--ease) both; }
+.hero-kicker { animation: niva-pulse 4s ease-in-out infinite; }
+
+/* Progress bars and job bars get a living edge. */
+.progress > span, .bar {
+  transition: width var(--t-med) var(--ease);
+  background-size: 200% 100%;
+}
+
+/* Links share the tactile hover. */
+a { transition: color var(--t-fast) var(--ease), opacity var(--t-fast) var(--ease); }
+.side-link, .bottom-nav a { transition: background var(--t-fast) var(--ease), color var(--t-fast) var(--ease), transform var(--t-fast) var(--ease); }
+.side-link:hover { transform: translateX(2px); }
+
+@media (prefers-reduced-motion: reduce) {
+  .page > *, .row-scroll > *, .row-scroll > *:nth-child(n) { animation: none !important; }
 }
