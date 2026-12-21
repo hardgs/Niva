@@ -36,8 +36,8 @@ downloads.
 gradle assembleDebug        # or ./gradlew after running `gradle wrapper`
 ```
 
-CI builds a debug APK on every push and uploads it as the `niva-mobile-apk`
-artifact (see `.github/workflows/ci.yml`).
+Tagged releases (`.github/workflows/release.yml`) build a debug APK and
+attach it to the GitHub Release.
 
 Requirements: JDK 17, Android SDK 34 (Android Studio bundles both).
 

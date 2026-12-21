@@ -9,6 +9,39 @@ After each update the whole base gate must still pass:
 - [ ] `npm run typecheck`, `npm test`, `cargo test --manifest-path core/Cargo.toml`, `npm run dry-run` all pass.
 - [ ] Rate-limit simulation: force 429 from each upstream (and a Drive 403/429 on /stream/*) → stale-cache or fallback row renders — no blank screen.
 
+## v7 — quiet Actions + login-screen fixes (2026-12-21)
+
+- [x] All four workflow files parse as valid YAML (python3 + `yaml.safe_load`
+      on deploy.yml / release.yml / acquire.yml / subtitle.yml).
+- [x] No workflow triggers on plain pushes or pull requests: ci.yml deleted,
+      deploy.yml is `workflow_dispatch` only, release.yml is tag-only
+      (`tags: ["v*"]`), acquire/subtitle are `repository_dispatch` only.
+      `dependabot.yml` deleted — no more Dependabot PRs.
+- [x] deploy.yml rewritten with a single explicit `on: workflow_dispatch`
+      trigger (previously auto-deployed on every push to `main`).
+- [x] Display-artifact note: the historical `branches: ain]` "corruption"
+      reports are a tool-output rendering artifact, not a file defect —
+      literal pattern searches (`rg '\[main\]'` → match) prove the files
+      contained `branches: [main]` all along. v7 verification relies on
+      exit-code literal searches and YAML parsing, not re-read rendered text.
+- [x] `backend/src/api/credentials.ts`: the `password.length < 10 || > 128`
+      check now runs only on the sign-up path (`if (signup && ...)`); a
+      10-character password at login reaches the PBKDF2 derive + compare and
+      can never receive "Password: 10-128 characters". Executed the real
+      handler in Node 24 (`--experimental-transform-types`) with a mock D1:
+      7/7 login checks pass, including a full 10-char-password sign-in
+      (200 + access_token, native JSON path; 302 + cookies, browser path).
+- [x] Login card in `ui/public/app.js` (and all synced copies:
+      `backend/public`, `clients/desktop/ui-src`,
+      `clients/mobile/app/src/main/assets/web`) has no `minlength` on the
+      password input; fields are Username + Password only — no
+      new-password field on any login screen (web, desktop ui-dist, Android).
+- [x] SW cache bumped `niva-static-v8` → `niva-static-v9` so cached browsers
+      fetch the fixed login card.
+- [x] Docs updated to match: README (CI/CD section + layout table),
+      docs/DEPLOY.md (Option B = manual button), docs/API.md (login performs
+      no length validation), CHANGELOG (v7 entry).
+
 ## Accounts & keys — password sign-in, API keys, smart cleanup (2026-12-21)
 
 - [x] `npm run typecheck` — clean (fresh extraction).

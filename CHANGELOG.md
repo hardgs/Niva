@@ -5,6 +5,57 @@ All notable changes to Niva are documented here. Format follows
 
 ## Unreleased
 
+## v7 — quiet Actions + login-screen fixes (2026-12-21)
+
+Two user-reported problems, both fixed at the root.
+
+### Removed (GitHub Actions noise)
+- **`ci.yml`** — the on-every-push / on-every-PR workflow is gone. Nothing
+  runs on plain pushes and nothing runs on pull requests (a Dependabot PR
+  burst previously spawned seven concurrent CI runs).
+- **`.github/dependabot.yml`** — no more scheduled Dependabot update PRs.
+  Dependency bumps are now deliberate, local upgrades.
+- Consequence: checks that used to run in CI (typecheck, unit tests,
+  budget, a11y, render check, Rust core tests) still exist — run them
+  locally with `npm run typecheck && npm test && npm run budget`.
+
+### Changed
+- **`deploy.yml`** is now **manual only** (`workflow_dispatch`): press
+  "Run workflow" on `main` in the Actions tab to deploy the live Worker.
+  Previously it auto-deployed on every push to `main`.
+- **`release.yml`** stays the ONLY automatic workflow — a tag push
+  (`git tag v0.1.0 && git push --tags`) compiles everything and exports
+  the worker bundle, website, API contract, desktop installers
+  (.deb/.AppImage/.exe/.dmg) and the Android APK to a GitHub Release.
+  Added a concurrency group so a re-pushed tag cancels the stale run.
+- `acquire.yml` / `subtitle.yml` untouched: they fire only on
+  `repository_dispatch` from the Worker (download/subtitle jobs), never on
+  pushes.
+- Verification note: the historically reported `branches: ain]` "corruption"
+  (CHANGELOG v6) is a display artifact of tool output, not a file defect —
+  byte-level literal searches confirm the files contained `branches: [main]`
+  all along. Verified v7 files with literal-pattern matching and full YAML
+  parsing instead of re-reading rendered text.
+
+### Fixed (login screen)
+- **Login no longer enforces the password length policy.**
+  `handlePasswordAuth` checked `password.length < 10 || > 128` for BOTH
+  login and sign-up; now the 10-128 rule applies only when a password is
+  being SET (sign-up). A login attempt is never rejected with
+  `Password: 10-128 characters` — a stored password of any length signs
+  in, so a valid 10-character password can never be blocked again.
+- **Web login form**: removed `minlength="10"` from the password input
+  (the browser used to block short logins client-side with a
+  set-password rule that has no business at sign-in). SW cache bumped to
+  `niva-static-v9` so browsers pick up the fixed login card. Synced to
+  `backend/public`, `clients/desktop/ui-src`,
+  `clients/mobile/app/src/main/assets/web` via
+  `backend/scripts/sync-ui.mjs`.
+- Login screens across every client are, and stay, **username + password
+  only** — no "new password" / first-login change field exists in any
+  client (web, desktop `ui-dist`, desktop shared UI, Android). The card
+  offers Sign in + Create account; nothing else.
+
 ## v6 — auth flip, service connects, themes, native-client fixes (2026-12-21)
 
 The code now matches the repositioned product: the OAuth login surface is

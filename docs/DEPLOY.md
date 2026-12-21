@@ -181,19 +181,21 @@ git pull
 npm run deploy      # syncs ui/public into backend/public, then wrangler deploy
 ```
 
-### Option B — auto-deploy from GitHub (push-to-main)
+### Option B — deploy from GitHub (manual button)
 
-Add one repository secret and every push to `main` deploys for you
-(`.github/workflows/deploy.yml`):
+Add one repository secret and press **Run workflow** in the Actions tab
+whenever you want the live Worker updated
+(`.github/workflows/deploy.yml`, `workflow_dispatch` only — v7: it never
+runs automatically on push):
 
 1. Create an API token: <https://dash.cloudflare.com/profile/api-tokens> →
    **Create Token → Edit Cloudflare Workers** template (includes D1 edit
    permissions). Scope it to your account.
 2. Repository → Settings → Secrets and variables → Actions →
    `New repository secret`: `CLOUDFLARE_API_TOKEN`.
-3. Push to `main`. The workflow creates D1 when missing, applies
-   migrations, deploys, syncs secrets and posts the workers.dev URL + the
-   OAuth redirect URIs to the run summary.
+3. Actions tab → **Deploy** → **Run workflow** on `main`. The workflow
+   creates D1 when missing, applies migrations, deploys, syncs secrets and
+   posts the workers.dev URL + the OAuth redirect URIs to the run summary.
 
 Optional extra repository secrets (all take precedence over auto-generation):
 `CLOUDFLARE_ACCOUNT_ID` (needed when the token spans multiple accounts),

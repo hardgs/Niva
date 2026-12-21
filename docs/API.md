@@ -41,6 +41,11 @@ sign-in (docs/DECISIONS.md, 2026-12-21):
 
 - `POST /api/auth/signup` is rejected with 403 unless the `ALLOW_SIGNUP` secret/var
   is exactly `"true"`. Usernames are `3–32` chars `[a-z0-9_.-]`; passwords `10–128` chars.
+  The length policy is enforced **only when a password is set** (sign-up).
+- `POST /api/auth/login` performs **no length validation** (v7): a stored
+  password of any length signs in, and `Password: 10-128 characters` can
+  never appear at the login screen. A wrong combination returns
+  `Wrong username or password` (401).
 - Hashes are PBKDF2-SHA256, 100,000 iterations (the Workers runtime maximum for
   PBKDF2), 16-byte random salt, stored in `user_passwords` (migration 0010).
 - Sign-in derives the hash even for unknown usernames and compares with a

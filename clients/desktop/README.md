@@ -48,7 +48,8 @@ sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicat
 cargo build --release --manifest-path clients/desktop/src-tauri/Cargo.toml
 ```
 
-CI builds installers on every push (`.github/workflows/ci.yml`). Full bundle
+Tagged releases (`.github/workflows/release.yml`) build installers on a
+tag push and attach them to the GitHub Release. Full bundle
 (.deb/.AppImage/.exe/.dmg) needs the Tauri CLI:
 
 ```bash

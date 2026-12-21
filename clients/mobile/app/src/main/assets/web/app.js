@@ -917,7 +917,10 @@
 
   function passwordCard() {
     var user = h("input", { type: "text", autocomplete: "username", required: "" });
-    var pass = h("input", { type: "password", autocomplete: "current-password", required: "", minlength: "10" });
+    // No minlength here on purpose (v7): the login screen only verifies the
+    // password, it never enforces the 10-128 set-password policy — length
+    // rules belong to account creation only.
+    var pass = h("input", { type: "password", autocomplete: "current-password", required: "" });
     var msg = h("p", { class: "muted small", role: "alert" });
     async function send(kind) {
       msg.textContent = "";

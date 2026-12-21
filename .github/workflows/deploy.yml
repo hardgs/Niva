@@ -1,7 +1,11 @@
 name: Deploy
 
-# One-click deploy: every push to main builds and ships the Worker
-# (official website + API in one deploy) to Cloudflare.
+# Manual one-click deploy: builds and ships the Worker (official website +
+# API in one deploy) to Cloudflare. v7: this workflow NO LONGER runs
+# automatically on push — it only runs when you press "Run workflow" in the
+# Actions tab (workflow_dispatch). Automatic Actions are limited to tagged
+# releases only (release.yml); the job runners (acquire.yml / subtitle.yml)
+# fire solely on repository_dispatch from the Worker.
 #
 # Wrangler handles the Cloudflare login — the only repository secret you need
 # is CLOUDFLARE_API_TOKEN (optionally CLOUDFLARE_ACCOUNT_ID when your token
@@ -13,8 +17,6 @@ name: Deploy
 #   5. prints the workers.dev URL + the OAuth redirect URIs to register
 
 on:
-  push:
-    branches: [main]
   workflow_dispatch:
 
 concurrency:

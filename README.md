@@ -98,7 +98,7 @@ streaming, job orchestration) and **three independent clients**:
 | `clients/mobile/` | **Android app** — Kotlin + Media3/ExoPlayer (chapters, skip, speed), password sign-in, offline downloads and watch sync |
 | `backend/scripts/sync-ui.mjs` | Copies `ui/public` into `backend/public` and each client's owned UI copy (`clients/desktop/ui-src`, `clients/mobile/app/src/main/assets/web`) — shared by copy, overridden where native wins |
 | `scripts/deploy.mjs` (`npm run go`) | Clone-to-live in one command |
-| `.github/workflows/` | `ci.yml`, `deploy.yml`, `release.yml`, `acquire.yml` + `subtitle.yml` (job runners) |
+| `.github/workflows/` | `release.yml` (tag-only: compile + export installers), `deploy.yml` (manual one-click Worker deploy), `acquire.yml` + `subtitle.yml` (job runners, `repository_dispatch` only) |
 | `docs/` | DEPLOY, ARCHITECTURE, API, ROADMAP, CACHE, OPS, ACCESSIBILITY, MODERATION, DECISIONS |
 
 ## Non-negotiable rules
@@ -176,17 +176,22 @@ npm run deploy                                 # full idempotent deploy (same as
 
 ## CI / CD
 
-- **Every push/PR** (`ci.yml`): backend typecheck + tests + cache-audit +
-  budget + a11y + render check + pipeline tests + `wrangler deploy --dry-run`;
-  Rust core tests + libs; **desktop installers on Linux / Windows / macOS**
-  (.deb/.AppImage, .exe, universal .dmg); Android APK (signed release when a
-  keystore is configured); subtitle pipeline tests.
-- **Every push to `main`** (`deploy.yml`): provisions D1, migrates, deploys
-  the Worker, syncs secrets. Only repository secret required:
+v7: **nothing runs on plain pushes and nothing runs on pull requests.** The
+only automatic workflow is the tagged release; the deploy is a manual button.
+
+- **Tagged versions only** (`release.yml`): `git tag v0.1.0 && git push
+  --tags` compiles everything and publishes one GitHub Release with the
+  worker bundle, website, API contract, desktop installers for all three
+  OSes and the Android APK.
+- **Manual deploy** (`deploy.yml`, `workflow_dispatch` only): press **Run
+  workflow** on `main` in the Actions tab to provision D1, migrate, deploy
+  the Worker and sync secrets. Only repository secret required:
   `CLOUDFLARE_API_TOKEN`.
-- **Tagged versions** (`release.yml`): `git tag v0.1.0 && git push --tags`
-  publishes one GitHub Release with the worker bundle, website, API contract,
-  desktop installers for all three OSes and the Android APK.
+- **Job runners** (`acquire.yml`, `subtitle.yml`): triggered exclusively by
+  `repository_dispatch` from the Worker when you start a download or
+  subtitle job — never by pushes.
+- Checks (typecheck, tests, budget, a11y, render check) still run locally:
+  `npm run typecheck && npm test && npm run budget && npm run a11y`.
 - **Stable Android signing (optional, once):** `node scripts/android-keystore.mjs`.
 
 ## Docs

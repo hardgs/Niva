@@ -7,8 +7,8 @@ top-5 routes — home, library, search, title detail and player — with the API
 surface answered by the deterministic stub server (`scripts/stub-server.mjs`),
 so it runs without a deployed backend. **Gate: zero critical and zero serious
 violations on the strict routes — home, library and player** (search and title
-detail are audited and reported, but not gated). Wired into
-`.github/workflows/ci.yml`, next to the 18-route render check
+detail are audited and reported, but not gated). Run it locally with
+`npm run a11y`, next to the 18-route render check
 (`scripts/visual-check.mjs`).
 
 ## Manual keyboard-only checklist (per release)

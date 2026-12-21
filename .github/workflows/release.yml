@@ -1,13 +1,22 @@
 name: Release
 
-# Tag a version (git tag v0.1.0 && git push --tags) to publish a GitHub Release with:
+# The ONLY automatic workflow in this repository (v7): tag a version
+# (git tag v0.1.0 && git push --tags) to compile everything and export it as
+# a GitHub Release with:
 #   - niva-worker-bundle.zip, niva-website.zip, niva-api-contract.zip
 #   - desktop installers: Linux (.deb, .AppImage), Windows (.exe), macOS (.dmg, universal)
 #   - Android APK (signed when ANDROID_KEYSTORE_* secrets exist: `node scripts/android-keystore.mjs`)
+#
+# Nothing runs on plain pushes and nothing runs on pull requests — CI and
+# Dependabot were removed in v7 (the deploy workflow is manual-only).
 
 on:
   push:
     tags: ["v*"]
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: write

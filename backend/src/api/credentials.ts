@@ -37,7 +37,12 @@ export async function handlePasswordAuth(req: Request, env: Env, url: URL, signu
   const username = String(b.username ?? "").trim().toLowerCase();
   const password = String(b.password ?? "");
   if (!/^[a-z0-9_.-]{3,32}$/.test(username)) return bad("Username: 3-32 letters, digits, . _ -");
-  if (password.length < 10 || password.length > 128) return bad("Password: 10-128 characters");
+  // The 10-128 length policy is enforced ONLY when a password is being SET
+  // (sign-up). Login never validates length: a stored password of any length
+  // must be able to sign in, and "Password: 10-128 characters" must never
+  // block the login screen (v7 fix — a valid 10-character password was
+  // being rejected at login).
+  if (signup && (password.length < 10 || password.length > 128)) return bad("Password: 10-128 characters");
 
   const find = () => env.DB.prepare(
     "SELECT u.*, p.salt, p.hash FROM users u JOIN user_passwords p ON p.user_id = u.id WHERE u.provider = 'password' AND u.provider_uid = ?",
