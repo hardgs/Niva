@@ -286,11 +286,12 @@ export function pairCues(src: Cue[], dst: Cue[]): { startMs: number; endMs: numb
 }
 
 async function fetchSrt(env: Env, titleId: string, file: string): Promise<string | null> {
-  const row = await env.DB.prepare("SELECT drive_id, size FROM drive_files WHERE title_id = ? AND file = ?")
+  const row = await env.DB.prepare("SELECT drive_id, size, owner FROM drive_files WHERE title_id = ? AND file = ?")
     .bind(titleId, file)
-    .first<{ drive_id: string; size: number }>();
+    .first<{ drive_id: string; size: number; owner: string | null }>();
   if (!row || row.size > 2_000_000) return null;
-  const res = await fetchDriveMedia(env, row.drive_id);
+  // v17: the file lives in its OWNER's Drive — proxy with that account's token.
+  const res = await fetchDriveMedia(env, row.owner, row.drive_id);
   if (!res.ok) return null;
   return res.text();
 }

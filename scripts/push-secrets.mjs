@@ -27,11 +27,15 @@ const BACKEND = join(ROOT, "backend");
 // THE fix for "I put my API keys in .env.deploy and nothing happened": the
 // GitHub Actions deploy never saw that file (it is git-ignored), and even
 // local `npm run go` only forwarded a short list of names to this script.
+// v17: unquoted values lose trailing `#`/`//` comments (quoted ones don't).
 const envFile = join(ROOT, ".env.deploy");
 if (existsSync(envFile)) {
   for (const line of readFileSync(envFile, "utf8").split(/\r?\n/)) {
     const m = line.match(/^\s*([A-Z][A-Z0-9_]*)\s*=\s*(.*?)\s*$/);
-    if (m && !(m[1] in process.env)) process.env[m[1]] = m[2].replace(/^["']|["']$/g, "");
+    if (m && !(m[1] in process.env)) {
+      const q = /^(['"])([\s\S]*)\1$/.exec(m[2]);
+      process.env[m[1]] = q ? q[2] : m[2].replace(/\s+(#|\/\/).*$/, "").trim();
+    }
   }
   console.log("loaded optional secrets from .env.deploy");
 }

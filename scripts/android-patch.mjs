@@ -1,6 +1,19 @@
 // Injects the Niva Android native layer into the Tauri-generated Android
 // project (clients/mobile/src-tauri/gen/android):
-//   1. MainActivity.kt (extends TauriActivity, installs the NivaAndroid JS bridge)
+//   1. MainActivity.kt (extends TauriActivity, installs the NivaAndroid JS
+//      bridge) — OFFICIAL TEMPLATE SHAPE (v18, facts re-verified against the
+//      actual crates): `TauriActivity` has NEVER been in the `app.tauri`
+//      Gradle library in ANY tauri 2.x release (diffed 2.0.0 → 2.13.0). It
+//      ships as a codegen template (tauri crate mobile/android-codegen/
+//      TauriActivity.kt, `package {{package}}`) that the tauri crate's
+//      build.rs renders into the APP's own package during the Android Rust
+//      build (WRY_ANDROID_KOTLIN_FILES_OUT_DIR → app/src/main/java/
+//      <package>/generated/), extending wry's codegen'd WryActivity (which
+//      declares `open fun onWebViewCreate` — our override is valid).
+//      MainActivity therefore extends it from the SAME package with NO
+//      import — `import app.tauri.TauriActivity` is an Unresolved reference
+//      and was the v17 CI failure. No version detection, no legacy variant:
+//      the shape is identical for every tauri 2.x.
 //   2. NivaBridge.kt   (window.NivaAndroid.play / .toast)
 //   3. PlayerActivity.kt (Media3/ExoPlayer full-screen playback)
 //   4. app/build.gradle.kts += androidx.media3 dependencies
@@ -60,8 +73,18 @@ if (!existsSync(genApp)) {
   process.exit(1);
 }
 
-// 1-3. Kotlin sources (MainActivity must override the tauri-generated one).
-cpSync(patchDir, pkgDir, { recursive: true });
+// 1-3. Kotlin sources. Copied FILE BY FILE — copying the whole patch folder
+//      would compile stray extra declarations into one package. MainActivity
+//      is always written AS MainActivity.kt so a previously-patched tree
+//      (e.g. the pre-v17 one that still carried the broken import) gets
+//      overwritten cleanly.
+mkdirSync(pkgDir, { recursive: true });
+cpSync(new URL("NivaBridge.kt", patchDir), new URL("NivaBridge.kt", pkgDir));
+cpSync(new URL("PlayerActivity.kt", patchDir), new URL("PlayerActivity.kt", pkgDir));
+cpSync(new URL("MainActivity.kt", patchDir), new URL("MainActivity.kt", pkgDir));
+console.log(
+  "kotlin: MainActivity (same-package codegen TauriActivity — official template shape) + NivaBridge + PlayerActivity",
+);
 
 // 4. Media3 dependencies.
 const gradlePath = new URL("build.gradle.kts", genApp);

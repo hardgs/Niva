@@ -210,7 +210,7 @@
   "picker_hint": "Pick a release — the pipeline downloads it, extracts every track and saves it to your Drive.",
   "searching_torrents": "Searching indexers for the best release…",
   "no_release_for_episode": "No exact release matched — trying the title alone…",
-  "picker_hint_episode": "Filtered to this exact episode — pick a release; the pipeline downloads it, extracts every track and saves it to your Drive.",
+  "picker_hint_episode": "Filtered to this exact episode. Entries marked “episode inside a pack” were found by opening season packs and pinning the episode’s file inside — only that file downloads. The pipeline extracts every track and saves it to your Drive.",
   "packs_heading": "Season packs that include this episode",
   "only_packs_found": "No single-episode release matched — but these season packs contain it.",
   "search_unfiltered": "Search without the episode filter",
@@ -221,6 +221,10 @@
   "match_special": "special",
   "match_season": "this season",
   "match_pack": "season pack",
+  "match_pack_file": "episode inside a pack",
+  "only_this_episode": "only this episode downloads",
+  "from_pack": "from",
+  "get_this_episode": "Get this episode",
   "play_searches_torrents": "Play searches torrents — you pick the release",
   "seasons": "Seasons",
   "no_episode_data": "Episode data is unavailable right now. Try again later.",
@@ -242,5 +246,9 @@
   "premiere": "Premiere",
   "find_releases": "Find releases",
   "no_worldwide": "Nothing in the worldwide schedule right now.",
-  "signing_in": "Signing in…"
+  "signing_in": "Signing in…",
+  "drive_connected": "Connected - your Drive",
+  "drive_disconnected": "Google Drive disconnected - files stay in your Drive; reconnect to stream them again",
+  "svc_not_configured": "Server has no Google OAuth keys yet - put GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET in .env.deploy and run npm run go",
+  "gh_not_configured": "Server has no GitHub OAuth keys yet - put GITHUB_CLIENT_ID / GITHUB_CLIENT_SECRET in .env.deploy and run npm run go"
 }

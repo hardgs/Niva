@@ -144,9 +144,11 @@ export async function handleEncryptedBackup(req: Request, env: Env): Promise<Res
   if (!kdf) return json({ code: "invalid_argument", message: 'kdf must be "argon2id" or "pbkdf2"' }, 400);
   const profileId = await ownProfile(env, user, String(body.profileId ?? ""));
 
-  const token = await getDriveAccessToken(env, { fresh: true }).catch(() => null);
-  if (!token) return json({ code: "unavailable", message: "Google Drive is not connected — use local export instead" }, 503);
-  const root = await ensureRootFolder(env, token);
+  // v17: encrypted backups go to THIS user's own Drive (their Niva Media /
+  // Niva Backups folder) — storage is per user, never shared.
+  const token = await getDriveAccessToken(env, user.id, { fresh: true }).catch(() => null);
+  if (!token) return json({ code: "unavailable", message: "Google Drive is not connected for your account — Settings → Connect to Google, or use local export" }, 503);
+  const root = await ensureRootFolder(env, token, user.id);
   const backups = await ensureSubFolder(env, token, root, "Niva Backups");
   const encrypted = await ensureSubFolder(env, token, backups, "encrypted");
   const profileFolder = await ensureSubFolder(env, token, encrypted, profileId || "main");

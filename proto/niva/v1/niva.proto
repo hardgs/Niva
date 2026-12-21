@@ -117,7 +117,9 @@ message Release {
   repeated Track tracks = 12;
   int32 season = 13;        // episode mode: parsed season of this release
   int32 episode = 14;       // episode mode: parsed episode
-  string match = 15;         // episode mode: "exact" | "range" | "absolute" | "date" | "special" | "season" | "pack"
+  string match = 15;         // episode mode: "exact" | "range" | "absolute" | "date" | "special" | "season" | "pack" | "pack-file"
+  int32 file_index = 16;     // v17 pack-file: aria2c 1-based --select-file index of the episode inside the folder torrent
+  string file_name = 17;    // v17 pack-file: the inner video file that carries the episode
 }
 
 message Title {
@@ -219,6 +221,8 @@ message StartJobRequest {
   bool make_subtitle = 6;       // acquire + full subtitle pipeline
   string title_id = 7;          // required for kind = subtitle (re-run)
   string source = 8;            // "torrent" (default) | "newznab"
+  int32 file_index = 9;         // v17: when the pick is ONE file inside a folder torrent — aria2c 1-based --select-file
+  string file_name = 10;        // v17: the episode file name inside the pack (display + runner sanity check)
 }
 message GetJobRequest { string id = 1; }
 message ListJobsRequest { int32 limit = 1; }

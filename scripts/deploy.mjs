@@ -39,11 +39,18 @@ const die = (s) => {
 };
 
 // Load optional .env.deploy (never overrides real env vars).
+// v17: inline `#`/`//` comments after UNQUOTED values are stripped —
+// `ADMIN_EMAIL=you@gmail.com   # the owner` used to load the WHOLE line as
+// the value, including the comment text (the v16 ADMIN_EMAIL mismatch).
+// Quoted values keep everything between the quotes.
 const envFile = join(ROOT, ".env.deploy");
 if (existsSync(envFile)) {
   for (const line of readFileSync(envFile, "utf8").split(/\r?\n/)) {
     const m = line.match(/^\s*([A-Z][A-Z0-9_]*)\s*=\s*(.*?)\s*$/);
-    if (m && !(m[1] in process.env)) process.env[m[1]] = m[2].replace(/^["']|["']$/g, "");
+    if (m && !(m[1] in process.env)) {
+      const q = /^(['"])([\s\S]*)\1$/.exec(m[2]);
+      process.env[m[1]] = q ? q[2] : m[2].replace(/\s+(#|\/\/).*$/, "").trim();
+    }
   }
 }
 
@@ -197,14 +204,13 @@ const haveOAuth = (p) => have.has(`${p}_CLIENT_ID`) || !!process.env[`${p}_CLIEN
 console.log(`\n${c("32;1", `Niva is live: ${URL_}`)}\n`);
 if (!haveOAuth("GOOGLE") || !haveOAuth("GITHUB")) {
   console.log("  Service connects: provider dashboards can't be created by script. One-time step:");
-  console.log(`    Google redirect URI:   ${URL_}/auth/drive/callback   (Drive storage)`);
+  console.log(`    Google redirect URI:   ${URL_}/auth/drive/callback   (per-user Drive storage)`);
   console.log(`    GitHub callback URL:   ${URL_}/auth/github/connect/callback   (runners)`);
   console.log("    (No login OAuth: the platform sign-in is username + password.)");
   console.log("    then put the client id/secret in .env.deploy and re-run `npm run go`.\n");
 }
-console.log("  Storage = your Google Drive. One-time, after the OAuth step above:");
-console.log(`    1. open ${URL_} and sign in (the first account becomes the library owner,`);
-console.log("       or set ADMIN_EMAIL in .env.deploy)");
-console.log(`    2. open ${URL_}/auth/drive and allow access (stores media in a \"Niva Media\" folder)`);
+console.log("  Storage = every user's own Google Drive (v17 — nothing shared). After the OAuth step above:");
+console.log(`    each account signs in at ${URL_}, opens Settings and presses`);
+console.log(`    "Connect to Google" — media lands in THEIR Drive's "Niva Media" folder.`);
 console.log("    Google Cloud console -> OAuth consent screen -> set to \"In production\"");
-console.log("    (in Testing mode Google expires the Drive login every 7 days).\n");
+console.log("    (in Testing mode Google expires each Drive login every 7 days).\n");

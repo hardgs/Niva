@@ -1,28 +1,43 @@
-// Google Drive storage layer (replaces R2).
+// Google Drive storage layer (replaces R2) — PER-USER since v17.
 //
-//  - The library owner ("admin") connects their Google account once at
-//    GET /auth/drive. Scope is drive.file: Niva can only see files it created
-//    itself, never the rest of the Drive.
-//  - The refresh token is stored AES-GCM-encrypted in D1 (kv table).
-//  - Playback: /stream/* proxies Drive `files.get?alt=media` with HTTP Range.
+//  - EVERY account connects their own Google account once at GET /auth/drive
+//    (Settings → Connect to Google). Scope is drive.file: Niva can only see
+//    files it created itself, never the rest of the Drive.
+//  - The refresh token is stored AES-GCM-encrypted in D1 (kv table) under
+//    `drive_refresh_token:<userId>` — nothing is shared between accounts.
+//  - Legacy model (pre-v17): ONE owner-connected Drive under the flat
+//    `drive_refresh_token` key. Rows with drive_files.owner = NULL were
+//    uploaded there; the flat key is still honored for the first account
+//    (the library owner) so existing libraries keep streaming.
+//  - Playback: /stream/* proxies Drive `files.get?alt=media` with HTTP Range,
+//    using the token of the user WHOSE Drive holds the file (drive_files.owner).
 //  - Runners (GitHub Actions) never hold Google credentials: they ask
-//    POST /internal/drive-session (HMAC-signed) for a ~1 h access token.
+//    POST /internal/drive-session (HMAC-signed, jobId) for the job owner's
+//    ~1 h access token + folder id.
 
 import type { Env, UserRow } from "../env";
 import { ConnectError, json } from "../http";
 import { b64u, b64uDecode, cookie, dec, enc, hmacB64u, parseCookies, randomHex, timingSafeEq } from "../util";
 import { requireUser, requireUserAutoRefresh, refreshedCookieHeaders, type RotatedSession } from "../auth/session";
 import { consumeConnectTicket } from "../auth/connect-tickets";
-import { kvGet, kvPut } from "../lib/kv";
+import { kvDel, kvGet, kvPut } from "../lib/kv";
 
 export const DRIVE_SCOPE = "https://www.googleapis.com/auth/drive.file";
 const TOKEN_URL = "https://oauth2.googleapis.com/token";
 const DRIVE_API = "https://www.googleapis.com/drive/v3";
-const KV_REFRESH = "drive_refresh_token";
-const KV_FOLDER = "drive_folder_id";
+const KV_REFRESH = "drive_refresh_token"; // legacy: the first account's token
+const KV_FOLDER = "drive_folder_id"; // legacy: the first account's folder
 const STATE_COOKIE = "niva_drive_state";
 const FOLDER_NAME = "Niva Media";
 const SESSION_MAX_SKEW_SECONDS = 300;
+
+/** Per-user sealed-refresh-token / root-folder kv keys (v17). */
+export function driveRefreshKey(userId: string): string {
+  return `drive_refresh_token:${userId}`;
+}
+export function driveFolderKey(userId: string): string {
+  return `drive_folder_id:${userId}`;
+}
 
 // ------------------------------------------------------------------ crypto
 
@@ -76,22 +91,60 @@ export async function isDriveAdmin(env: Env, user: UserRow): Promise<boolean> {
   return first?.id === user.id;
 }
 
+// ------------------------------------------------------------------ owner resolution
+
+const legacyOwnerCache = new Map<string, string>();
+
+/** The library owner: the first account ever created. Pre-v17 libraries
+ *  hold ALL their media in this account's Drive (flat kv keys), so files
+ *  with drive_files.owner = NULL resolve to it. */
+export async function legacyDriveOwnerId(env: Env): Promise<string | null> {
+  const cachedId = legacyOwnerCache.get("id");
+  if (cachedId) return cachedId;
+  const first = await env.DB.prepare("SELECT id FROM users ORDER BY created_at ASC, id ASC LIMIT 1")
+    .first<{ id: string }>();
+  if (first?.id) {
+    legacyOwnerCache.set("id", first.id);
+    return first.id;
+  }
+  return null;
+}
+
+/** Which account's Drive holds a file whose `owner` column is NULL/blank —
+ *  i.e. anything uploaded before v17: the library owner. */
+async function resolveOwner(env: Env, owner: string | null | undefined): Promise<string | null> {
+  const o = (owner ?? "").trim();
+  if (o) return o;
+  return legacyDriveOwnerId(env);
+}
+
 // ------------------------------------------------------------------ tokens
 
-let cached: { token: string; exp: number } | null = null;
+/** Per-user access-token cache (v17: keyed by user id, never shared). */
+const tokenCache = new Map<string, { token: string; exp: number }>();
 
-export async function getDriveAccessToken(env: Env, opts: { fresh?: boolean } = {}): Promise<string> {
-  if (!opts.fresh && cached && cached.exp - 60_000 > Date.now()) return cached.token;
+export async function getDriveAccessToken(env: Env, owner?: string | null, opts: { fresh?: boolean } = {}): Promise<string> {
+  const userId = await resolveOwner(env, owner);
+  if (!userId) {
+    throw new ConnectError("unavailable", "Google Drive is not connected — open Settings and press Connect to Google");
+  }
+  if (!opts.fresh) {
+    const hit = tokenCache.get(userId);
+    if (hit && hit.exp - 60_000 > Date.now()) return hit.token;
+  }
 
-  const sealed = await kvGet<string>(env, KV_REFRESH);
+  const sealed =
+    (await kvGet<string>(env, driveRefreshKey(userId))) ??
+    // fall back to the legacy flat key ONLY for the account that owns it
+    (userId === (await legacyDriveOwnerId(env)) ? await kvGet<string>(env, KV_REFRESH) : null);
   if (!sealed) {
-    throw new ConnectError("unavailable", "Google Drive is not connected yet — the library owner must open /auth/drive");
+    throw new ConnectError("unavailable", "Google Drive is not connected for this account — open Settings and press Connect to Google");
   }
   let refresh: string;
   try {
     refresh = await openSecret(env.JWT_SECRET, sealed);
   } catch {
-    throw new ConnectError("unavailable", "stored Drive credentials cannot be decrypted (JWT_SECRET changed?) — reconnect at /auth/drive");
+    throw new ConnectError("unavailable", "stored Drive credentials cannot be decrypted (JWT_SECRET changed?) — reconnect in Settings");
   }
 
   const res = await fetch(TOKEN_URL, {
@@ -106,21 +159,22 @@ export async function getDriveAccessToken(env: Env, opts: { fresh?: boolean } = 
   });
   const data = (await res.json().catch(() => ({}))) as { access_token?: string; expires_in?: number; error?: string };
   if (!res.ok || !data.access_token) {
-    cached = null;
+    tokenCache.delete(userId);
     if (data.error === "invalid_grant") {
       throw new ConnectError(
         "unavailable",
-        "Google Drive authorization expired or was revoked — reconnect at /auth/drive (tip: set the OAuth consent screen to 'In production')",
+        "Google Drive authorization expired or was revoked — reconnect in Settings (tip: set the OAuth consent screen to 'In production')",
       );
     }
     throw new ConnectError("unavailable", `Google token refresh failed (${data.error ?? res.status})`);
   }
-  cached = { token: data.access_token, exp: Date.now() + (data.expires_in ?? 3600) * 1000 };
+  tokenCache.set(userId, { token: data.access_token, exp: Date.now() + (data.expires_in ?? 3600) * 1000 });
   return data.access_token;
 }
 
-export function dropCachedDriveToken(): void {
-  cached = null;
+export function dropCachedDriveToken(owner?: string | null): void {
+  if (owner) tokenCache.delete(owner);
+  else tokenCache.clear();
 }
 
 async function driveJson<T>(token: string, path: string, init: RequestInit = {}): Promise<{ status: number; data: T }> {
@@ -131,9 +185,17 @@ async function driveJson<T>(token: string, path: string, init: RequestInit = {})
   return { status: res.status, data: (await res.json().catch(() => ({}))) as T };
 }
 
-/** Root folder "Niva Media" (created on first use, re-created if the owner deleted it). */
-export async function ensureRootFolder(env: Env, token: string): Promise<string> {
-  const known = await kvGet<string>(env, KV_FOLDER);
+/** Root folder "Niva Media" of the OWNING user's Drive (created on first
+ *  use, re-created if the user deleted it). */
+export async function ensureRootFolder(env: Env, token: string, owner?: string | null): Promise<string> {
+  const userId = await resolveOwner(env, owner);
+  const folderKey = userId ? driveFolderKey(userId) : KV_FOLDER;
+  let known = await kvGet<string>(env, folderKey);
+  if (!known) {
+    // pre-v17 libraries kept the (only) folder under the flat key; it belongs
+    // to the first account, so only that account inherits it.
+    known = await kvGet<string>(env, KV_FOLDER);
+  }
   if (known) {
     const r = await driveJson<{ id?: string; trashed?: boolean }>(token, `/files/${encodeURIComponent(known)}?fields=id,trashed`);
     if (r.status === 200 && !r.data.trashed) return known;
@@ -143,7 +205,7 @@ export async function ensureRootFolder(env: Env, token: string): Promise<string>
     body: JSON.stringify({ name: FOLDER_NAME, mimeType: "application/vnd.google-apps.folder" }),
   });
   if (!created.data.id) throw new ConnectError("unavailable", "could not create the Drive folder");
-  await kvPut(env, KV_FOLDER, created.data.id);
+  await kvPut(env, folderKey, created.data.id);
   return created.data.id;
 }
 
@@ -226,17 +288,24 @@ export async function getDriveUsage(token: string): Promise<{ limit: number; usa
 
 // ------------------------------------------------------------------ media proxy
 
-/** Fetch a Drive file's bytes (optionally a byte range). Retries once on an expired token. */
-export async function fetchDriveMedia(env: Env, driveId: string, range?: { start: number; end: number }): Promise<Response> {
+/** Fetch a Drive file's bytes (optionally a byte range) from the Drive of
+ *  the user who OWNS the file (drive_files.owner). Retries once on an
+ *  expired token. */
+export async function fetchDriveMedia(
+  env: Env,
+  owner: string | null | undefined,
+  driveId: string,
+  range?: { start: number; end: number },
+): Promise<Response> {
   const call = async (): Promise<Response> => {
-    const token = await getDriveAccessToken(env);
+    const token = await getDriveAccessToken(env, owner);
     const headers = new Headers({ authorization: `Bearer ${token}` });
     if (range) headers.set("range", `bytes=${range.start}-${range.end}`);
     return fetch(`${DRIVE_API}/files/${encodeURIComponent(driveId)}?alt=media&supportsAllDrives=true`, { headers });
   };
   let res = await call();
   if (res.status === 401) {
-    dropCachedDriveToken();
+    dropCachedDriveToken(owner);
     res = await call();
   }
   return res;
@@ -264,7 +333,10 @@ function withRotatedCookies(res: Response, rotated: RotatedSession | null): Resp
   return new Response(res.body, { status: res.status, headers: out });
 }
 
-async function adminOrPage(req: Request, env: Env, url: URL): Promise<{ user: UserRow; rotated: RotatedSession | null } | Response> {
+/** v17: ANY signed-in account may connect its own Google Drive here — the
+ *  old owner-only gate is gone (storage is per user). Signed-out browsers
+ *  still bounce to #/auth so the connect survives in the web flow. */
+async function userOrPage(req: Request, env: Env, url: URL): Promise<{ user: UserRow; rotated: RotatedSession | null } | Response> {
   // v16: NATIVE CONNECT TICKETS first. The desktop / Android apps open the
   // OAuth page in the SYSTEM browser, which holds no Niva cookies — without
   // this branch every owner pressing "Connect to Google" from the app was
@@ -280,9 +352,6 @@ async function adminOrPage(req: Request, env: Env, url: URL): Promise<{ user: Us
         "Start the connection again from the Niva app — connect tickets are single-use and valid for 10 minutes.",
       );
     }
-    if (!(await isDriveAdmin(env, user))) {
-      return page(403, "Not allowed", "Only the library owner can connect Google Drive.");
-    }
     return { user, rotated: null };
   }
   let auth: Awaited<ReturnType<typeof requireUserAutoRefresh>>;
@@ -297,14 +366,11 @@ async function adminOrPage(req: Request, env: Env, url: URL): Promise<{ user: Us
       headers: { location: "/#/auth?error=sign_in_first", "cache-control": "no-store" },
     });
   }
-  if (!(await isDriveAdmin(env, auth.user))) {
-    return page(403, "Not allowed", "Only the library owner can connect Google Drive.");
-  }
   return { user: auth.user, rotated: auth.rotated };
 }
 
 export async function beginDriveConnect(req: Request, env: Env, url: URL): Promise<Response> {
-  const auth = await adminOrPage(req, env, url);
+  const auth = await userOrPage(req, env, url);
   if (auth instanceof Response) return auth;
   if (!env.GOOGLE_CLIENT_ID || !env.GOOGLE_CLIENT_SECRET) {
     return page(503, "Google OAuth not configured", "Set GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET first (see docs/DEPLOY.md).");
@@ -353,9 +419,6 @@ export async function driveCallback(req: Request, env: Env, url: URL): Promise<R
   if (!user) {
     return withRotatedCookies(page(410, "Account gone", "This account no longer exists. Start again."), null);
   }
-  if (!(await isDriveAdmin(env, user))) {
-    return withRotatedCookies(page(403, "Not allowed", "Only the library owner can connect Google Drive."), null);
-  }
   const err = url.searchParams.get("error");
   if (err) return withRotatedCookies(page(400, "Connection cancelled", `Google returned: ${err}`), null);
   const code = url.searchParams.get("code");
@@ -388,24 +451,54 @@ export async function driveCallback(req: Request, env: Env, url: URL): Promise<R
     );
   }
 
-  await kvPut(env, KV_REFRESH, await sealSecret(env.JWT_SECRET, data.refresh_token));
-  dropCachedDriveToken();
-  await ensureRootFolder(env, data.access_token);
-  return withRotatedCookies(page(200, "Google Drive connected ✓", 'Niva will store and stream your media from the "Niva Media" folder in your Drive.'), null);
+  // v17: the token is sealed under THIS account's key — one Drive per user,
+  // nothing shared. (The legacy flat key stays untouched for the library
+  // owner, so pre-v17 media keeps streaming.)
+  await kvPut(env, driveRefreshKey(user.id), await sealSecret(env.JWT_SECRET, data.refresh_token));
+  dropCachedDriveToken(user.id);
+  await ensureRootFolder(env, data.access_token, user.id);
+  return withRotatedCookies(page(200, "Google Drive connected ✓", 'Niva will store and stream YOUR media from the "Niva Media" folder in your own Drive. Back in Niva, reopen Settings to refresh the status.'), null);
 }
 
 export async function handleDriveStatus(req: Request, env: Env): Promise<Response> {
   const { user } = await requireUser(env, req);
-  const connected = (await kvGet<string>(env, KV_REFRESH)) !== null;
+  // This account's own connection: the per-user key, or the legacy flat key
+  // when the account IS the library owner and pre-v17 media is in its Drive.
+  let connected = (await kvGet<string>(env, driveRefreshKey(user.id))) !== null;
+  if (!connected && (await legacyDriveOwnerId(env)) === user.id) {
+    connected = (await kvGet<string>(env, KV_REFRESH)) !== null;
+  }
   let usage: { limit: number; usage: number } | null = null;
   if (connected) {
     try {
-      usage = await getDriveUsage(await getDriveAccessToken(env));
+      usage = await getDriveUsage(await getDriveAccessToken(env, user.id));
     } catch {
       /* usage is best-effort — token may need reconnect */
     }
   }
-  return json({ connected, admin: await isDriveAdmin(env, user), usage });
+  return json(
+    {
+      connected,
+      admin: await isDriveAdmin(env, user),
+      usage,
+      // v17: lets clients explain WHY the connect button is hidden instead
+      // of bouncing to a 503 page (no OAuth keys on the server).
+      configured: !!(env.GOOGLE_CLIENT_ID && env.GOOGLE_CLIENT_SECRET),
+    },
+    200,
+    { "cache-control": "no-store" },
+  );
+}
+
+/** POST /api/connect/drive/disconnect — forget THIS account's Drive tokens.
+ *  Media files already uploaded stay in the user's Drive; until they
+ *  reconnect, streaming those files stops working (no token to proxy with). */
+export async function handleDriveDisconnect(req: Request, env: Env): Promise<Response> {
+  const { user } = await requireUser(env, req);
+  await kvDel(env, driveRefreshKey(user.id)).catch(() => {});
+  await kvDel(env, driveFolderKey(user.id)).catch(() => {});
+  dropCachedDriveToken(user.id);
+  return json({ ok: true }, 200, { "cache-control": "no-store" });
 }
 
 // ------------------------------------------------------------------ runner session
@@ -415,7 +508,13 @@ export function tsFresh(ts: unknown, nowMs = Date.now()): boolean {
   return typeof ts === "number" && Number.isFinite(ts) && Math.abs(nowMs / 1000 - ts) <= SESSION_MAX_SKEW_SECONDS;
 }
 
-// POST /internal/drive-session  body {"ts": <unix seconds>, "titleId"?: "..."}  (HMAC like job-update)
+// POST /internal/drive-session
+//   body {"ts": <unix seconds>, "jobId"?: "...", "titleId"?: "..."}   (HMAC like job-update)
+// v17 per-user storage: the runner uploads into the JOB OWNER's Drive.
+//   - jobId → that job's user_id (the acquire pipeline — preferred).
+//   - titleId only → the Drive of the account that already holds this
+//     title's files (re-runs/subtitle jobs); legacy NULL rows resolve to the
+//     library owner.
 export async function handleDriveSession(req: Request, env: Env): Promise<Response> {
   if (req.method !== "POST") return json({ code: "unimplemented", message: "POST only" }, 405);
   const raw = await req.text();
@@ -423,17 +522,30 @@ export async function handleDriveSession(req: Request, env: Env): Promise<Respon
   if (!sig || !timingSafeEq(sig, await hmacB64u(env.INTERNAL_HMAC_SECRET, raw))) {
     return json({ code: "unauthenticated", message: "bad signature" }, 401);
   }
-  let body: { ts?: number; titleId?: string };
+  let body: { ts?: number; titleId?: string; jobId?: string };
   try {
-    body = JSON.parse(raw) as { ts?: number; titleId?: string };
+    body = JSON.parse(raw) as { ts?: number; titleId?: string; jobId?: string };
   } catch {
     return json({ code: "invalid_argument", message: "body is not valid JSON" }, 400);
   }
   if (!tsFresh(body.ts)) return json({ code: "unauthenticated", message: "stale or missing ts" }, 401);
 
+  // Resolve WHICH account's Drive this runner works in.
+  let owner: string | null | undefined;
+  if (body.jobId) {
+    const job = await env.DB.prepare("SELECT user_id FROM jobs WHERE id = ?").bind(body.jobId).first<{ user_id: string }>();
+    owner = job?.user_id ?? null;
+    if (!owner) return json({ code: "not_found", message: "unknown jobId" }, 404);
+  } else if (body.titleId) {
+    const titleOwner = await env.DB.prepare(
+      "SELECT owner FROM drive_files WHERE title_id = ? AND owner IS NOT NULL AND owner != '' ORDER BY created_at DESC LIMIT 1",
+    ).bind(body.titleId).first<{ owner: string }>();
+    owner = titleOwner?.owner ?? null; // NULL → legacy library owner
+  }
+
   try {
-    const token = await getDriveAccessToken(env, { fresh: true });
-    const folderId = await ensureRootFolder(env, token);
+    const token = await getDriveAccessToken(env, owner, { fresh: true });
+    const folderId = await ensureRootFolder(env, token, owner);
     let files: unknown[] = [];
     if (body.titleId) {
       const rows = await env.DB.prepare("SELECT file, drive_id, size FROM drive_files WHERE title_id = ?").bind(body.titleId).all();

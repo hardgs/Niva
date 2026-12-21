@@ -169,14 +169,24 @@ export async function handleInternalUpdate(req: Request, env: Env, execCtx?: Exe
   // extracted track + subtitle sidecars — UPDATE 13 raised the cap from 20 to
   // 64 because one release can carry a dozen tracks).
   if (titleId && Array.isArray(update.files)) {
+    // v17 per-user storage: the runner uploaded into the JOB OWNER's Drive —
+    // record it so /stream/*, subtitle tools and /internal/drive-session can
+    // proxy/resolve with THAT account's token (NULL → legacy library owner).
+    let ownerId: string | null = null;
+    if (update.jobId) {
+      const job = await env.DB.prepare("SELECT user_id FROM jobs WHERE id = ?")
+        .bind(update.jobId)
+        .first<{ user_id: string }>();
+      ownerId = job?.user_id ?? null;
+    }
     const stmts: D1PreparedStatement[] = [];
     for (const f of update.files.slice(0, 64)) {
       if (!f.name || f.name.includes("/") || !f.driveId || !/^[A-Za-z0-9_-]{10,}$/.test(f.driveId)) continue;
       const size = Math.max(0, Math.trunc(Number(f.size) || 0));
       stmts.push(
         env.DB.prepare(
-          "INSERT INTO drive_files (title_id, file, drive_id, size, created_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT(title_id, file) DO UPDATE SET drive_id = excluded.drive_id, size = excluded.size",
-        ).bind(titleId, f.name, f.driveId, size, now),
+          "INSERT INTO drive_files (title_id, file, drive_id, size, owner, created_at) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(title_id, file) DO UPDATE SET drive_id = excluded.drive_id, size = excluded.size, owner = excluded.owner",
+        ).bind(titleId, f.name, f.driveId, size, ownerId, now),
       );
     }
     if (stmts.length > 0) await env.DB.batch(stmts);

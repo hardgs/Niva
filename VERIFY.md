@@ -2,6 +2,41 @@
 
 Every check below was executed in this working tree.
 
+## v17/v18 (2026-12-22) — Android TauriActivity + pack intelligence + per-user services
+
+- **The tauri crate diff is real, not recalled**: tauri 2.0.0, 2.12.5 and
+  2.13.0 (static.crates.io), wry 0.51.2/0.53.0, and tauri-cli 2.7.0 were
+  downloaded and inspected in this sandbox. Findings: `TauriActivity` ships
+  as `mobile/android-codegen/TauriActivity.kt` (`package {{package}}`) since
+  tauri 2.0.0 and is rendered into the app's own package by the tauri
+  crate's build.rs (`WRY_ANDROID_KOTLIN_FILES_OUT_DIR` =
+  `gen/android/app/src/main/java/<pkg>/generated/`); the `app.tauri` library
+  has never carried it; wry's codegen'd `WryActivity` declares
+  `open fun onWebViewCreate`; the tauri-cli 2.7.0 `MainActivity.kt` template
+  has NO import and extends the same-package `TauriActivity()`.
+- `node scripts/test-android-patch.mjs` — full patch-step simulation against
+  a faithful fake of the tauri-cli 2.7.0 generated project: 12/12 assertions
+  (no `import app.tauri.*` statement, bridge wired in `onWebViewCreate`,
+  media3 deps injected, AGP 9 `configure<ApplicationExtension>` migration,
+  manifest gets `PlayerActivity`, cold-cache keeps
+  `android.proguard.failOnMissingFiles=false`); idempotent re-run clean.
+- `backend: npx tsc --noEmit` — clean. `backend: npx vitest run` —
+  **186/186** (13 files; +15 `pack-files.test.ts`: bencode decode, video
+  extension filter, sample/proof junk, aria2c index stability, episode
+  pinning).
+- `node --experimental-transform-types scripts/probe-filelist.mjs` — live
+  end-to-end through the REAL module chain: torlock found 2 real BCS packs;
+  itorrents served both metainfos (316 ms / 269 ms); S01E01 → `file 1/13`
+  437 MB, S01E05 → `file 5/13` 425 MB in the S01 pack, `file 90/152` /
+  `file 94/152` in the S01–S06 pack; `want S01E11` correctly returns none
+  (no such episode); extras ("Music Video.mkv") never pin to an episode.
+- `acquire.yml` — pack-file selection now applied by the runner itself:
+  `--select-file=$IDX` on the torrent download, S/E + HDR parsed from
+  `fileName`; YAML re-validated after the edit.
+- UI copies re-synced (`backend/scripts/sync-ui.mjs`) — zero drift across
+  `backend/public`, `clients/desktop/ui-src`, `clients/mobile/ui-dist`.
+
+
 ## v14 (2026-12-22) — smart episode search + Torlock/The Black Hole Bay
 
 - `npm run typecheck` — clean (backend + tests).

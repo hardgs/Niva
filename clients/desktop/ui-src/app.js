@@ -1546,6 +1546,9 @@
         titleName: opts.title,
         year: opts.year || 0,
         makeSubtitle: true,
+        // v17 pack-file picks: only the pinned episode file inside the folder
+        // torrent downloads (aria2c --select-file on the runner).
+        ...(r.fileIndex ? { fileIndex: r.fileIndex, fileName: r.fileName || "" } : {}),
       }).then(function () {
         overlay.remove();
         toast(t("job_queued", "Job queued — download, extract and Drive mirror are on the way"), "ok");
@@ -1561,6 +1564,7 @@
       special: "match_special",
       season: "match_season",
       pack: "match_pack",
+      "pack-file": "match_pack_file",
     };
 
     function matchChips(r) {
@@ -1568,6 +1572,12 @@
       var chips = [];
       if (MATCH_LABELS[r.match]) chips.push(chip(t(MATCH_LABELS[r.match], r.match), "accent"));
       if (r.match === "absolute" && r.episode) chips.push(chip("#" + r.episode, "accent"));
+      if (r.match === "pack-file") {
+        // v17: the backend opened the season pack and pinned the clicked
+        // episode's exact file inside it — say so, loudly.
+        if (r.fileName) chips.push(chip(r.fileName, "accent"));
+        chips.push(chip(t("only_this_episode", "only this episode downloads"), "ok"));
+      }
       return chips;
     }
 
@@ -1579,15 +1589,18 @@
       scoreBar.append(h("span", { style: "width:" + Math.round((r.score || 0) * 100) + "%" }));
       return h("div", { class: "row-item" },
         h("div", { class: "row-main" },
-          h("div", { class: "row-title" }, (best ? "★ " : "") + r.releaseName),
+          h("div", { class: "row-title" }, (best ? "★ " : "") + (r.match === "pack-file" && r.fileName ? r.fileName : r.releaseName)),
           h("div", { class: "tile-meta" },
             chip(r.source || "?"),
             chip(fmtBytes(r.sizeBytes)),
             chip((r.seeders || 0) + " " + t("seeders", "seeders"), (r.seeders || 0) >= 50 ? "ok" : ""),
-            best ? chip(t("best_pick", "Best pick"), "ok") : null),
+            best ? chip(t("best_pick", "Best pick"), "ok") : null,
+            r.match === "pack-file"
+              ? chip(t("from_pack", "from") + " " + r.releaseName.slice(0, 44) + (r.releaseName.length > 44 ? "..." : ""))
+              : null),
           reasons,
           h("div", { class: "row-sub" }, "score " + (r.score != null ? r.score : "?") + " ", scoreBar)),
-        btn(t("get_this", "Get this"), "download", {
+        btn(r.match === "pack-file" ? t("get_this_episode", "Get this episode") : t("get_this", "Get this"), "download", {
           class: "btn btn-primary btn-small",
           onclick: function () { startJob(r); },
         }));
@@ -1636,8 +1649,8 @@
         }
 
         body.append(h("p", { class: "muted small" }, episodeMode
-          ? t("picker_hint_episode", "Filtered to this exact episode — pick a release; the pipeline downloads it, extracts every track and saves it to your Drive.")
-          : t("picker_hint", "Pick a release — the pipeline downloads it, extracts every track and saves it to your Drive.")));
+          ? t("picker_hint_episode", "Filtered to this exact episode. Entries marked \u201cepisode inside a pack\u201d were found by opening season packs and pinning the episode\u2019s file inside \u2014 only that file downloads. The pipeline extracts every track and saves it to your Drive.")
+          : t("picker_hint", "Pick a release \u2014 the pipeline downloads it, extracts every track and saves it to your Drive.")));
         var best = releases[0];
         body.append(releasePickRow(best, true));
         var rest = releases.slice(1, 12);
@@ -4107,25 +4120,39 @@
     var ghSvc = h("p", { class: "svc-status muted" }, "Checking GitHub…");
     servicesCard.append(driveSvc, ghSvc);
     restJson("/api/connect").then(function (c) {
-      // v16: buttons go through connectService() — on the native apps that
-      // fetches a one-time connect ticket and opens the provider page in the
-      // system browser (the webview holds no cookies). Drive is owner-only:
-      // members see a note instead of a button that 403s.
-      var driveAdmin = !!(c.drive && c.drive.admin);
+      // v17: PER-USER services - every account connects AND disconnects its own
+      // Google Drive (storage) and GitHub (runners). Buttons go through
+      // connectService(): on the native apps that fetches a one-time connect
+      // ticket and opens the provider page in the system browser (the webview
+      // holds no cookies). When the server lacks the OAuth client keys
+      // (`configured` false - .env.deploy / `npm run go`), the button would
+      // only bounce, so we explain instead of bouncing.
+      var dConnected = !!(c.drive && c.drive.connected);
+      var dConfigured = !c.drive || c.drive.configured !== false;
       driveSvc.replaceChildren(
         h("div", { class: "svc-row" },
-          h("span", { class: "svc-name" }, window.icon ? window.icon("cloud") : null, " Google Drive — media storage"),
-          c.drive && c.drive.connected
-            ? chip("Connected", "ok", "check")
-            : driveAdmin
+          h("span", { class: "svc-name" }, window.icon ? window.icon("cloud") : null, " Google Drive - your media storage"),
+          dConnected
+            ? h("span", { class: "svc-linked" },
+                chip(t("drive_connected", "Connected - your Drive"), "ok", "check"),
+                btn(t("disconnect"), "close", {
+                  class: "btn btn-danger btn-small",
+                  onclick: function () {
+                    restJson("/api/connect/drive/disconnect", { method: "POST" })
+                      .then(function () { toast(t("drive_disconnected", "Google Drive disconnected - files stay in your Drive; reconnect to stream them again"), "ok"); renderSettings(); })
+                      .catch(function (e) { toast(e.message, "error"); });
+                  },
+                }))
+            : dConfigured
               ? btn("Connect to Google", "cloud", { class: "btn btn-primary btn-small", onclick: function () { connectService("drive"); } })
-              : h("span", { class: "muted small" }, "Owner only — ask the library owner to connect storage")));
+              : h("span", { class: "muted small" }, t("svc_not_configured", "Server has no Google OAuth keys yet - put GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET in .env.deploy and run npm run go"))));
+      var gConfigured = !c.github || c.github.configured !== false;
       ghSvc.replaceChildren(
         h("div", { class: "svc-row" },
-          h("span", { class: "svc-name" }, window.icon ? window.icon("github") : null, " GitHub — download & subtitle runners"),
+          h("span", { class: "svc-name" }, window.icon ? window.icon("github") : null, " GitHub - download & subtitle runners"),
           c.github && c.github.connected
             ? h("span", { class: "svc-linked" },
-                chip("Connected · @" + (c.github.login || "github") + " ····" + (c.github.last4 || ""), "ok", "check"),
+                chip("Connected @" + (c.github.login || "github") + " ..." + (c.github.last4 || ""), "ok", "check"),
                 btn(t("disconnect"), "close", {
                   class: "btn btn-danger btn-small",
                   onclick: function () {
@@ -4134,7 +4161,9 @@
                       .catch(function (e) { toast(e.message, "error"); });
                   },
                 }))
-            : btn("Connect to GitHub", "github", { class: "btn btn-primary btn-small", onclick: function () { connectService("github"); } })));
+            : gConfigured
+              ? btn("Connect to GitHub", "github", { class: "btn btn-primary btn-small", onclick: function () { connectService("github"); } })
+              : h("span", { class: "muted small" }, t("gh_not_configured", "Server has no GitHub OAuth keys yet - put GITHUB_CLIENT_ID / GITHUB_CLIENT_SECRET in .env.deploy and run npm run go"))));
     }).catch(function () {
       driveSvc.textContent = "Could not load service status (offline?).";
       ghSvc.textContent = "";
@@ -4621,7 +4650,10 @@
       var res = await rest("/api/drive");
       if (!res.ok) return;
       var d = await res.json();
-      if (d.admin && !d.connected) {
+      // v17: Drive is per-user - suggest the connect to ANY account that has
+      // not connected its own Drive yet, and only when the server has the
+      // OAuth keys configured.
+      if (!d.connected && d.configured !== false) {
         var link = h("a", { role: "button", tabindex: "0", style: "color:inherit;font-weight:600", onclick: function () { connectService("drive"); } }, "Connect Google Drive storage →");
         toast(link, "ok");
       }

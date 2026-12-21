@@ -52,7 +52,10 @@ export async function handleAdminOverview(req: Request, env: Env): Promise<Respo
   } catch { /* ignore */ }
   let drive: { limit?: number; usage?: number } | null = null;
   try {
-    drive = await getDriveUsage(await getDriveAccessToken(env));
+    // v17: storage is per user — the overview shows the ADMIN's own Drive
+    // quota (the person looking at this dashboard).
+    const adminUser = await requireUser(env, req);
+    drive = await getDriveUsage(await getDriveAccessToken(env, adminUser.user.id));
   } catch { /* Drive not connected yet */ }
   let metrics = null;
   try { metrics = await computeOpsMetrics(env); } catch { /* ignore */ }

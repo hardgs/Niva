@@ -60,12 +60,26 @@ jobs:
         if: ${{ (github.event.client_payload.source || 'torrent') != 'newznab' }}
         run: |
           mkdir -p work
+          # v17 pack-file pick: the episode picker can pin ONE file inside a
+          # folder torrent (aria2c 1-based --select-file index, hard-validated
+          # at StartJob). When present, download ONLY that file — never the
+          # whole season pack. aria2c applies --select-file after the magnet's
+          # metadata round trip, so the index lines up with the metainfo
+          # `files` list the Worker indexed.
+          IDX="$(jq -r '.fileIndex // 0' <<<"$P")"
+          SELECT=""
+          if [ "$IDX" -gt 0 ] 2>/dev/null; then
+            SELECT="--select-file=$IDX"
+            FNAME="$(jq -r '.fileName // ""' <<<"$P")"
+            echo "pack-file pick: only file #$IDX${FNAME:+ ($FNAME)} of the folder torrent downloads"
+          fi
           aria2c --seed-time=0 --dir=work --console-log-level=warn --summary-interval=30 \
             --enable-dht=true --dht-entry-point=router.bittorrent.com:6881 \
             --follow-torrent=true --bt-save-metadata=true --file-allocation=none \
             --max-connection-per-server=8 --split=8 \
             --timeout=60 --connect-timeout=30 --max-tries=8 --retry-wait=15 \
             --bt-stop-timeout=900 \
+            $SELECT \
             "$(jq -r .magnet <<<"$P")"
 
       - name: Download (Usenet via nzbget — UPDATE 9b)
@@ -133,6 +147,12 @@ jobs:
           set -euo pipefail
           MEDIA="$MEDIA_PATH"
           RELNAME="$(jq -r .releaseName <<<"$P")"
+          FNAME="$(jq -r '.fileName // ""' <<<"$P")"
+          # v17 pack-file pick: the inner file name ("Show.S01E05.mkv") is the
+          # precise S/E + HDR carrier — a season pack's release name has no
+          # episode marker at all.
+          PARSE_NAME="$FNAME"
+          [ -z "$PARSE_NAME" ] && PARSE_NAME="$RELNAME"
 
           CHAPTERS=$(ffprobe -v quiet -print_format json -show_chapters "$MEDIA" \
             | jq -c '[.chapters[]? | {start_ms: ((.start_time|tonumber)*1000|floor), end_ms: ((.end_time|tonumber)*1000|floor), title: (.tags.title // "")}]')
@@ -140,14 +160,14 @@ jobs:
           TRANSFER=$(ffprobe -v quiet -select_streams v:0 -show_entries stream=color_transfer,color_primaries -of csv=p=0 "$MEDIA" | head -1 || true)
           HDR=""
           if printf '%s' "$TRANSFER" | grep -qi 'smpte2084'; then HDR="hdr10"; fi
-          if printf '%s' "$RELNAME" | grep -qi 'hdr10'; then HDR="hdr10"; fi
-          if printf '%s' "$RELNAME" | grep -qi 'hdr10+'; then HDR="hdr10+"; fi
-          if printf '%s' "$RELNAME$TRANSFER" | grep -qi 'dolby.vision\|arib-std-b67\|dvh'; then HDR="dolby_vision"; fi
+          if printf '%s' "$FNAME $RELNAME" | grep -qi 'hdr10+'; then HDR="hdr10+"; fi
+          if printf '%s' "$FNAME $RELNAME" | grep -qi 'hdr10'; then HDR="${HDR:-hdr10}"; fi
+          if printf '%s' "$FNAME $RELNAME$TRANSFER" | grep -qi 'dolby.vision\|arib-std-b67\|dvh'; then HDR="dolby_vision"; fi
 
           RUNTIME=$(ffprobe -v quiet -show_entries format=duration -of csv=p=0 "$MEDIA" | head -1 | awk '{printf "%d", $1/60}')
 
-          SEASON=$(printf '%s' "$RELNAME" | grep -oiE '[. _-]s[0-9]{1,2}e[0-9]{1,3}[. _-]' | head -1 | sed -E 's/[^0-9]//g' | cut -c1-2 | sed 's/^0*//' || true)
-          EPISODE=$(printf '%s' "$RELNAME" | grep -oiE '[. _-]s[0-9]{1,2}e[0-9]{1,3}[. _-]' | head -1 | sed -E 's/[^0-9]//g' | cut -c3-5 | sed 's/^0*//' || true)
+          SEASON=$(printf '%s' "$PARSE_NAME" | grep -oiE '[. _-]s[0-9]{1,2}e[0-9]{1,3}[. _-]' | head -1 | sed -E 's/[^0-9]//g' | cut -c1-2 | sed 's/^0*//' || true)
+          EPISODE=$(printf '%s' "$PARSE_NAME" | grep -oiE '[. _-]s[0-9]{1,2}e[0-9]{1,3}[. _-]' | head -1 | sed -E 's/[^0-9]//g' | cut -c3-5 | sed 's/^0*//' || true)
           [ -z "$SEASON" ] && SEASON=null || SEASON=$(echo "$SEASON" | jq -R .)
           [ -z "$EPISODE" ] && EPISODE=null || EPISODE=$(echo "$EPISODE" | jq -R .)
 

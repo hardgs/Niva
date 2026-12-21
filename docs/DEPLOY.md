@@ -68,10 +68,11 @@ docs/DECISIONS.md).
 ### GitHub
 
 1. <https://github.com/settings/developers> → **New OAuth App**.
-2. Authorization callback URL (exactly):
+2. Authorization callback URL (exactly — note the `/connect` segment, this is
+   the per-account **runner** connect, not a login):
 
    ```
-   https://<your-worker>.workers.dev/auth/github/callback
+   https://<your-worker>.workers.dev/auth/github/connect/callback
    ```
 
 3. Copy the client ID + secret:
@@ -82,19 +83,64 @@ docs/DECISIONS.md).
    npx wrangler secret put GITHUB_CLIENT_SECRET
    ```
 
-### Connect Google Drive (storage)
+### Connect Google Drive (storage — PER USER since v17)
 
-Media is stored in, and streamed from, **your** Google Drive.
+Every account stores and streams from **its own** Google Drive — no shared
+storage, exactly like the per-account GitHub runner token.
 
-1. Open your site and sign in. The first account that ever signs in is the library
-   owner (or set `ADMIN_EMAIL` in `.env.deploy` and re-run `npm run go`).
-2. Open `https://<your-worker>.workers.dev/auth/drive` (the site also shows a
-   "Connect Google Drive storage" notice to the owner) and allow access.
-3. Done. Niva creates a "Niva Media" folder and can only see files it created itself
-   (`drive.file` scope). The login is stored AES-GCM-encrypted in D1.
+1. Open your site and sign in (any account — not just the owner).
+2. Settings → **Connect to Google** (or open
+   `https://<your-worker>.workers.dev/auth/drive` directly) and allow access.
+   On the desktop/Android apps the button opens the system browser with a
+   one-time 10-minute connect ticket — no cookies needed there.
+3. Done. Niva creates a "Niva Media" folder in THAT account's Drive and can
+   only see files it created itself (`drive.file` scope). The login is stored
+   AES-GCM-encrypted in D1 under the account's own key.
 
-Revoke any time at <https://myaccount.google.com/permissions>. If `JWT_SECRET`
-is ever rotated, reconnect once (the stored login is encrypted with it).
+Streaming (`/stream/*`) and runner uploads automatically use the Drive of
+the account that owns each file. Media downloaded **before** v17 lives in the
+first account's Drive and keeps working (the legacy login is inherited by
+that account only). **Disconnect** any time in Settings — files stay in the
+Drive; reconnect to stream them again. Revoke the grant itself at
+<https://myaccount.google.com/permissions>. If `JWT_SECRET` is ever rotated,
+reconnect once (the stored login is encrypted with it).
+
+### Runner one-liners (acquire.yml / subtitle.yml)
+
+The Worker dispatches jobs with `client_payload` that includes, when the
+pick was a single episode file inside a season pack (v17):
+
+- `fileIndex` — the aria2c **1-based** `--select-file` index in that torrent,
+- `fileName` — the episode's file name (display + sanity check).
+
+**Already wired into `acquire.yml`** — the torrent download step applies
+`--select-file` when `fileIndex` is present, so ONLY that episode downloads,
+and the probe step parses season/episode (and HDR tags) from `fileName`
+(a season pack's release name carries no episode marker). If you maintain a
+custom runner, the equivalent one-liner:
+
+```yaml
+- name: Download (torrent)
+  run: |
+    SELECT=""
+    if [ "${{ github.event.client_payload.fileIndex }}" != "" ]; then
+      SELECT="--select-file=${{ github.event.client_payload.fileIndex }}"
+    fi
+    aria2c "$MAGNET" --seed-time=0 $SELECT
+```
+
+And ask for the job owner's Drive session (per-user storage) instead of the
+title-only form:
+
+```bash
+curl -X POST "$WORKER/internal/drive-session" \
+  -H "x-niva-signature: $SIG" \
+  -d '{"ts": <now>, "jobId": "'"$JOB_ID"'"}'
+```
+
+`jobId` resolves to the acquiring user's Drive (`titleId` still works for
+subtitle re-runs — it resolves to the account that already holds the
+title's files).
 
 Each `wrangler secret put` redeploys the Worker version automatically — no extra
 step needed.
@@ -108,8 +154,8 @@ curl https://<your-worker>.workers.dev/healthz     # {"status":"ok",...}
 Open the URL and **create your account** (username + password). The first
 account that signs in is the library owner; open sign-up for other household
 members with `ALLOW_SIGNUP="true"` (`.env.deploy` → re-run `npm run go`).
-Then press **Connect to Google** and allow access — media is now ready to
-flow into your Drive.
+Then each account presses **Connect to Google** in Settings and allows access
+— that account's media now flows into ITS Drive.
 
 ## 4. Job runners (acquire + subtitles)
 

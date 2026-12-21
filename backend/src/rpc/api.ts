@@ -13,7 +13,9 @@ import {
   unary,
 } from "./connect";
 import { searchAllSources, type MergedResult } from "../adapters";
-import { filterEpisodeResults, splitQueryEpisode } from "../adapters/episodes";
+import { filterEpisodeResults, splitQueryEpisode, type EpisodeWant } from "../adapters/episodes";
+import { findEpisodeInPackFiles, getPackFileList } from "../adapters/filelist";
+import type { FilteredRow } from "../adapters/episodes";
 import type { SearchOpts } from "../adapters/types";
 import { dispatchJob } from "../jobs/pipeline";
 import { signStreamToken } from "../stream";
@@ -352,7 +354,13 @@ function registerApiRoutes(): void {
     };
 
     const merged: MergedResult[] = await searchAllSources(c.env, query, opts, c.execCtx).catch(() => []);
-    const toRelease = (m: MergedResult & { match?: string; label?: string }) => ({
+    type OutRow = MergedResult & {
+      match?: string;
+      label?: string;
+      fileName?: string;
+      fileIndex?: number;
+    };
+    const toRelease = (m: OutRow) => ({
       releaseName: m.releaseName,
       source: m.sources.join("+"),
       sizeBytes: m.sizeBytes,
@@ -362,6 +370,10 @@ function registerApiRoutes(): void {
       score: m.score,
       reasons: m.reasons,
       ...(m.match ? { season: m.season ?? 0, episode: m.episode ?? 0, match: m.match } : {}),
+      // v17: when this entry pins ONE file inside a folder torrent, ship the
+      // file name + its aria2c 1-based --select-file index so StartJob can
+      // tell the runner to fetch ONLY that episode.
+      ...(m.fileName ? { fileName: m.fileName, fileIndex: m.fileIndex ?? 0 } : {}),
     });
 
     if (merged.length === 0) {
@@ -377,15 +389,81 @@ function registerApiRoutes(): void {
     }
 
     // Episode mode: strict smart filter — title-safe, pattern-parsed.
-    const { releases, packs } = filterEpisodeResults(merged, {
+    const want: EpisodeWant = {
       title: wantTitle || query,
       ...(season ? { season } : {}),
       ...(episode ? { episode } : {}),
       ...(airDate ? { airDate } : {}),
       ...(absolute ? { absolute } : {}),
-    });
+    };
+    const { releases, packs } = filterEpisodeResults(merged, want);
+
+    // v17 — OPEN THE PACKS: a season pack is a FOLDER torrent; fetch its
+    // inner file list (metainfo by infohash, D1-cached — immutable), keep
+    // the video files, and pin the clicked episode's exact FILE as a
+    // first-class release: the episode's own size, the aria2 file index,
+    // match="pack-file". Clicking an episode now yields everything about
+    // THAT episode, not the whole season. Bounded: top 4 packs, parallel,
+    // each fail-soft; results are deduped against exact single-episode
+    // releases and against each other.
+    const packDerived: OutRow[] = [];
+    if (packs.length > 0) {
+      const exactHashes = new Set(
+        releases.map((r) => r.row.infoHash).filter((h) => /^[a-f0-9]{40}$/.test(h)),
+      );
+      const seenFiles = new Set<string>();
+      const probes = await Promise.allSettled(
+        packs.slice(0, 4).map(async (p: FilteredRow<MergedResult>) => {
+          const hash = p.row.infoHash;
+          if (!/^[a-f0-9]{40}$/.test(hash) || exactHashes.has(hash)) return null;
+          const list = await getPackFileList(c.env, hash, c.execCtx).catch(() => null);
+          if (!list) return null;
+          const files = findEpisodeInPackFiles(list, want);
+          if (files.length === 0) return null;
+          return { p, list, files };
+        }),
+      );
+      for (const probe of probes) {
+        if (probe.status !== "fulfilled" || !probe.value) continue;
+        const { p, list, files } = probe.value;
+        for (const f of files) {
+          const key = `${p.row.infoHash}:${f.index}`;
+          if (seenFiles.has(key)) continue;
+          seenFiles.add(key);
+          packDerived.push({
+            ...p.row,
+            // The episode's own size — not the whole season's.
+            sizeBytes: f.sizeBytes > 0 ? f.sizeBytes : p.row.sizeBytes,
+            score: Math.min(1, p.row.score + 0.15), // a pack that IS the episode beats the raw pack
+            reasons: [
+              ...p.row.reasons,
+              `E${String(want.episode ?? 0).padStart(2, "0")} inside ${p.row.releaseName.slice(0, 48)}`,
+              `file ${f.index}/${list.totalFiles}`,
+            ],
+            season: want.season ?? p.season ?? 0,
+            episode: want.episode ?? null,
+            match: "pack-file",
+            label: f.name,
+            fileName: f.name,
+            fileIndex: f.index,
+          });
+        }
+      }
+      packDerived.sort((a, b) => b.score - a.score || b.seeders - a.seeders);
+    }
+
+    // Exact single-episode releases flattened to the same shape as the
+    // pack-derived rows (see OutRow).
+    const exactRows: OutRow[] = releases.map((r) => ({
+      ...r.row,
+      match: r.match,
+      label: r.label,
+      season: r.season,
+      episode: r.episode,
+    }));
+
     return {
-      releases: releases.slice(0, 25).map((r) => toRelease({ ...r.row, match: r.match })),
+      releases: [...packDerived, ...exactRows].slice(0, 25).map((r) => toRelease(r)),
       packs: packs.slice(0, 8).map((r) => toRelease({ ...r.row, match: "pack" })),
     };
   });
@@ -425,6 +503,25 @@ function registerApiRoutes(): void {
       if (!exists) throw new ConnectError("not_found", "title not found");
     }
 
+    // v17 — pack-file selection: when the user picked ONE episode file inside
+    // a folder torrent (match="pack-file" rows from SearchTitles), the client
+    // sends its aria2c 1-based index (+ name for display). The runner then
+    // downloads ONLY that file (aria2c --select-file), never the whole season.
+    // Validated hard: an out-of-range index or a traversing file name must
+    // never reach a runner command line.
+    let fileIndex = 0;
+    let fileName = "";
+    if (kind === "acquire") {
+      fileIndex = Math.trunc(getNum(c.body, "fileIndex", 0) || 0);
+      fileName = getStr(c.body, "fileName");
+      if (fileIndex < 0 || fileIndex > 99_999) {
+        throw new ConnectError("invalid_argument", "fileIndex out of range");
+      }
+      if (fileName && (/[\\/]/.test(fileName) || fileName.length > 255 || fileName.includes("\0"))) {
+        throw new ConnectError("invalid_argument", "fileName must be a plain file name");
+      }
+    }
+
     const now = Date.now();
     const id = uuid();
     const payload = {
@@ -435,6 +532,8 @@ function registerApiRoutes(): void {
       makeSubtitle,
       titleId,
       source,
+      ...(fileIndex > 0 ? { fileIndex } : {}),
+      ...(fileName ? { fileName } : {}),
     };
     await c.env.DB.prepare(
       "INSERT INTO jobs (id, user_id, kind, status, stage, progress, payload, result, error, title_id, release_name, created_at, updated_at) VALUES (?, ?, ?, 'queued', 'search', 0, ?, '{}', '', ?, ?, ?, ?)",

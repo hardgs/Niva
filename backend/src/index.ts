@@ -19,7 +19,7 @@ import "./rpc/api-catalog"; // registers the v10 IMDb-catalog RPCs
 import { handleJobsWs } from "./ws/hub";
 import { handleStream } from "./stream";
 import { handleInternalUpdate } from "./internal";
-import { beginDriveConnect, driveCallback, handleDriveSession, handleDriveStatus } from "./drive";
+import { beginDriveConnect, driveCallback, handleDriveSession, handleDriveStatus, handleDriveDisconnect } from "./drive";
 import { JobHub } from "./durable/job-hub";
 import { verifyJwt } from "./auth/jwt";
 
@@ -139,9 +139,14 @@ async function route(req: Request, env: Env, url: URL, execCtx: ExecutionContext
   if (path === "/api/drive" && method === "GET") return withCors(await handleDriveStatus(req, env));
 
   // ---- connected-services status + disconnect (Settings page) ------------
+  // v17: Drive is PER USER — every account connects/disconnects its own
+  // storage, exactly like the GitHub runner token.
   if (path === "/api/connect" && method === "GET") return withCors(await handleConnectStatus(req, env));
   if (path === "/api/connect/github/disconnect" && method === "POST") {
     return withCors(await handleGithubDisconnect(req, env));
+  }
+  if (path === "/api/connect/drive/disconnect" && method === "POST") {
+    return withCors(await handleDriveDisconnect(req, env));
   }
 
   // ---- session REST ----------------------------------------------------

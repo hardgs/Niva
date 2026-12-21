@@ -99,9 +99,11 @@ export async function handleStream(req: Request, env: Env, url: URL): Promise<Re
     return connectErrorResponse("unauthenticated", "invalid or expired stream token");
   }
 
-  const row = await env.DB.prepare("SELECT drive_id, size FROM drive_files WHERE title_id = ? AND file = ?")
+  // v17 per-user storage: stream through the Drive of the account that
+  // OWNS this file (drive_files.owner; NULL = pre-v17 row → library owner).
+  const row = await env.DB.prepare("SELECT drive_id, size, owner FROM drive_files WHERE title_id = ? AND file = ?")
     .bind(titleId, file)
-    .first<{ drive_id: string; size: number }>();
+    .first<{ drive_id: string; size: number; owner: string | null }>();
   if (!row) return connectErrorResponse("not_found", "file not found");
   const size = Number(row.size);
   // Files whose size the runner never reported (drive_files.size defaults 0)
@@ -139,7 +141,7 @@ export async function handleStream(req: Request, env: Env, url: URL): Promise<Re
 
   if (req.method === "HEAD") return new Response(null, { status, headers });
 
-  const upstream = await fetchDriveMedia(env, row.drive_id, range ?? undefined);
+  const upstream = await fetchDriveMedia(env, row.owner, row.drive_id, range ?? undefined);
   if (upstream.status === 404) return connectErrorResponse("not_found", "file was removed from Google Drive");
   if (upstream.status === 403 || upstream.status === 429) {
     return connectErrorResponse("resource_exhausted", "Google Drive rate limit or quota reached — try again later");

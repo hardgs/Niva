@@ -56,12 +56,12 @@ async function dumpTable(env: Env, table: string, limit = 5000): Promise<string[
 
 /** Runs the nightly backup. Returns the written file name + row count. */
 export async function runNightlyBackup(env: Env): Promise<{ name: string; rows: number; monthly: boolean } | null> {
-  const token = await getDriveAccessToken(env, { fresh: true }).catch(() => null);
+  const token = await getDriveAccessToken(env, null, { fresh: true }).catch(() => null);
   if (!token) {
     consoleLogLine({ level: "warn", msg: "backup skipped", reason: "drive not connected" });
     return null;
   }
-  const root = await ensureRootFolder(env, token);
+  const root = await ensureRootFolder(env, token, null);
   const folder = await ensureSubFolder(env, token, root, "Niva Backups");
 
   const lines: string[] = [];
@@ -107,9 +107,9 @@ export async function fetchBackupFile(env: Env, date: string): Promise<Response>
   if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
     return Response.json({ code: "invalid_argument", message: "date must be YYYY-MM-DD" }, { status: 400 });
   }
-  const token = await getDriveAccessToken(env, { fresh: true }).catch(() => null);
+  const token = await getDriveAccessToken(env, null, { fresh: true }).catch(() => null);
   if (!token) return Response.json({ code: "unavailable", message: "Google Drive is not connected" }, { status: 503 });
-  const root = await ensureRootFolder(env, token);
+  const root = await ensureRootFolder(env, token, null);
   const folder = await ensureSubFolder(env, token, root, "Niva Backups");
   const files = await listDriveFolder(token, folder);
   const hit = files.find((f) => f.name === `daily-${date}.jsonl` || f.name === `monthly-${date.slice(0, 7)}.jsonl`);

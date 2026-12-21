@@ -53,6 +53,10 @@ export function parseTorrentioStreams(streams: TorrentioStream[]): NormalizedRes
     // Detect on everything the entry gives us: the filename may miss codec or
     // tier hints that only the torrent title/badge carry.
     const detectable = `${releaseName} ${fullTitle} ${badge}`;
+    // v17: torrentio already knows WHICH FILE inside a (season-pack) torrent
+    // plays the requested episode (`fileIdx`, 0-based over the torrent's file
+    // list). Normalized to the aria2c 1-based --select-file index.
+    const fileIdx = Number.isFinite(s.fileIdx) ? Number(s.fileIdx) + 1 : undefined;
     out.push({
       releaseName,
       imdbId: "",
@@ -68,6 +72,7 @@ export function parseTorrentioStreams(streams: TorrentioStream[]): NormalizedRes
       infoHash,
       source: "torrentio",
       magnetOrUrl: magnetFromHash(infoHash, releaseName),
+      ...(fileIdx ? { fileIndex: fileIdx, fileName: releaseName } : {}),
     });
   }
   return out;

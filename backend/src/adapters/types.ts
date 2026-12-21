@@ -21,6 +21,14 @@ export interface NormalizedResult {
   infoHash: string;
   source: string; // "knaben" | "yts" | ... | "torlock" | "blackholebay" (see adapters/index.ts)
   magnetOrUrl: string;
+  /** v17 pack intelligence — set when the source knows WHICH FILE inside a
+   *  folder torrent carries the content: torrentio's `fileIdx` (+1) or a
+   *  file list scanned out of the metainfo (adapters/filelist.ts). The index
+   *  is ALWAYS aria2c `--select-file` (1-based over ALL files, metainfo
+   *  order) so StartJob can forward it to the runner unchanged. */
+  fileIndex?: number;
+  /** The inner file name that matches the wanted episode ("Show S01E05.mkv"). */
+  fileName?: string;
   retentionDays?: number; // newznab only
   category?: string;       // display-only source category (nyaa)
 }

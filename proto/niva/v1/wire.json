@@ -257,6 +257,16 @@
         "n": 15,
         "k": "match",
         "t": "string"
+      },
+      {
+        "n": 16,
+        "k": "fileIndex",
+        "t": "int32"
+      },
+      {
+        "n": 17,
+        "k": "fileName",
+        "t": "string"
       }
     ],
     "Title": [
@@ -1805,6 +1815,16 @@
       {
         "n": 8,
         "k": "source",
+        "t": "string"
+      },
+      {
+        "n": 9,
+        "k": "fileIndex",
+        "t": "int32"
+      },
+      {
+        "n": 10,
+        "k": "fileName",
         "t": "string"
       }
     ],

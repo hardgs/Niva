@@ -21,7 +21,7 @@ import type { Env } from "../env";
 import { json } from "../http";
 import { requireUser } from "./session";
 import { consumeConnectTicket, issueConnectTicket } from "./connect-tickets";
-import { sealSecret, isDriveAdmin } from "../drive";
+import { sealSecret, driveRefreshKey, legacyDriveOwnerId } from "../drive";
 import { kvGet, kvPut, kvDel } from "../lib/kv";
 
 const STATE_COOKIE = "niva_gh_state";
@@ -185,22 +185,29 @@ export async function handleConnectTicket(req: Request, env: Env, url: URL): Pro
 
 // ------------------------------------------------------------------ status
 
-/** GET /api/connect — Settings surface: which services this account has
- *  connected. Storage (Drive) is account-wide (the owner connects once);
- *  the GitHub runner token is strictly per account. v16: the drive block also
- *  reports `admin` so clients can hide the owner-only button for members
- *  instead of letting them click into a 403 page. */
+/** GET /api/connect — Settings surface: which services THIS account has
+ *  connected. v17: storage (Drive) is PER USER, exactly like the GitHub
+ *  runner token — every account connects and disconnects its own Drive.
+ *  `configured` tells the UI whether the server even has the OAuth client
+ *  credentials (.env.deploy → npm run go → worker secrets); without them
+ *  the Connect buttons can only ever bounce, so the UI explains instead. */
 export async function handleConnectStatus(req: Request, env: Env): Promise<Response> {
   const { user } = await requireUser(env, req);
-  const driveSealed = await env.DB.prepare("SELECT value FROM kv WHERE key = ?")
-    .bind("drive_refresh_token")
-    .first<{ value: string }>();
+  const driveConfigured = !!(env.GOOGLE_CLIENT_ID && env.GOOGLE_CLIENT_SECRET);
+  let driveConnected = (await kvGet<string>(env, driveRefreshKey(user.id))) !== null;
+  if (!driveConnected && (await legacyDriveOwnerId(env)) === user.id) {
+    // pre-v17 library: the flat `drive_refresh_token` key belongs to the
+    // first account — only that account reports it as its own connection.
+    driveConnected = (await kvGet<string>(env, "drive_refresh_token")) !== null;
+  }
   const gh = await kvGet<GithubRunnerSecret>(env, githubRunnerKey(user.id));
-  const driveAdmin = await isDriveAdmin(env, user);
+  const githubConfigured = !!env.GITHUB_CLIENT_ID;
   return json(
     {
-      drive: { connected: !!driveSealed?.value, admin: driveAdmin },
-      github: gh ? { connected: true, login: gh.login, last4: gh.last4, connectedAt: gh.connectedAt } : { connected: false },
+      drive: { connected: driveConnected, configured: driveConfigured },
+      github: gh
+        ? { connected: true, login: gh.login, last4: gh.last4, connectedAt: gh.connectedAt, configured: githubConfigured }
+        : { connected: false, configured: githubConfigured },
     },
     200,
     { "cache-control": "no-store" },
