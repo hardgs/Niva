@@ -19,7 +19,6 @@ import type { Env, UserRow } from "../env";
 import { ConnectError, json } from "../http";
 import { b64u, b64uDecode, cookie, dec, enc, hmacB64u, parseCookies, randomHex, timingSafeEq } from "../util";
 import { requireUser, requireUserAutoRefresh, refreshedCookieHeaders, type RotatedSession } from "../auth/session";
-import { consumeConnectTicket } from "../auth/connect-tickets";
 import { kvDel, kvGet, kvPut } from "../lib/kv";
 
 export const DRIVE_SCOPE = "https://www.googleapis.com/auth/drive.file";
@@ -123,10 +122,31 @@ async function resolveOwner(env: Env, owner: string | null | undefined): Promise
 /** Per-user access-token cache (v17: keyed by user id, never shared). */
 const tokenCache = new Map<string, { token: string; exp: number }>();
 
+/** The Google client that issued this account's refresh token: its own, else the server's. */
+async function googleClient(env: Env, userId: string): Promise<{ id: string; secret: string }> {
+  const sealed = await kvGet<string>(env, `drive_client:${userId}`);
+  if (sealed) return JSON.parse(await openSecret(env.JWT_SECRET, sealed));
+  return { id: env.GOOGLE_CLIENT_ID, secret: env.GOOGLE_CLIENT_SECRET };
+}
+
+const GAS_URL = /^https:\/\/script\.google\.com\/(a\/macros\/[\w.-]+|macros)\/s\/[\w-]+\/exec$/;
+
+/** Asks the user's own Apps Script for a Drive token and checks what Google says about it. */
+async function scriptToken(url: string): Promise<{ token: string; exp: number }> {
+  const fail = new ConnectError("unavailable", "Your Google script did not give Drive access. Check that it is deployed for “Anyone”, then save its URL again in Settings.");
+  const res = await fetch(url, { signal: AbortSignal.timeout(20_000) });
+  const data = (await res.json().catch(() => ({}))) as { access_token?: string };
+  if (!data.access_token) throw fail;
+  const check = await fetch(`https://oauth2.googleapis.com/tokeninfo?access_token=${encodeURIComponent(data.access_token)}`);
+  const info = (await check.json().catch(() => ({}))) as { scope?: string; expires_in?: string };
+  if (!check.ok || !info.scope?.split(" ").includes(DRIVE_SCOPE)) throw fail;
+  return { token: data.access_token, exp: Date.now() + Number(info.expires_in ?? 0) * 1000 };
+}
+
 export async function getDriveAccessToken(env: Env, owner?: string | null, opts: { fresh?: boolean } = {}): Promise<string> {
   const userId = await resolveOwner(env, owner);
   if (!userId) {
-    throw new ConnectError("unavailable", "Google Drive is not connected — open Settings and press Connect to Google");
+    throw new ConnectError("unavailable", "Google Drive is not connected — open Settings and paste your Apps Script URL");
   }
   if (!opts.fresh) {
     const hit = tokenCache.get(userId);
@@ -138,7 +158,7 @@ export async function getDriveAccessToken(env: Env, owner?: string | null, opts:
     // fall back to the legacy flat key ONLY for the account that owns it
     (userId === (await legacyDriveOwnerId(env)) ? await kvGet<string>(env, KV_REFRESH) : null);
   if (!sealed) {
-    throw new ConnectError("unavailable", "Google Drive is not connected for this account — open Settings and press Connect to Google");
+    throw new ConnectError("unavailable", "Google Drive is not connected for this account — open Settings and paste your Apps Script URL");
   }
   let refresh: string;
   try {
@@ -147,12 +167,19 @@ export async function getDriveAccessToken(env: Env, owner?: string | null, opts:
     throw new ConnectError("unavailable", "stored Drive credentials cannot be decrypted (JWT_SECRET changed?) — reconnect in Settings");
   }
 
+  if (refresh.startsWith("https://script.google.com/")) {
+    const fromScript = await scriptToken(refresh);
+    tokenCache.set(userId, fromScript);
+    return fromScript.token;
+  }
+
+  const client = await googleClient(env, userId);
   const res = await fetch(TOKEN_URL, {
     method: "POST",
     headers: { "content-type": "application/x-www-form-urlencoded" },
     body: new URLSearchParams({
-      client_id: env.GOOGLE_CLIENT_ID,
-      client_secret: env.GOOGLE_CLIENT_SECRET,
+      client_id: client.id,
+      client_secret: client.secret,
       refresh_token: refresh,
       grant_type: "refresh_token",
     }),
@@ -198,7 +225,11 @@ export async function ensureRootFolder(env: Env, token: string, owner?: string |
   }
   if (known) {
     const r = await driveJson<{ id?: string; trashed?: boolean }>(token, `/files/${encodeURIComponent(known)}?fields=id,trashed`);
-    if (r.status === 200 && !r.data.trashed) return known;
+    if (r.status === 200 && !r.data.trashed) {
+      // The runner lists inside this folder, so prove that works too.
+      const probe = await driveJson(token, `/files?q=${encodeURIComponent(`'${known}' in parents`)}&pageSize=1&fields=files(id)`);
+      if (probe.status !== 404) return known;
+    }
   }
   const created = await driveJson<{ id?: string }>(token, "/files?fields=id", {
     method: "POST",
@@ -313,155 +344,6 @@ export async function fetchDriveMedia(
 
 // ------------------------------------------------------------------ OAuth connect
 
-function page(status: number, title: string, body: string): Response {
-  const html = `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${title}</title>
-<style>body{font:16px system-ui;background:#0b0f19;color:#e7ecf5;display:grid;place-items:center;min-height:100vh;margin:0}
-main{max-width:30rem;padding:2rem}a{color:#6c8cff}</style><main><h1>${title}</h1><p>${body}</p><p><a href="/">← Back to Niva</a></p></main>`;
-  return new Response(html, {
-    status,
-    headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" },
-  });
-}
-
-/** Attach the re-armed session cookies when the route rotated the session
- *  (v10: keeps the Drive connect flow alive across the 15-minute access-cookie
- *  window — the user can sit on Google's consent screen as long as they like). */
-function withRotatedCookies(res: Response, rotated: RotatedSession | null): Response {
-  if (!rotated) return res;
-  const out = new Headers(res.headers);
-  for (const c of refreshedCookieHeaders(rotated)) out.append("set-cookie", c);
-  return new Response(res.body, { status: res.status, headers: out });
-}
-
-/** v17: ANY signed-in account may connect its own Google Drive here — the
- *  old owner-only gate is gone (storage is per user). Signed-out browsers
- *  still bounce to #/auth so the connect survives in the web flow. */
-async function userOrPage(req: Request, env: Env, url: URL): Promise<{ user: UserRow; rotated: RotatedSession | null } | Response> {
-  // v16: NATIVE CONNECT TICKETS first. The desktop / Android apps open the
-  // OAuth page in the SYSTEM browser, which holds no Niva cookies — without
-  // this branch every owner pressing "Connect to Google" from the app was
-  // bounced straight back to the sign-in page. Tickets are single-use and
-  // service-bound (auth/connect-tickets.ts).
-  const ticket = url.searchParams.get("ticket") ?? "";
-  if (ticket) {
-    const user = await consumeConnectTicket(env, ticket, "drive");
-    if (!user) {
-      return page(
-        410,
-        "Ticket expired",
-        "Start the connection again from the Niva app — connect tickets are single-use and valid for 10 minutes.",
-      );
-    }
-    return { user, rotated: null };
-  }
-  let auth: Awaited<ReturnType<typeof requireUserAutoRefresh>>;
-  try {
-    auth = await requireUserAutoRefresh(env, req);
-  } catch {
-    // Not signed in (or the 30-day refresh cookie is gone too). The SPA's
-    // #/auth route shows the sign-in card — and once signed in, the PWA's
-    // Settings page offers the Drive connect button again. v19: `next`
-    // makes the SPA continue straight into the Drive connect after the
-    // sign-in instead of dumping the user on the home page.
-    return new Response(null, {
-      status: 302,
-      headers: { location: "/#/auth?error=sign_in_first&next=/auth/drive", "cache-control": "no-store" },
-    });
-  }
-  return { user: auth.user, rotated: auth.rotated };
-}
-
-export async function beginDriveConnect(req: Request, env: Env, url: URL): Promise<Response> {
-  const auth = await userOrPage(req, env, url);
-  if (auth instanceof Response) return auth;
-  if (!env.GOOGLE_CLIENT_ID || !env.GOOGLE_CLIENT_SECRET) {
-    return page(503, "Google OAuth not configured", "Set GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET first (see docs/DEPLOY.md).");
-  }
-  const state = randomHex(16);
-  const u = new URL("https://accounts.google.com/o/oauth2/v2/auth");
-  u.searchParams.set("client_id", env.GOOGLE_CLIENT_ID);
-  u.searchParams.set("redirect_uri", `${url.origin}/auth/drive/callback`);
-  u.searchParams.set("response_type", "code");
-  u.searchParams.set("scope", DRIVE_SCOPE);
-  u.searchParams.set("access_type", "offline");
-  u.searchParams.set("prompt", "consent");
-  u.searchParams.set("login_hint", auth.user.email);
-  u.searchParams.set("state", state);
-  const res = new Response(null, {
-    status: 302,
-    headers: {
-      location: u.toString(),
-      // v16: the state cookie now also carries the connecting user's id
-      // (`state.userId`, same pattern as the GitHub flow) so the callback
-      // survives a system-browser round trip where the user has no Niva
-      // session at all (native-app connect tickets).
-      "set-cookie": cookie(STATE_COOKIE, `${state}.${auth.user.id}`, { maxAge: 600, path: "/", httpOnly: true, secure: url.protocol === "https:", sameSite: "Lax" }),
-      "cache-control": "no-store",
-    },
-  });
-  return withRotatedCookies(res, auth.rotated);
-}
-
-export async function driveCallback(req: Request, env: Env, url: URL): Promise<Response> {
-  // v16: the callback identifies the user from the HttpOnly state cookie —
-  // exactly like the GitHub callback — so it works BOTH for web sessions and
-  // for the native-app ticket flow (where the system browser never had a
-  // session). The random state part is still compared with timingSafeEq and
-  // the cookie is single-flow, 10 minutes, HttpOnly.
-  const stateCookie = parseCookies(req)[STATE_COOKIE] ?? "";
-  const dotAt = stateCookie.lastIndexOf(".");
-  const expected = dotAt > 0 ? stateCookie.slice(0, dotAt) : "";
-  const userId = dotAt > 0 ? stateCookie.slice(dotAt + 1) : "";
-  const state = url.searchParams.get("state") ?? "";
-  const stateOk = !!expected && !!state && !!userId && timingSafeEq(expected, state);
-  if (!stateOk) {
-    return withRotatedCookies(page(400, "Connection failed", "State mismatch — start again from /auth/drive."), null);
-  }
-  const user = await env.DB.prepare("SELECT * FROM users WHERE id = ?").bind(userId).first<UserRow>();
-  if (!user) {
-    return withRotatedCookies(page(410, "Account gone", "This account no longer exists. Start again."), null);
-  }
-  const err = url.searchParams.get("error");
-  if (err) return withRotatedCookies(page(400, "Connection cancelled", `Google returned: ${err}`), null);
-  const code = url.searchParams.get("code");
-  if (!code) return withRotatedCookies(page(400, "Connection failed", "Missing authorization code."), null);
-
-  const res = await fetch(TOKEN_URL, {
-    method: "POST",
-    headers: { "content-type": "application/x-www-form-urlencoded" },
-    body: new URLSearchParams({
-      code,
-      client_id: env.GOOGLE_CLIENT_ID,
-      client_secret: env.GOOGLE_CLIENT_SECRET,
-      redirect_uri: `${url.origin}/auth/drive/callback`,
-      grant_type: "authorization_code",
-    }),
-  });
-  const data = (await res.json().catch(() => ({}))) as { access_token?: string; refresh_token?: string; scope?: string; error?: string };
-  if (!res.ok || !data.access_token) return withRotatedCookies(page(502, "Connection failed", `Google token exchange failed: ${data.error ?? res.status}`), null);
-  if (!data.scope?.includes(DRIVE_SCOPE)) {
-    return withRotatedCookies(page(400, "Permission missing", "The Drive permission was not granted. Start again and tick the Google Drive checkbox."), null);
-  }
-  if (!data.refresh_token) {
-    return withRotatedCookies(
-      page(
-        400,
-        "No refresh token",
-        'Google did not return a refresh token. Remove Niva at <a href="https://myaccount.google.com/permissions">myaccount.google.com/permissions</a> and connect again.',
-      ),
-      null,
-    );
-  }
-
-  // v17: the token is sealed under THIS account's key — one Drive per user,
-  // nothing shared. (The legacy flat key stays untouched for the library
-  // owner, so pre-v17 media keeps streaming.)
-  await kvPut(env, driveRefreshKey(user.id), await sealSecret(env.JWT_SECRET, data.refresh_token));
-  dropCachedDriveToken(user.id);
-  await ensureRootFolder(env, data.access_token, user.id);
-  return withRotatedCookies(page(200, "Google Drive connected ✓", 'Niva will store and stream YOUR media from the "Niva Media" folder in your own Drive. Back in Niva, reopen Settings to refresh the status.'), null);
-}
-
 export async function handleDriveStatus(req: Request, env: Env): Promise<Response> {
   const { user } = await requireUser(env, req);
   // This account's own connection: the per-user key, or the legacy flat key
@@ -499,6 +381,7 @@ export async function handleDriveDisconnect(req: Request, env: Env): Promise<Res
   const { user } = await requireUser(env, req);
   await kvDel(env, driveRefreshKey(user.id)).catch(() => {});
   await kvDel(env, driveFolderKey(user.id)).catch(() => {});
+  await kvDel(env, `drive_client:${user.id}`).catch(() => {});
   dropCachedDriveToken(user.id);
   return json({ ok: true }, 200, { "cache-control": "no-store" });
 }
@@ -558,4 +441,63 @@ export async function handleDriveSession(req: Request, env: Env): Promise<Respon
     if (e instanceof ConnectError) return json({ code: e.code, message: e.message }, 503);
     throw e;
   }
+}
+
+/** POST /api/connect/drive/token - paste the output of `rclone authorize`. */
+export async function handleDriveToken(req: Request, env: Env): Promise<Response> {
+  const { user } = await requireUser(env, req);
+  const b = (await req.json().catch(() => ({}))) as { token?: string; clientId?: string; clientSecret?: string };
+  const raw = String(b.token ?? "");
+  const bad = (message: string) => json({ code: "invalid_argument", message }, 400);
+  if (GAS_URL.test(raw.trim())) {
+    // The key is made once per account: the script remembers the first one it sees.
+    let key = await kvGet<string>(env, `gas_key:${user.id}`);
+    if (!key) {
+      key = randomHex(32);
+      await kvPut(env, `gas_key:${user.id}`, key);
+    }
+    const url = `${raw.trim()}?key=${key}`;
+    let got: { token: string };
+    try {
+      got = await scriptToken(url);
+    } catch (e) {
+      return bad(e instanceof Error ? e.message : "The script could not be reached");
+    }
+    await kvDel(env, driveFolderKey(user.id)).catch(() => {});
+    dropCachedDriveToken(user.id);
+    // Prove the Drive API works before showing "Connected".
+    try {
+      await ensureRootFolder(env, got.token, user.id);
+    } catch {
+      return bad("The script answered, but Drive refused it. Paste both files again (Drive service enabled), then deploy a new version.");
+    }
+    await kvPut(env, driveRefreshKey(user.id), await sealSecret(env.JWT_SECRET, url));
+    return json({ ok: true });
+  }
+  // Accepts the whole rclone JSON (even with its surrounding arrows) or a bare refresh token.
+  const refresh = /"refresh_token"\s*:\s*"([^"]+)"/.exec(raw)?.[1] ?? raw.trim();
+  if (!refresh || /\s|\{/.test(refresh)) return bad("No refresh token found in what you pasted");
+  const id = String(b.clientId ?? "").trim();
+  const secret = String(b.clientSecret ?? "").trim();
+  const client = id && secret ? { id, secret } : { id: env.GOOGLE_CLIENT_ID, secret: env.GOOGLE_CLIENT_SECRET };
+  if (!client.id || !client.secret) return bad("Enter your Google client ID and client secret");
+  const res = await fetch(TOKEN_URL, {
+    method: "POST",
+    headers: { "content-type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({
+      client_id: client.id,
+      client_secret: client.secret,
+      refresh_token: refresh,
+      grant_type: "refresh_token",
+    }),
+  });
+  const data = (await res.json().catch(() => ({}))) as { access_token?: string; scope?: string; error?: string };
+  if (!res.ok || !data.access_token) return bad(`Google rejected the token (${data.error ?? res.status}). Create it with the same client ID and secret.`);
+  if (!data.scope?.includes(DRIVE_SCOPE)) return bad("The token is missing the drive.file permission");
+  await kvPut(env, driveRefreshKey(user.id), await sealSecret(env.JWT_SECRET, refresh));
+  if (id && secret) await kvPut(env, `drive_client:${user.id}`, await sealSecret(env.JWT_SECRET, JSON.stringify(client)));
+  else await kvDel(env, `drive_client:${user.id}`).catch(() => {});
+  dropCachedDriveToken(user.id);
+  await ensureRootFolder(env, data.access_token, user.id);
+  return json({ ok: true });
 }

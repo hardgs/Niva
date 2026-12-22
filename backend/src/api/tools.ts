@@ -21,7 +21,7 @@ export async function handleJobsFallback(req: Request, env: Env, url: URL): Prom
   const { user } = await requireUser(env, req);
   const since = Number(url.searchParams.get("since")) || 0;
   const rows = await env.DB.prepare(
-    "SELECT id, user_id, kind, status, stage, progress, detail, error, title_id, release_name, created_at, updated_at FROM jobs WHERE user_id = ? AND (? = 0 OR updated_at > ?) ORDER BY updated_at DESC LIMIT 100",
+    "SELECT id, user_id, kind, status, stage, progress, detail, error, title_id, release_name, payload, created_at, updated_at FROM jobs WHERE user_id = ? AND (? = 0 OR updated_at > ?) ORDER BY updated_at DESC LIMIT 100",
   )
     .bind(user.id, since, since)
     .all();

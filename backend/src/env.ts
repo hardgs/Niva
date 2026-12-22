@@ -46,6 +46,7 @@ export interface Env {
   DEFAULT_DOWNLOAD_QUOTA_BYTES?: string;
 
   // Vars
+  gas_template_id?: string; // optional: Apps Script project users can copy
   github_repo: string; // owner/name — where acquire/subtitle workflows run
 }
 

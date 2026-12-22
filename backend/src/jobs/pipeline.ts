@@ -9,7 +9,8 @@
 // official page — nobody hand-makes a PAT.
 
 import type { Env } from "../env";
-import { getGithubRunnerToken } from "../auth/providers";
+import { jobLog } from "./log";
+import { getGithubRunnerToken, getGithubRunnerRepo } from "../auth/providers";
 
 export interface DispatchJob {
   id: string;
@@ -18,7 +19,8 @@ export interface DispatchJob {
 }
 
 async function markError(env: Env, jobId: string, message: string): Promise<void> {
-  await env.DB.prepare("UPDATE jobs SET error = ?, updated_at = ? WHERE id = ?")
+  await jobLog(env, jobId, `error: ${message}`);
+  await env.DB.prepare("UPDATE jobs SET status = 'failed', error = ?, updated_at = ? WHERE id = ?")
     .bind(message.slice(0, 500), Date.now(), jobId)
     .run();
 }
@@ -38,12 +40,11 @@ async function runnerToken(env: Env, jobId: string): Promise<string | null> {
 
 export async function dispatchJob(env: Env, job: DispatchJob): Promise<void> {
   try {
-    if (!env.github_repo || env.github_repo.includes("your-org/")) {
-      await markError(
-        env,
-        job.id,
-        "runner not configured: set the github_repo var, press Connect to GitHub in Settings (or set the GHA_TOKEN secret), then re-run the job",
-      );
+    const owner = await env.DB.prepare("SELECT user_id FROM jobs WHERE id = ?").bind(job.id).first<{ user_id: string }>();
+    const own = owner?.user_id ? await getGithubRunnerRepo(env, owner.user_id).catch(() => null) : null;
+    const repo = own || env.github_repo;
+    if (!repo || repo.includes("your-org/")) {
+      await markError(env, job.id, "runner not configured: add your GitHub token and repository in Settings, then re-run the job");
       return;
     }
     const token = await runnerToken(env, job.id);
@@ -59,7 +60,7 @@ export async function dispatchJob(env: Env, job: DispatchJob): Promise<void> {
     const payload = JSON.parse(job.payload) as Record<string, unknown>;
     const eventType = job.kind === "subtitle" ? "niva-subtitle" : "niva-acquire";
 
-    const res = await fetch(`https://api.github.com/repos/${env.github_repo}/dispatches`, {
+    const res = await fetch(`https://api.github.com/repos/${repo}/dispatches`, {
       method: "POST",
       headers: {
         authorization: `Bearer ${token}`,
@@ -69,11 +70,12 @@ export async function dispatchJob(env: Env, job: DispatchJob): Promise<void> {
       },
       body: JSON.stringify({
         event_type: eventType,
-        client_payload: { jobId: job.id, kind: job.kind, ...payload },
+        client_payload: { jobId: job.id, ...payload }, // GitHub max: 10 keys
       }),
       signal: AbortSignal.timeout(15_000),
     });
 
+    if (res.ok) await jobLog(env, job.id, `sent to GitHub Actions: ${repo}`);
     if (!res.ok) {
       const text = await res.text().catch(() => "");
       const hint = res.status === 401 ? " — the GitHub connection expired, press Connect to GitHub again in Settings" : "";

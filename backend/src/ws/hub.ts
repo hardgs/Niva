@@ -62,7 +62,7 @@ export async function handleJobsWs(req: Request, env: Env, execCtx: ExecutionCon
       server.send(JSON.stringify({ type: "hello", userId: payload.sub, t: Date.now() }));
       while (!closed && Date.now() - startedAt < MAX_LIFETIME_MS) {
         const res = await env.DB.prepare(
-          "SELECT id, user_id, kind, status, stage, progress, detail, error, title_id, release_name, created_at, updated_at FROM jobs WHERE user_id = ? ORDER BY updated_at DESC LIMIT 100",
+          "SELECT id, user_id, kind, status, stage, progress, detail, error, title_id, release_name, payload, created_at, updated_at FROM jobs WHERE user_id = ? ORDER BY updated_at DESC LIMIT 100",
         )
           .bind(payload.sub)
           .all();

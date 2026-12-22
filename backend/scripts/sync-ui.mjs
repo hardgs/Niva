@@ -15,6 +15,7 @@
 // bundle these files by copy at build time and override where native wins
 // (Android playback is ExoPlayer via the NivaAndroid bridge; desktop playback
 // hands off to local mpv with a webview <video> fallback). Zero dependencies.
+import "./gen-runner.mjs";
 import { cpSync, mkdirSync, rmSync } from "node:fs";
 
 const src = new URL("../../ui/public/", import.meta.url);

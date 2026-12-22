@@ -50,7 +50,7 @@ class SubFolderTest(unittest.TestCase):
         sess = self._session()
         captured = {}
 
-        def fake_open(req):
+        def fake_open(req, **_):
             captured["url"] = req.full_url
             return _FakeResp(['{"files": []}'])
 

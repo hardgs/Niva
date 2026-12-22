@@ -48,7 +48,7 @@ export class JobHub implements DurableObject {
    *  client sees JOB_STATUS_* names and camelCase keys. */
   private async snapshotJobs(): Promise<Record<string, unknown>[]> {
     const res = await this.env.DB.prepare(
-      "SELECT id, user_id, kind, status, stage, progress, detail, error, title_id, release_name, created_at, updated_at FROM jobs WHERE user_id = ? ORDER BY updated_at DESC LIMIT 100",
+      "SELECT id, user_id, kind, status, stage, progress, detail, error, title_id, release_name, payload, created_at, updated_at FROM jobs WHERE user_id = ? ORDER BY updated_at DESC LIMIT 100",
     )
       .bind(this.userId())
       .all<JobRow>();

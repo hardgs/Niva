@@ -1574,6 +1574,9 @@
     document.body.append(overlay);
     closeBtn.focus();
 
+    var subOpt = h("input", { type: "checkbox" });
+    card.append(h("label", { class: "checkline" }, subOpt, "AI subtitles (transcribe + translate)"));
+
     function startJob(r) {
       return rpc("StartJob", {
         kind: "acquire",
@@ -1581,7 +1584,7 @@
         releaseName: r.releaseName,
         titleName: opts.title,
         year: opts.year || 0,
-        makeSubtitle: true,
+        makeSubtitle: subOpt.checked,
         // v17 pack-file picks: only the pinned episode file inside the folder
         // torrent downloads (aria2c --select-file on the runner).
         ...(r.fileIndex ? { fileIndex: r.fileIndex, fileName: r.fileName || "" } : {}),
@@ -2484,6 +2487,17 @@
         r.file && r.file !== file ? btn(t("play_this_cut"), "play", {
           class: "btn btn-ghost btn-small",
           onclick: function () { location.hash = "#/watch/" + titleId + "?file=" + encodeURIComponent(r.file); },
+        }) : null,
+        r.file && !r.hasSubtitle ? btn("Make subtitles", "cc", {
+          class: "btn btn-ghost btn-small",
+          onclick: async function () {
+            try {
+              await rpc("StartJob", { kind: "subtitle", titleId: titleId, releaseName: r.releaseName });
+              location.hash = "#/jobs";
+            } catch (err) {
+              toast(err.message || "could not start the job", "error");
+            }
+          },
         }) : null));
     });
 
@@ -2908,7 +2922,7 @@
 
     var nameInput = h("input", { type: "text", value: nameOnly, "data-role": "name", "aria-label": "Title name" });
     var yearInput = h("input", { type: "number", value: year || "", min: "1900", max: "2100", "aria-label": "Year" });
-    var subCheck = h("input", { type: "checkbox", checked: true });
+    var subCheck = h("input", { type: "checkbox" });
     var status = h("span", { class: "muted small", role: "status" });
 
     var start = btn("Start job", "bolt", {
@@ -3551,18 +3565,22 @@
     connectJobsWs(renderJobRows);
   }
 
-  var JOB_STAGES = ["search", "acquire", "transcribe", "translate", "sync", "mirror", "finalize"];
   var JOB_STAGE_FRIENDLY = {
-    search: "Finding the best release", acquire: "Downloading", transcribe: "Transcribing audio",
-    translate: "Translating subtitles", sync: "Syncing", mirror: "Mirroring", finalize: "Finishing up",
+    acquire: "Downloading", transcribe: "Transcribing audio", translate: "Translating subtitles",
+    mirror: "Uploading to Drive", finalize: "Finishing up",
   };
+  function jobStages(j) {
+    if (j.kind === "subtitle") return ["transcribe", "finalize"];
+    return j.makeSubtitle ? ["acquire", "transcribe", "mirror", "finalize"] : ["acquire", "mirror", "finalize"];
+  }
   /** 7-stage pipeline strip: stages before the current one are done. */
   function pipelineStrip(j) {
     var cur = shortStage(j.stage);
-    var curIdx = JOB_STAGES.indexOf(cur);
+    var stages = jobStages(j);
+    var curIdx = stages.indexOf(cur);
     var failed = shortStatus(j.status) === "failed";
     var strip = h("div", { class: "pipeline", role: "list", "aria-label": "Pipeline stages" });
-    JOB_STAGES.forEach(function (stg, i) {
+    stages.forEach(function (stg, i) {
       var cls = "stage";
       if (failed && i === curIdx) cls += " failed";
       else if (i < curIdx || (shortStatus(j.status) === "done")) cls += " done";
@@ -3595,6 +3613,7 @@
           try {
             await rpc("CancelJob", { id: j.id });
             toast("Job cancelled", "ok");
+            state.jobs = (await rpc("ListJobs", { limit: 100 })).jobs || [];
             if (rerender) rerender();
           } catch (err) {
             toast(err.message || "cancel failed", "error");
@@ -3602,6 +3621,60 @@
         },
       }));
     }
+
+    var st = shortStatus(j.status);
+    if (st === "failed" || st === "cancelled") {
+      actions.append(btn("Retry", "refresh", {
+        class: "btn btn-ghost",
+        onclick: async function () {
+          try {
+            await rpc("RetryJob", { id: j.id });
+            toast("Job restarted", "ok");
+            var data = await rpc("ListJobs", { limit: 100 });
+            state.jobs = data.jobs || [];
+            if (rerender) rerender();
+          } catch (err) {
+            toast(err.message || "retry failed", "error");
+          }
+        },
+      }));
+    }
+
+    actions.append(btn("Delete", "close", {
+      class: "btn btn-danger",
+      onclick: async function () {
+        if (!window.confirm("Delete this job and its logs? Files in Drive stay.")) return;
+        try {
+          await rpc("DeleteJob", { id: j.id });
+          state.jobs = (await rpc("ListJobs", { limit: 100 })).jobs || [];
+          if (rerender) rerender();
+        } catch (err) {
+          toast(err.message || "delete failed", "error");
+        }
+      },
+    }));
+
+    state.jobLogs = state.jobLogs || {};
+    if (state.jobLogs[j.id] != null) {
+      main0.append(h("pre", { class: "small", style: "white-space:pre-wrap;overflow-wrap:anywhere;max-height:16rem;overflow:auto" }, state.jobLogs[j.id]));
+    }
+    actions.append(btn(state.jobLogs[j.id] != null ? "Hide logs" : "Logs", "check", {
+      class: "btn btn-ghost",
+      onclick: async function () {
+        try {
+          if (state.jobLogs[j.id] != null) delete state.jobLogs[j.id];
+          else {
+            var res = await rpc("GetJobLogs", { id: j.id });
+            state.jobLogs[j.id] = (res.logs || []).map(function (l) {
+              return new Date(l.ts).toLocaleString() + "  " + l.message;
+            }).join("\n") || "No log entries yet.";
+          }
+          if (rerender) rerender();
+        } catch (err) {
+          toast(err.message || "could not load logs", "error");
+        }
+      },
+    }));
 
     return h("div", { class: "row-item" }, main0, actions);
   }
@@ -4144,13 +4217,13 @@
       h("div", { class: "field" }, h("label", null, "Active profile"), profileSelect),
     );
 
+    var adminCard = null;
     if (isAdminUser()) {
-      content.append(h("div", { class: "card", style: "margin-bottom:1rem" },
+      adminCard = h("div", { class: "card", style: "margin-bottom:1rem" },
         h("h2", null, "Admin"),
         h("p", { class: "muted small" }, "You are the library admin: users, storage, jobs and reports live in the dashboard."),
-        h("a", { class: "btn btn-primary btn-small", href: "#/admin" }, "Open admin dashboard")));
+        h("a", { class: "btn btn-primary btn-small", href: "#/admin" }, "Open admin dashboard"));
     }
-    content.append(keysCard(), cleanupCard());
 
     // ---- connected services (Connect to Google / Connect to GitHub) ------
     // Platform sign-in is username + password; Google and GitHub are services
@@ -4158,10 +4231,88 @@
     // hand-made tokens. Drive = media storage; GitHub = job runners.
     var servicesCard = h("div", { class: "card", style: "margin-bottom:1rem" },
       h("h2", null, t("services", "Connected services")),
-      h("p", { class: "muted small" }, "One click on the provider's official page. Every account connects its own services — no hand-made tokens."));
+      h("p", { class: "muted small" }, "Drive: deploy your Apps Script and paste its URL. GitHub: paste a token."));
     var driveSvc = h("p", { class: "svc-status muted" }, "Checking Google Drive…");
     var ghSvc = h("p", { class: "svc-status muted" }, "Checking GitHub…");
-    servicesCard.append(driveSvc, ghSvc);
+    function ext(label, url) {
+      return h("p", null, h("a", { href: url, target: "_blank", rel: "noopener", class: "btn btn-ghost btn-small",
+        onclick: function (ev) { if (TAURI) { ev.preventDefault(); TAURI.invoke("open_in_browser", { url: url }); } } }, label));
+    }
+    var GAS_FILES = {
+      "Code.gs": [
+        "function doGet(e) {",
+        "  var store = PropertiesService.getScriptProperties();",
+        "  var key = (e && e.parameter.key) || '';",
+        "  var saved = store.getProperty('key');",
+        "  if (!saved && key.length >= 32) { store.setProperty('key', key); saved = key; }",
+        "  var out = saved && key === saved ? { access_token: ScriptApp.getOAuthToken() } : { error: 'wrong key' };",
+        "  return ContentService.createTextOutput(JSON.stringify(out)).setMimeType(ContentService.MimeType.JSON);",
+        "}",
+      ].join("\n"),
+      "appsscript.json": JSON.stringify({
+        runtimeVersion: "V8",
+        oauthScopes: ["https://www.googleapis.com/auth/drive.file"],
+        dependencies: { enabledAdvancedServices: [{ userSymbol: "Drive", serviceId: "drive", version: "v3" }] },
+        webapp: { executeAs: "USER_DEPLOYING", access: "ANYONE_ANONYMOUS" },
+      }, null, 2),
+    };
+    function copyFile(name) {
+      return btn("Copy " + name, "check", { class: "btn btn-ghost btn-small", onclick: function () {
+        navigator.clipboard.writeText(GAS_FILES[name]).then(function () { toast(name + " copied", "ok"); })
+          .catch(function () { toast("Copy failed", "error"); });
+      } });
+    }
+    var gasInstall = h("div", null,
+      h("div", null, ext("Open a new script", "https://script.new")),
+      h("p", null, "In Project Settings, tick “Show appsscript.json”. Replace the contents of both files:"),
+      copyFile("appsscript.json"), " ", copyFile("Code.gs"));
+    function tokenForm(title, steps, fields, path) {
+      var inputs = fields.map(function (f) {
+        return h("input", { type: f[2], autocomplete: "off", placeholder: f[1], "aria-label": f[1] });
+      });
+      return h("details", null, h("summary", null, title),
+        h("ol", { style: "padding-left:1.2rem;overflow-wrap:anywhere" }, steps.map(function (st) {
+          return h("li", { style: "margin:.6rem 0" }, st[0], st[1] ? h("div", null, ext(st[1], st[2])) : null);
+        })),
+        inputs.map(function (i) { return h("div", { class: "field" }, i); }),
+        btn("Save", "check", { class: "btn btn-primary btn-small", onclick: function () {
+          var body = {};
+          fields.forEach(function (f, n) { body[f[0]] = inputs[n].value.trim(); });
+          restJson(path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) })
+            .then(function () { toast("Saved and verified", "ok"); renderSettings(); })
+            .catch(function (e) { toast(e.message, "error"); });
+        } }));
+    }
+    function repoSetup() {
+      var out = h("pre", { class: "small", style: "white-space:pre-wrap;overflow-wrap:anywhere" });
+      return h("div", null, btn("Set up repository", "bolt", { class: "btn btn-primary btn-small", onclick: function () {
+        out.textContent = "Setting up…";
+        restJson("/api/connect/github/setup", { method: "POST" })
+          .then(function (r) { out.textContent = r.log.join("\n"); })
+          .catch(function (e) { out.textContent = e.message; });
+      } }), out);
+    }
+    var serverGuide = isAdminUser() ? h("details", null, h("summary", null, "Admin: one-time server setup"),
+      h("ol", { style: "padding-left:1.2rem;overflow-wrap:anywhere" },
+        h("li", null, "In your GitHub repository: Settings → Actions → General → Allow all actions → Save."),
+        h("li", null, "Settings → Secrets and variables → Actions: add NIVA_WORKER_URL (this site’s address) and INTERNAL_HMAC_SECRET (a long random password)."),
+        h("li", null, "Actions tab → deploy workflow → Run workflow."),
+        h("li", null, "Optional, for one-tap install: make the script once, share it as “Anyone with the link: Viewer”, and put its Script ID in gas_template_id in backend/wrangler.jsonc.", copyFile("appsscript.json"), " ", copyFile("Code.gs")))) : null;
+    servicesCard.append(serverGuide || "", driveSvc,
+      tokenForm("Connect Google Drive (Apps Script)",
+        [[gasInstall],
+         ["Tap Deploy → New deployment → type “Web app”. Execute as: Me. Who has access: Anyone. Tap Deploy."],
+         ["Tap Authorize access and choose your Google account. If Google warns about the app, tap Advanced and continue: it is your own script."],
+         ["Copy the Web app URL (it ends in /exec), paste it below and tap Save. On a phone, turn on “Desktop site” if buttons are missing."]],
+        [["token", "Web app URL", "password"]], "/api/connect/drive/token"),
+      ghSvc,
+      repoSetup(),
+      tokenForm("How to get your GitHub token",
+        [["Open the token page. The name and permission are already filled in.", "Create GitHub token", "https://github.com/settings/personal-access-tokens/new?name=Niva&description=Niva+job+runner&expires_in=90&contents=write&workflows=write&secrets=write&actions=write"],
+         ["Choose “Only select repositories” and pick your Niva repository. Contents, Workflows, Secrets and Actions must be “Read and write”."],
+         ["Tap Generate token and copy it. It lasts 90 days."],
+         ["Paste it below with owner/repository and tap Save."]],
+        [["token", "GitHub token", "password"], ["repo", "owner/repository", "text"]], "/api/connect/github/token"));
     restJson("/api/connect").then(function (c) {
       // v17: PER-USER services - every account connects AND disconnects its own
       // Google Drive (storage) and GitHub (runners). Buttons go through
@@ -4186,16 +4337,15 @@
                       .catch(function (e) { toast(e.message, "error"); });
                   },
                 }))
-            : dConfigured
-              ? btn("Connect to Google", "cloud", { class: "btn btn-primary btn-small", onclick: function () { connectService("drive"); } })
-              : h("span", { class: "muted small" }, t("svc_not_configured", "Server has no Google OAuth keys yet - put GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET in .env.deploy and run npm run go"))));
+            : h("span", { class: "muted small" }, "Not connected")));
+      if (c.drive && c.drive.templateId) gasInstall.replaceChildren(ext("Copy the Niva script", "https://script.google.com/d/" + encodeURIComponent(c.drive.templateId) + "/copy"));
       var gConfigured = !c.github || c.github.configured !== false;
       ghSvc.replaceChildren(
         h("div", { class: "svc-row" },
           h("span", { class: "svc-name" }, window.icon ? window.icon("github") : null, " GitHub - download & subtitle runners"),
           c.github && c.github.connected
             ? h("span", { class: "svc-linked" },
-                chip("Connected @" + (c.github.login || "github") + " ..." + (c.github.last4 || ""), "ok", "check"),
+                chip("Connected @" + (c.github.repo || c.github.login || "github") + " ..." + (c.github.last4 || ""), "ok", "check"),
                 btn(t("disconnect"), "close", {
                   class: "btn btn-danger btn-small",
                   onclick: function () {
@@ -4204,9 +4354,7 @@
                       .catch(function (e) { toast(e.message, "error"); });
                   },
                 }))
-            : gConfigured
-              ? btn("Connect to GitHub", "github", { class: "btn btn-primary btn-small", onclick: function () { connectService("github"); } })
-              : h("span", { class: "muted small" }, t("gh_not_configured", "Server has no GitHub OAuth keys yet - put GITHUB_CLIENT_ID / GITHUB_CLIENT_SECRET in .env.deploy and run npm run go"))));
+            : h("span", { class: "muted small" }, "Not connected")));
     }).catch(function () {
       driveSvc.textContent = "Could not load service status (offline?).";
       ghSvc.textContent = "";
@@ -4493,7 +4641,7 @@
 
     // ---- drive usage (DRIVE REALITY: the owner IS the budget) ----
     var driveCard = h("div", { class: "card", style: "margin-bottom:1rem" }, h("h2", null, t("drive_usage")), h("p", { class: "muted small", id: "drive-usage" }, "Checking…"));
-    fetch("/api/drive", { headers: { authorization: "Bearer " + state.token } })
+    rest("/api/drive")
       .then(function (r) { return r.ok ? r.json() : null; })
       .then(function (d) {
         var el = document.getElementById("drive-usage");
@@ -4573,6 +4721,9 @@
     content.replaceChildren(
       h("h1", null, t("settings")),
       h("section", { class: "settings-grid" }, userCard, driveCard),
+      adminCard || "",
+      keysCard(),
+      cleanupCard(),
       h("h2", { class: "section-title" }, "Services"),
       servicesCard,
       h("h2", { class: "section-title" }, t("profiles")),
@@ -4668,20 +4819,9 @@
    *  for a one-time 10-minute connect ticket (POST /api/connect/ticket,
    *  Bearer-authenticated through the core) and open the ticketed URL with
    *  the opener plugin. Falls back to a same-origin link on any failure. */
-  function connectService(service) {
-    var path = service === "drive" ? "/auth/drive" : "/auth/github/connect";
-    if (!TAURI) {
-      location.href = path;
-      return;
-    }
-    restJson("/api/connect/ticket", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ service: service }) })
-      .then(function (out) {
-        if (!out || !out.url) throw new Error((out && out.message) || "the server did not issue a connect ticket");
-        return TAURI.invoke("open_in_browser", { url: out.url }).then(function () {
-          toast(service === "drive" ? "Finish connecting Google in your browser, then reopen Settings here to refresh the status." : "Finish connecting GitHub in your browser, then reopen Settings here to refresh the status.", "ok");
-        });
-      })
-      .catch(function (e) { toast("Connect failed: " + (e.message || e), "error"); });
+  function connectService() {
+    if (location.hash === "#/settings") return;
+    location.hash = "#/settings";
   }
 
   // ------------------------------------------------------------------ drive

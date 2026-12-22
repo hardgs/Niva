@@ -17,6 +17,7 @@
 //   "result": { ... }   // stored verbatim on the job row
 // }
 
+import { jobLog } from "./jobs/log";
 import type { Env } from "./env";
 import { json } from "./http";
 import { hmacB64u, timingSafeEq } from "./util";
@@ -160,6 +161,17 @@ export async function handleInternalUpdate(req: Request, env: Env, execCtx?: Exe
 
   const now = Date.now();
 
+  // A cancelled job accepts nothing more; the runner reads this and stops.
+  if (update.jobId) {
+    const cur = await env.DB.prepare("SELECT status FROM jobs WHERE id = ?").bind(update.jobId).first<{ status: string }>();
+    if (!cur || cur.status === "cancelled") return json({ ok: true, cancelled: true });
+    if (update.status) {
+      const log = (update as { log?: unknown }).log;
+      const line = [update.stage, update.status, update.detail, update.error].filter(Boolean).join(" · ");
+      await jobLog(env, update.jobId, typeof log === "string" && log ? `${line}\n${log.slice(-5000)}` : line);
+    }
+  }
+
   let titleId = update.titleId ?? "";
   if (update.title?.name) {
     titleId = await upsertTitle(env, update.title);
@@ -190,6 +202,18 @@ export async function handleInternalUpdate(req: Request, env: Env, execCtx?: Exe
       );
     }
     if (stmts.length > 0) await env.DB.batch(stmts);
+  }
+
+  // A subtitle-only job reports no release, so flag the matching one here.
+  const srts = (update.files ?? []).map((f) => f.name ?? "").filter((n) => n.endsWith(".srt"));
+  if (titleId && update.status === "done" && srts.length) {
+    const row = await env.DB.prepare("SELECT releases FROM titles WHERE id = ?").bind(titleId).first<{ releases: string }>();
+    const list = JSON.parse(row?.releases || "[]") as ReleaseJSON[];
+    for (const r of list) {
+      const stem = r.file?.replace(/\.[^.]+$/, "");
+      if (stem && srts.includes(`${stem}.srt`)) r.hasSubtitle = true;
+    }
+    await env.DB.prepare("UPDATE titles SET releases = ? WHERE id = ?").bind(JSON.stringify(list), titleId).run();
   }
 
   if (update.jobId) {
@@ -227,7 +251,7 @@ export async function handleInternalUpdate(req: Request, env: Env, execCtx?: Exe
     if (sets.length > 0) {
       sets.push("updated_at = ?");
       binds.push(now);
-      await env.DB.prepare(`UPDATE jobs SET ${sets.join(", ")} WHERE id = ?`).bind(...binds, update.jobId).run();
+      await env.DB.prepare(`UPDATE jobs SET ${sets.join(", ")} WHERE id = ? AND status != 'cancelled'`).bind(...binds, update.jobId).run();
     }
 
     // Source health (UPDATE 6f): green on the latest success, amber when the
@@ -274,7 +298,7 @@ export async function handleInternalUpdate(req: Request, env: Env, execCtx?: Exe
     // the old 2 s poll). D1 stays the source of truth; the DO is only the
     // notification channel. A DO failure is non-fatal — clients reconnect and
     // fall back to GET /api/jobs?since=…
-    if (env.JOB_HUB) {
+    if (env.JOB_HUB && update.status) {
       const job = await env.DB.prepare("SELECT user_id FROM jobs WHERE id = ?").bind(update.jobId).first<{ user_id: string }>();
       if (job?.user_id) {
         execCtx?.waitUntil(

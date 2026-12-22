@@ -10,14 +10,14 @@ JOB_ID="$1"; STAGE="$2"; STATUS="$3"; PROGRESS="$4"; DETAIL="$5"; ERROR="${6:-}"
 
 BODY=$(jq -n \
   --arg j "$JOB_ID" --arg s "$STAGE" --arg st "$STATUS" \
-  --argjson p "$PROGRESS" --arg d "$DETAIL" --arg e "$ERROR" \
-  '{jobId:$j, stage:$s, status:$st, progress:$p, detail:$d, error:$e}')
+  --argjson p "$PROGRESS" --arg d "$DETAIL" --arg e "$ERROR" --arg l "${LOG_TAIL:-}" \
+  '{jobId:$j, stage:$s, status:$st, progress:$p, detail:$d, error:$e, log:$l}')
 
 SIG=$(printf '%s' "$BODY" \
   | openssl dgst -sha256 -hmac "$NIVA_INTERNAL_SECRET" -binary \
   | openssl base64 -A | tr '+/' '-_' | tr -d '=')
 
-curl -fsS -X POST "$NIVA_WORKER_URL/internal/job-update" \
+curl -fsS --retry 3 -X POST "$NIVA_WORKER_URL/internal/job-update" \
   -H "content-type: application/json" \
   -H "x-niva-signature: $SIG" \
   -d "$BODY" > /dev/null

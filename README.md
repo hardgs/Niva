@@ -197,7 +197,22 @@ only automatic workflow is the tagged release; the deploy is a manual button.
   subtitle job — never by pushes.
 - Checks (typecheck, tests, budget, a11y, render check) still run locally:
   `npm run typecheck && npm test && npm run budget && npm run a11y`.
-- **Stable Android signing (optional, once):** `node scripts/android-keystore.mjs`.
+- **Android signing — every release APK is signed (v19):** the `android` job
+  in `release.yml` signs all APKs no matter what. It picks its key in this
+  order: 1) the `ANDROID_KEYSTORE_BASE64` / `ANDROID_KEYSTORE_PASSWORD` /
+  `ANDROID_KEY_ALIAS` / `ANDROID_KEY_PASSWORD` repo secrets, 2) a keystore
+  restored from the Actions cache, 3) a freshly generated one that is cached
+  and uploaded as the private `android-keystore-backup` artifact. For ONE
+  permanent key across all releases run once: `node scripts/android-keystore.mjs`
+  (auto mode pushes the 4 secrets via the GitHub CLI — Windows:
+  `winget install GitHub.cli`, then `gh auth login`; from the extracted zip
+  pass the repo: `node scripts/android-keystore.mjs yourname/niva`). No gh?
+  `node scripts/android-keystore.mjs --local` creates the keystore and prints
+  the 4 secrets to paste at repo → Settings → Secrets and variables → Actions.
+  If you skip it, download the backup artifact
+  from the first release run and set the 4 secrets yourself, otherwise a cache
+  eviction could produce a different key (installed apps would need a
+  reinstall). Losing the key = users must uninstall before updating.
 
 ## Docs
 

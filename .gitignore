@@ -36,6 +36,9 @@ Thumbs.db
 
 # android signing key (see scripts/android-keystore.mjs)
 *.jks
+niva-release.base64.txt
+niva-release.password
+keystore/
 clients/mobile/.gradle/
 clients/mobile/**/build/
 clients/mobile/local.properties

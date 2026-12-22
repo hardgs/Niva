@@ -12,14 +12,17 @@
   "assets": {
     "directory": "./public",
     "binding": "ASSETS",
-    "not_found_handling": "single-page-application"
+    "not_found_handling": "single-page-application",
+    // Without this, browser navigations (the Connect buttons, OAuth callbacks,
+    // downloads) get index.html and never reach the Worker.
+    "run_worker_first": ["/auth/*", "/api/*", "/niva.v1.Api/*", "/ws/*", "/stream/*", "/internal/*", "/u/*", "/p/*", "/healthz", "/watch-progress"]
   },
 
   "d1_databases": [
     {
       "binding": "DB",
       "database_name": "niva-db",
-      "database_id": "REPLACE_WITH_D1_ID",
+      "database_id": "070ad0c7-0184-4e0c-883b-6815b6456a7b",
       "migrations_dir": "migrations"
     }
   ],
@@ -50,7 +53,9 @@
   "vars": {
     // GitHub repo that receives repository_dispatch events for job runners.
     // bootstrap/setup.sh replaces this placeholder automatically.
-    "github_repo": "your-org/niva"
+    "github_repo": "your-org/niva",
+    // Optional: ID of a shared Apps Script copy of the Drive connector (see Settings, admin guide).
+    "gas_template_id": ""
   },
 
   "observability": {

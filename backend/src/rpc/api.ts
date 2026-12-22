@@ -17,6 +17,7 @@ import { filterEpisodeResults, splitQueryEpisode, type EpisodeWant } from "../ad
 import { findEpisodeInPackFiles, getPackFileList } from "../adapters/filelist";
 import type { FilteredRow } from "../adapters/episodes";
 import type { SearchOpts } from "../adapters/types";
+import { jobLog } from "../jobs/log";
 import { dispatchJob } from "../jobs/pipeline";
 import { signStreamToken } from "../stream";
 import { isDriveAdmin } from "../drive";
@@ -171,6 +172,7 @@ function toJobJSON(row: Record<string, unknown>) {
     releaseName: String(row.release_name ?? ""),
     createdAt: Number(row.created_at),
     updatedAt: Number(row.updated_at),
+    makeSubtitle: String(row.payload ?? "").includes('"makeSubtitle":true'),
   };
 }
 
@@ -536,7 +538,7 @@ function registerApiRoutes(): void {
       ...(fileName ? { fileName } : {}),
     };
     await c.env.DB.prepare(
-      "INSERT INTO jobs (id, user_id, kind, status, stage, progress, payload, result, error, title_id, release_name, created_at, updated_at) VALUES (?, ?, ?, 'queued', 'search', 0, ?, '{}', '', ?, ?, ?, ?)",
+      "INSERT INTO jobs (id, user_id, kind, status, stage, progress, payload, result, error, title_id, release_name, created_at, updated_at) VALUES (?, ?, ?, 'queued', 'acquire', 0, ?, '{}', '', ?, ?, ?, ?)",
     )
       .bind(id, c.user.id, kind, JSON.stringify(payload), titleId, releaseName, now, now)
       .run();
@@ -559,6 +561,10 @@ function registerApiRoutes(): void {
 
   unary("ListJobs", async (c) => {
     const limit = Math.min(Math.max(getNum(c.body, "limit", 50), 1), 200);
+    // A runner that never reports (missing secrets, timeout) must not hang forever.
+    await c.env.DB.prepare(
+      "UPDATE jobs SET status = 'failed', error = 'runner stopped reporting: check the Actions log and repository secrets', updated_at = ?1 WHERE user_id = ?2 AND status IN ('queued', 'running') AND COALESCE(detail, '') NOT LIKE '%quota%' AND updated_at < ?1 - 14400000",
+    ).bind(Date.now(), c.user.id).run();
     const rows = await c.env.DB.prepare(
       "SELECT * FROM jobs WHERE user_id = ? ORDER BY updated_at DESC LIMIT ?",
     )
@@ -567,10 +573,39 @@ function registerApiRoutes(): void {
     return { jobs: (rows.results ?? []).map(toJobJSON) };
   });
 
+  unary("GetJobLogs", async (c) => {
+    const id = requireStr(c.body, "id");
+    const own = await c.env.DB.prepare("SELECT id FROM jobs WHERE id = ? AND user_id = ?").bind(id, c.user.id).first();
+    if (!own) throw new ConnectError("not_found", "job not found");
+    const rows = await c.env.DB.prepare("SELECT ts, message FROM job_logs WHERE job_id = ? ORDER BY id DESC LIMIT 200").bind(id).all();
+    return { logs: (rows.results ?? []).reverse() };
+  });
+
+  unary("DeleteJob", async (c) => {
+    const id = requireStr(c.body, "id");
+    // A runner still working on it gets "cancelled" on its next check.
+    const r = await c.env.DB.prepare("DELETE FROM jobs WHERE id = ? AND user_id = ?").bind(id, c.user.id).run();
+    if (!r.meta?.changes) throw new ConnectError("not_found", "job not found");
+    await c.env.DB.prepare("DELETE FROM job_logs WHERE job_id = ?").bind(id).run().catch(() => {});
+    return {};
+  });
+
+  unary("RetryJob", async (c) => {
+    const id = requireStr(c.body, "id");
+    const r = await c.env.DB.prepare(
+      "UPDATE jobs SET status = 'queued', stage = 'acquire', progress = 0, detail = '', error = '', updated_at = ? WHERE id = ? AND user_id = ? AND status IN ('failed', 'cancelled')",
+    ).bind(Date.now(), id, c.user.id).run();
+    if (!r.meta?.changes) throw new ConnectError("failed_precondition", "only failed or cancelled jobs can be retried");
+    const row = (await c.env.DB.prepare("SELECT * FROM jobs WHERE id = ?").bind(id).first()) as Record<string, unknown>;
+    await jobLog(c.env, id, "retry requested");
+    c.execCtx.waitUntil(dispatchJob(c.env, { id, kind: String(row.kind), payload: String(row.payload) }));
+    return toJobJSON(row);
+  });
+
   unary("CancelJob", async (c) => {
     const id = requireStr(c.body, "id");
     await c.env.DB.prepare(
-      "UPDATE jobs SET status = 'cancelled', updated_at = ? WHERE id = ? AND user_id = ? AND status IN ('queued', 'running')",
+      "UPDATE jobs SET status = 'cancelled', detail = 'cancelled by you', updated_at = ? WHERE id = ? AND user_id = ? AND status IN ('queued', 'running')",
     )
       .bind(Date.now(), id, c.user.id)
       .run();
@@ -582,6 +617,7 @@ function registerApiRoutes(): void {
     if (job.status !== "JOB_STATUS_CANCELLED") {
       throw new ConnectError("failed_precondition", "job is no longer cancellable");
     }
+    await jobLog(c.env, id, "cancelled by user");
     return job;
   });
 

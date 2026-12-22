@@ -10,6 +10,7 @@ on:
 
 permissions:
   contents: read
+  actions: write # lets a cancelled job stop its own run
 
 concurrency:
   group: niva-job-${{ github.event.client_payload.jobId }}
@@ -28,17 +29,35 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Install tools
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg jq
+        run: |
+          sudo rm -f /var/lib/man-db/auto-update
+          PKGS="ffmpeg"
+          sudo apt-get install -y -qq --no-install-recommends $PKGS || { sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends $PKGS; }
+
+      - name: Watch for cancel
+        env:
+          GH_RUN_TOKEN: ${{ github.token }}
+        run: nohup bash backend/actions/watch-cancel.sh "$(jq -r .jobId <<<"$P")" >/dev/null 2>&1 &
 
       - name: Report running
-        run: backend/actions/report.sh "$(jq -r .jobId <<<"$P")" transcribe running 0.1 "runner started"
+        run: bash backend/actions/report.sh "$(jq -r .jobId <<<"$P")" transcribe running 0.1 "runner started"
+
+      - name: Check Google Drive
+        run: python3 backend/actions/niva_drive.py check 2> >(tee -a "$RUNNER_TEMP/niva.log" >&2)
+
+      - name: Check AI key
+        run: |
+          if [ -z "$(bash backend/actions/user-key.sh "$(jq -r .jobId <<<"$P")")" ]; then
+            echo "No Groq key saved: add it in Niva, then Retry" | tee -a "$RUNNER_TEMP/niva.log"
+            exit 1
+          fi
 
       - name: Fetch media from Google Drive
         id: fetch
         run: |
           TITLE_ID=$(jq -r .titleId <<<"$P")
           mkdir -p work
-          python3 backend/actions/niva_drive.py download --title-id "$TITLE_ID" --out work > work/downloaded.txt
+          python3 backend/actions/niva_drive.py download --title-id "$TITLE_ID" --out work 2> >(tee -a "$RUNNER_TEMP/niva.log" >&2) > work/downloaded.txt
           MEDIA=$(find work -type f \( -name '*.mp4' -o -name '*.mkv' -o -name '*.m4v' -o -name '*.webm' \) -printf '%s %p\n' | sort -rn | head -1 | cut -d' ' -f2-)
           if [ -z "$MEDIA" ]; then echo "no media in Drive for title $TITLE_ID" >&2; exit 1; fi
           echo "media=$MEDIA" >> "$GITHUB_OUTPUT"
@@ -52,16 +71,16 @@ jobs:
             --out "work/subs.srt" \
             --orig-out "work/subs.orig.srt" \
             --transcript-out "work/transcript.jsonl" \
-            --groq-key "$(backend/actions/user-key.sh "$(jq -r .jobId <<<"$P")")" \
-            --target English
+            --groq-key "$(bash backend/actions/user-key.sh "$(jq -r .jobId <<<"$P")")" \
+            --target English 2> >(tee -a "$RUNNER_TEMP/niva.log" >&2)
 
       - name: Upload subtitles to Google Drive
         run: |
           BASE=$(basename "$MEDIA_PATH")
-          SUB=$(python3 backend/actions/niva_drive.py upload --file work/subs.srt --name "${BASE%.*}.srt")
+          SUB=$(python3 backend/actions/niva_drive.py upload --file work/subs.srt --name "${BASE%.*}.srt" 2> >(tee -a "$RUNNER_TEMP/niva.log" >&2))
           FILES="[$SUB]"
           if [ -f work/subs.orig.srt ]; then
-            ORIG=$(python3 backend/actions/niva_drive.py upload --file work/subs.orig.srt --name "${BASE%.*}.orig.srt")
+            ORIG=$(python3 backend/actions/niva_drive.py upload --file work/subs.orig.srt --name "${BASE%.*}.orig.srt" 2> >(tee -a "$RUNNER_TEMP/niva.log" >&2))
             FILES=$(jq -nc --argjson a "[$SUB]" --argjson b "[$ORIG]" '$a + $b')
           fi
           echo "NIVA_FILES=$FILES" >> "$GITHUB_ENV"
@@ -71,13 +90,13 @@ jobs:
           TITLE_ID=$(jq -r .titleId <<<"$P")
           SEASON=$(jq -r '.season // empty' <<<"$P")
           EPISODE=$(jq -r '.episode // empty' <<<"$P")
-          [ -f work/transcript.jsonl ] && backend/actions/transcript-sync.sh "$TITLE_ID" work/transcript.jsonl "$SEASON" "$EPISODE" || echo "no transcript to sync"
+          [ -f work/transcript.jsonl ] && bash backend/actions/transcript-sync.sh "$TITLE_ID" work/transcript.jsonl "$SEASON" "$EPISODE" || echo "no transcript to sync"
 
       - name: Finalize (worker callback)
         run: |
           MEDIA="$MEDIA_PATH"
           SIZE=$(stat -c%s "$MEDIA")
-          backend/actions/finalize.sh \
+          bash backend/actions/finalize.sh \
             "$(jq -r .jobId <<<"$P")" \
             "$(jq -r .titleId <<<"$P")" \
             "$(jq -r '.titleName // ""' <<<"$P")" \
@@ -90,4 +109,6 @@ jobs:
 
       - name: Report failure
         if: failure()
-        run: backend/actions/report.sh "$(jq -r .jobId <<<"$P")" finalize failed 1.0 "runner failed" "see Actions log"
+        run: |
+          export LOG_TAIL="$(tail -c 8000 "$RUNNER_TEMP/niva.log" 2>/dev/null | tr '\r' '\n' | tail -n 40)"
+          bash backend/actions/report.sh "$(jq -r .jobId <<<"$P")" finalize failed 1.0 "runner failed" "open Logs for details"

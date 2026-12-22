@@ -4,13 +4,14 @@
 // Static assets (the official website) are served by the ASSETS binding for
 // every path that is not an API route.
 
+import { handleRepoSetup } from "./api/repo-setup";
 import type { Env } from "./env";
 import { handleAdminCreateUser, handleAdminOverview, handleAdminSettings, handleAdminUserAction, handleAdminUsers, handleAuthConfig } from "./api/admin";
 import { ConnectError, connectErrorResponse, connectHttpStatus, json, preflight, withCors } from "./http";
 // Service connects only (v6): Google = Drive storage (/auth/drive), GitHub =
 // runner token (/auth/github/connect). OAuth LOGIN was removed — the platform
 // sign-in is username + password (POST /api/auth/login|signup).
-import { beginGithubConnect, githubConnectCallback, handleConnectStatus, handleGithubDisconnect, handleConnectTicket } from "./auth/providers";
+import { handleConnectStatus, handleGithubDisconnect, handleGithubToken } from "./auth/providers";
 import { handleLogout, handleRefresh, handleSession } from "./auth/session";
 import { handleConnect } from "./rpc/connect";
 import "./rpc/api"; // registers the original 17 unary RPCs
@@ -19,7 +20,7 @@ import "./rpc/api-catalog"; // registers the v10 IMDb-catalog RPCs
 import { handleJobsWs } from "./ws/hub";
 import { handleStream } from "./stream";
 import { handleInternalUpdate } from "./internal";
-import { beginDriveConnect, driveCallback, handleDriveSession, handleDriveStatus, handleDriveDisconnect } from "./drive";
+import { handleDriveSession, handleDriveStatus, handleDriveDisconnect, handleDriveToken } from "./drive";
 import { JobHub } from "./durable/job-hub";
 import { verifyJwt } from "./auth/jwt";
 
@@ -129,19 +130,17 @@ async function route(req: Request, env: Env, url: URL, execCtx: ExecutionContext
   //   /auth/github/connect         -> GitHub runner token (per account)
   // OAuth LOGIN routes (/auth/google, /auth/github) were removed: the
   // platform sign-in is username + password only (POST /api/auth/login).
-  if (path === "/auth/github/connect") return await beginGithubConnect(req, env, url);
-  if (path === "/auth/github/connect/callback") return await githubConnectCallback(req, env, url);
-  if (path === "/api/connect/ticket" && method === "POST") return withCors(await handleConnectTicket(req, env, url));
 
   // ---- Google Drive storage (owner connects once) -----------------------
-  if (path === "/auth/drive") return await beginDriveConnect(req, env, url);
-  if (path === "/auth/drive/callback") return await driveCallback(req, env, url);
   if (path === "/api/drive" && method === "GET") return withCors(await handleDriveStatus(req, env));
 
   // ---- connected-services status + disconnect (Settings page) ------------
   // v17: Drive is PER USER — every account connects/disconnects its own
   // storage, exactly like the GitHub runner token.
   if (path === "/api/connect" && method === "GET") return withCors(await handleConnectStatus(req, env));
+  if (path === "/api/connect/github/token" && method === "POST") return withCors(await handleGithubToken(req, env));
+  if (path === "/api/connect/drive/token" && method === "POST") return withCors(await handleDriveToken(req, env));
+  if (path === "/api/connect/github/setup" && method === "POST") return withCors(await handleRepoSetup(req, env));
   if (path === "/api/connect/github/disconnect" && method === "POST") {
     return withCors(await handleGithubDisconnect(req, env));
   }
