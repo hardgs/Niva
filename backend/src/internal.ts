@@ -17,6 +17,7 @@
 //   "result": { ... }   // stored verbatim on the job row
 // }
 
+import { parseEpisodes, canonicalSeries } from "./lib/episodes";
 import { jobLog } from "./jobs/log";
 import type { Env } from "./env";
 import { json } from "./http";
@@ -52,8 +53,16 @@ const VALID_STATUS = new Set(["queued", "running", "done", "failed", "cancelled"
 const VALID_STAGE = new Set(["search", "acquire", "transcribe", "translate", "sync", "mirror", "finalize"]);
 
 async function upsertTitle(env: Env, title: NonNullable<InternalUpdate["title"]>): Promise<string> {
+  if (!title.name) return "";
+  const rel = title.releases?.[0]?.releaseName ?? "";
+  const ep = parseEpisodes(rel);
+  let poster = "";
+  if (ep) {
+    const c = await canonicalSeries(env, ep.series || title.name);
+    title = { ...title, name: c.name, year: c.year, kind: "series", ...(c.imdbId ? { imdbId: c.imdbId } : {}) };
+    poster = c.poster;
+  }
   const name = title.name ?? "";
-  if (!name) return "";
   const year = Math.trunc(title.year ?? 0);
   const kind = title.kind ?? "movie";
 
@@ -108,6 +117,7 @@ async function upsertTitle(env: Env, title: NonNullable<InternalUpdate["title"]>
     .first<{ id: string }>();
   const titleId = row?.id ?? "";
   if (!titleId) return "";
+  if (poster) await env.DB.prepare("UPDATE titles SET poster_url = ? WHERE id = ? AND poster_url = ''").bind(poster, titleId).run();
 
   // Merge this job's releases into the row that now certainly exists
   // (read-merge-write — the same last-writer-wins semantics the old UPDATE

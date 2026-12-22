@@ -17,6 +17,7 @@ import { filterEpisodeResults, splitQueryEpisode, type EpisodeWant } from "../ad
 import { findEpisodeInPackFiles, getPackFileList } from "../adapters/filelist";
 import type { FilteredRow } from "../adapters/episodes";
 import type { SearchOpts } from "../adapters/types";
+import { syncLibrary } from "../drive/sync";
 import { jobLog } from "../jobs/log";
 import { dispatchJob } from "../jobs/pipeline";
 import { signStreamToken } from "../stream";
@@ -313,6 +314,8 @@ function registerApiRoutes(): void {
 
   // ---- library -------------------------------------------------------------
 
+  unary("SyncLibrary", async (c) => ({ ids: await syncLibrary(c.env, c.user.id) }));
+
   unary("ListTitles", async (c) => {
     const limit = Math.min(Math.max(getNum(c.body, "limit", 100), 1), 500);
     const rows = await c.env.DB.prepare("SELECT * FROM titles ORDER BY created_at DESC LIMIT ?")
@@ -464,9 +467,11 @@ function registerApiRoutes(): void {
       episode: r.episode,
     }));
 
+    const alive = (r: any) => r.seeders > 0 || r.source === "newznab"; // hide dead torrents
+
     return {
-      releases: [...packDerived, ...exactRows].slice(0, 25).map((r) => toRelease(r)),
-      packs: packs.slice(0, 8).map((r) => toRelease({ ...r.row, match: "pack" })),
+      releases: [...packDerived, ...exactRows].filter(alive).slice(0, 25).map((r) => toRelease(r)),
+      packs: packs.filter((r) => alive(r.row)).slice(0, 8).map((r) => toRelease({ ...r.row, match: "pack" })),
     };
   });
 

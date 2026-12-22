@@ -1,6 +1,7 @@
 // Niva Worker configuration.
 // Deploy from backend/:  npm run deploy  (wrangler handles Cloudflare login)
 {
+  "ai": { "binding": "AI" },
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "niva",
   "main": "src/index.ts",

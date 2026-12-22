@@ -66,6 +66,88 @@
 
   C.registerView("watch", renderWatch);
 
+  // YouTube-style overlay: seek bar, buttons, settings sheet, auto-hide.
+  function mountControls(wrap, video, gestures, panel, signal) {
+    var I = { play: "M8 5v14l11-7z", pause: "M6 5h4v14H6zm8 0h4v14h-4z", back: "M11 6 2.5 12l8.5 6zm10 0-8.5 6 8.5 6z", fwd: "M13 6l8.5 6-8.5 6zM3 6l8.5 6L3 18z",
+      vol: "M3 9v6h4l5 5V4L7 9H3zm13.5 3A4.5 4.5 0 0 0 14 8v8a4.5 4.5 0 0 0 2.5-4z", mute: "M3 9v6h4l5 5V4L7 9H3zm12 0 2 2 2-2 1.4 1.4-2 2 2 2L19 15.8l-2-2-2 2-1.4-1.4 2-2-2-2z",
+      cc: "M4 4h16a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2zm2 6v4h5v-2H8v0h3v-2zm7 0v4h5v-2h-3v0h3v-2z",
+      gear: "M4 6h10v2H4zm12-2h2v6h-2zM4 16h4v2H4zm6-2h2v6h-2zm4 2h6v2h-6zM18 6h2v2h-2z", pip: "M3 5h18v14H3zm2 2v10h14V7zm7 5h6v4h-6z", full: "M4 4h6v2H6v4H4zm10 0h6v6h-2V6h-4zM4 14h2v4h4v2H4zm14 0h2v6h-6v-2h4z" };
+    function icon(n) { return '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="' + I[n] + '"/></svg>'; }
+    function b(n, label, fn) { var el = h("button", { class: "yt-btn", type: "button", "aria-label": label, title: label }); el.innerHTML = icon(n); el.addEventListener("click", function () { fn(); wake(); }); return el; }
+    function on(target, ev, fn) { target.addEventListener(ev, fn, { signal: signal }); }
+    function toggle() { if (video.paused) video.play().catch(function () {}); else video.pause(); }
+    function seek(d) { video.currentTime = Math.max(0, Math.min(video.duration || 1e9, video.currentTime + d)); }
+    var hideTimer;
+    function wake() {
+      wrap.classList.add("yt-show");
+      clearTimeout(hideTimer);
+      hideTimer = setTimeout(function () { if (!video.paused && !sheet.classList.contains("on")) wrap.classList.remove("yt-show"); }, 2800);
+    }
+    function full() {
+      if (document.fullscreenElement) return document.exitFullscreen();
+      if (wrap.classList.contains("yt-full")) return wrap.classList.remove("yt-full");
+      // iPhone and some webviews have no element fullscreen: fill the page instead
+      var css = function () { wrap.classList.add("yt-full"); };
+      if (!wrap.requestFullscreen) return css();
+      wrap.requestFullscreen().then(function () { if (screen.orientation && screen.orientation.lock) screen.orientation.lock("landscape").catch(function () {}); }).catch(css);
+    }
+    var bar = h("input", { type: "range", class: "yt-seek", min: "0", max: "1000", value: "0", "aria-label": "Seek" });
+    var time = h("span", { class: "yt-time" }, "0:00 / 0:00");
+    var playBtn = b("play", "Play (k)", toggle);
+    var big = b("play", "Play", toggle); big.classList.add("yt-big");
+    var muteBtn = b("vol", "Mute (m)", function () { video.muted = !video.muted; });
+    var vol = h("input", { type: "range", class: "yt-vol", min: "0", max: "1", step: "0.05", value: String(video.volume), "aria-label": "Volume" });
+    on(vol, "input", function () { video.volume = +vol.value; video.muted = false; });
+    function captions() {
+      var tt = video.textTracks[0];
+      if (tt) tt.mode = tt.mode === "showing" ? "hidden" : "showing";
+    }
+    var sheet = h("div", { class: "yt-sheet" }, panel);
+    var row = h("div", { class: "yt-row" }, playBtn, b("back", "Back 10s (j)", function () { seek(-10); }), b("fwd", "Forward 10s (l)", function () { seek(10); }), muteBtn, vol, time,
+      h("span", { class: "yt-gap" }), b("cc", "Subtitles (c)", captions), b("gear", "Settings", function () { sheet.classList.toggle("on"); }),
+      document.pictureInPictureEnabled ? b("pip", "Picture in picture", function () { video.requestPictureInPicture().catch(function () {}); }) : null,
+      b("full", "Fullscreen (f)", full));
+    wrap.append(big, h("div", { class: "yt-bar" }, bar, row), sheet);
+    var dragging = false;
+    function paint() {
+      var d = video.duration || 0, at = dragging ? (+bar.value / 1000) * d : video.currentTime;
+      if (!dragging) bar.value = d ? String((at / d) * 1000) : "0";
+      var buf = d && video.buffered.length ? (video.buffered.end(video.buffered.length - 1) / d) * 100 : 0;
+      var pos = d ? (at / d) * 100 : 0;
+      bar.style.background = "linear-gradient(to right,#f33 " + pos + "%,#fff8 " + pos + "%,#fff8 " + Math.max(pos, buf) + "%,#fff3 0)";
+      time.textContent = fmtTime(at) + " / " + fmtTime(d);
+    }
+    function state_() {
+      playBtn.innerHTML = big.innerHTML = icon(video.paused ? "play" : "pause");
+      muteBtn.innerHTML = icon(video.muted || !video.volume ? "mute" : "vol");
+      wrap.classList.toggle("yt-paused", video.paused);
+      wake();
+    }
+    on(bar, "input", function () { dragging = true; paint(); wake(); });
+    on(bar, "change", function () { video.currentTime = (+bar.value / 1000) * (video.duration || 0); dragging = false; });
+    ["timeupdate", "progress", "durationchange"].forEach(function (e) { on(video, e, paint); });
+    ["play", "pause", "volumechange"].forEach(function (e) { on(video, e, state_); });
+    on(video, "waiting", function () { wrap.classList.add("yt-wait"); });
+    ["playing", "canplay", "pause"].forEach(function (e) { on(video, e, function () { wrap.classList.remove("yt-wait"); }); });
+    var kind = "mouse";
+    on(gestures, "pointerdown", function (ev) { kind = ev.pointerType; });
+    on(gestures, "click", function () {
+      if (sheet.classList.contains("on")) return sheet.classList.remove("on");
+      if (kind === "mouse") toggle(); else if (wrap.classList.contains("yt-show") && !video.paused) wrap.classList.remove("yt-show"); else wake();
+    });
+    on(gestures, "dblclick", function () { if (kind === "mouse") full(); });
+    on(wrap, "pointermove", function (ev) { if (ev.pointerType === "mouse") wake(); });
+    on(document, "keydown", function (ev) {
+      if (typingInInput() || !wrap.isConnected || ev.ctrlKey || ev.metaKey) return;
+      var k = ev.key;
+      if (k === "f") full(); else if (k === "m") video.muted = !video.muted; else if (k === "c") captions();
+      else if (k === "Escape") wrap.classList.remove("yt-full");
+      else if (k === "ArrowUp" || k === "ArrowDown") { ev.preventDefault(); video.volume = Math.max(0, Math.min(1, video.volume + (k === "ArrowUp" ? 0.05 : -0.05))); vol.value = String(video.volume); }
+      wake();
+    });
+    paint(); state_();
+  }
+
   async function renderWatch(r, seq) {
     var titleId = r.parts[1];
     var query = r.query;
@@ -128,6 +210,7 @@
     // --- video ---
     var video = videoSingleton || h("video", { controls: true, playsinline: true, preload: "metadata" });
     videoSingleton = video;
+    video.controls = false;
     var subNote = h("p", { class: "muted small" });
     var hdrNote = h("p", { class: "muted small" });
 
@@ -1117,7 +1200,7 @@
         h("span", { class: "ctl-label" }, t("subtitles")), syncCtl, dualBtn, styleSel, chaptersBtn),
       (audioTracks.length || subTracks.length) ? trackGroup : h("span"),
       h("div", { class: "ctl-group", role: "group", "aria-label": t("extras", "Extras") },
-        h("span", { class: "ctl-label" }, t("extras", "Extras")), nightBtn, shareBtn, handoffBtn, timeBtn, downloadBtn));
+        h("span", { class: "ctl-label" }, t("extras", "Extras")), nightBtn, handoffBtn, timeBtn));
 
     var headMeta = h("div", { class: "tile-meta" });
     if (title.runtimeMinutes) headMeta.append(chip(title.runtimeMinutes + " " + (C.t("min_short", "min")), ""));
@@ -1125,16 +1208,17 @@
     if (title.hdrFormat) headMeta.append(chip(title.hdrFormat.toUpperCase(), "accent"));
 
     var videoWrap = h("div", { class: "video-wrap" }, video, gestureHost, skipBtn, dualOverlay, timelineMarkers, chapterDrawer, helpOverlay);
+    mountControls(videoWrap, video, gestureHost, controls, playbackAC.signal);
     content.replaceChildren(
       h("div", { class: "player-shell" },
+        videoWrap,
         h("div", { class: "player-head" },
           h("a", { href: "#/library", class: "btn btn-ghost btn-small back-chip" }, "← " + t("nav_library")),
           h("h1", null, title.name + (title.year ? " (" + title.year + ")" : "")),
           headMeta),
-        videoWrap,
+        h("div", { class: "yt-actions" }, shareBtn, downloadBtn),
         hdrNote,
         subNote,
-        controls,
         ratingBox,
         cutsPill || h("span"),
         h("h2", { class: "section-title" }, t("more_like_this")),
@@ -1197,6 +1281,7 @@
       if (existing && !inWatch) existing.remove();
       return;
     }
+    videoSingleton.controls = true;
     var mini = document.getElementById("mini-player");
     if (!mini) {
       mini = h("div", { id: "mini-player", class: "mini-player", role: "complementary", "aria-label": "Mini player" },

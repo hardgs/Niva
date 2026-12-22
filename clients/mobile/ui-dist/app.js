@@ -724,7 +724,69 @@
   }
 
   /** Slim poster card for shelves/home rows: art + resume chip + progress. */
+  /** "Show.S01E02.1080p.WEB…" -> "Show · S1 E2"; releases become "1080p · 286 MB". */
+  function quality(name) { return (/(2160p|1080p|720p|480p)/i.exec(name || "") || ["Video"])[0]; }
+  function niceName(name) {
+    var p = parseEpisodes(name);
+    if (p && p.series) return p.series + " · S" + p.season + " E" + p.episodes[0] + (p.episodes.length > 1 ? "–" + p.episodes[p.episodes.length - 1] : "");
+    return String(name || "").replace(/[._]+/g, " ").split(/\b(?:480p|720p|1080p|2160p)\b/i)[0].trim();
+  }
+
+  /** One place to save anything: favorite + any custom playlist. */
+  async function saveMenu(titleId, name) {
+    var box = h("div", { class: "card save-sheet", role: "dialog", "aria-label": "Save" });
+    var back = h("div", { class: "save-back", onclick: function (e) { if (e.target === back) back.remove(); } }, box);
+    document.body.append(back);
+    function row(label, on, fn) {
+      var el = h("button", { class: "ctx-item" + (on ? " on" : ""), type: "button" }, (on ? "✓ " : "＋ ") + label);
+      el.addEventListener("click", function () {
+        fn().then(draw).catch(function (e) { toast(e.message, "error"); });
+      });
+      return el;
+    }
+    async function draw() {
+      try {
+        var res = await Promise.all([rpc("ListPlaylists", { profileId: state.activeProfile }), rpc("ListFavorites", { profileId: state.activeProfile })]);
+        var fav = (res[1].favorites || []).some(function (f) { return f.titleId === titleId; });
+        var input = h("input", { class: "input", placeholder: "New playlist", maxlength: "80" });
+        box.replaceChildren(h("h3", null, name),
+          row("Favorites", fav, async function () {
+            await rpc(fav ? "RemoveFavorite" : "AddFavorite", { titleId: titleId, profileId: state.activeProfile });
+            state.favorites[titleId] = !fav;
+          }));
+        (res[0].playlists || []).filter(function (p) { return String(p.id).indexOf("smart:") !== 0; }).forEach(function (p) {
+          var has = (p.items || []).some(function (i) { return i.titleId === titleId; });
+          box.append(row(p.name, has, function () {
+            return rpc(has ? "RemoveFromPlaylist" : "AddToPlaylist", { playlistId: p.id, titleId: titleId });
+          }));
+        });
+        box.append(input, row("Create and add", false, async function () {
+          if (!input.value.trim()) throw new Error("Type a playlist name");
+          var made = await rpc("CreatePlaylist", { name: input.value.trim(), profileId: state.activeProfile });
+          await rpc("AddToPlaylist", { playlistId: made.id || made.playlist.id, titleId: titleId });
+        }));
+      } catch (e) {
+        box.replaceChildren(errorBox(e));
+      }
+    }
+    draw();
+  }
+
+  /** Poster opens the page; a single + saves it. */
+  function withSave(tile, tt) {
+    var art = tile.querySelector(".art");
+    if (!art) return tile;
+    art.style.cursor = "pointer";
+    art.addEventListener("click", function () { location.hash = "#/title/" + tt.id; });
+    art.append(h("button", { class: "save-btn", type: "button", "aria-label": "Save " + tt.name,
+      onclick: function (e) { e.stopPropagation(); saveMenu(tt.id, tt.name); } }, "＋"));
+    return tile;
+  }
+
   function shelfTile(tt, rowCard) {
+    return withSave(shelfTileRaw(tt, rowCard), tt);
+  }
+  function shelfTileRaw(tt, rowCard) {
     var file = playableFile(tt);
     var p = rowCard || {};
     var meta = h("div", { class: "tile-meta" });
@@ -1163,7 +1225,7 @@
   function keysCard() {
     var list = h("div");
     var card = h("div", { class: "card", style: "margin-bottom:1rem" }, h("h2", null, "My API keys"),
-      h("p", { class: "muted small" }, "Private to your account. Subtitle jobs use your Groq key; other keys are stored for future features."), list);
+      null, list);
     function save(provider, value) {
       return restJson("/api/keys", { method: "POST", headers: { "content-type": "application/json" },
         body: JSON.stringify({ provider: provider, value: value }) }).then(show).catch(fail);
@@ -1198,6 +1260,35 @@
     return card;
   }
 
+  function aiCard() {
+    var pick = function (opts) { return h("select", null, opts.map(function (o) { return h("option", { value: o[0] }, o[1]); })); };
+    var llm = pick([["groq", "Groq"], ["cloudflare", "Built-in Cloudflare"], ["openai", "OpenAI-compatible (your host)"]]);
+    var asr = pick([["groq", "Groq"], ["cloudflare", "Built-in Cloudflare"]]);
+    var host = h("input", { type: "url", placeholder: "https://api.example.com/v1" });
+    var model = h("input", { placeholder: "Model name" });
+    var key = h("input", { type: "password", autocomplete: "off" });
+    var note = h("p", { class: "muted small" });
+    var field = function (label, el) { return h("div", { class: "field" }, h("label", null, label), el); };
+    var custom = h("div", null, field("API host", host), field("Model", model), field("API key", key));
+    var sync = function () { custom.hidden = llm.value !== "openai"; };
+    llm.addEventListener("change", sync);
+    function show(d) {
+      llm.value = d.llm; asr.value = d.asr; host.value = d.host || ""; model.value = d.model || "";
+      key.value = ""; key.placeholder = d.hasKey ? "saved" : "not set"; sync();
+    }
+    function fail(e) { note.textContent = "Could not save or load: " + e.message; }
+    sync();
+    restJson("/api/ai").then(show).catch(fail);
+    return h("div", { class: "card", style: "margin-bottom:1rem" }, h("h2", null, "AI subtitles"),
+      field("Translation (LLM API)", llm), custom, field("Speech to text (Whisper API)", asr),
+      h("p", { class: "muted small" }, "Cloudflare needs no key and uses your Workers AI allowance. The Groq key is set under My API keys."),
+      btn("Save", "check", { class: "btn btn-small", onclick: function () {
+        restJson("/api/ai", { method: "POST", headers: { "content-type": "application/json" },
+          body: JSON.stringify({ llm: llm.value, asr: asr.value, host: host.value, model: model.value, key: key.value }) })
+          .then(function (d) { show(d); note.textContent = "Saved."; }).catch(fail);
+      } }), note);
+  }
+
   function renderLanding() {
     var feature = function (iconName, title, body) {
       var box = h("span", { class: "f-icon" });
@@ -1215,9 +1306,7 @@
       h(
         "p",
         { class: "lede" },
-        "Niva scores the best release, generates AI subtitles, and streams your library " +
-          "to every screen you own — no third-party logins, no hand-made tokens.",
-      ),
+        "Your movies and series, from your own Drive."),
       h(
         "div",
         { class: "hero-actions" },
@@ -1242,7 +1331,7 @@
       { class: "grid grid-features" },
       feature("cc", "Automatic subtitles", "Speech-to-text, agentic translation and cue sync run automatically for every title."),
       feature("cloud", "Cloud streaming", "Instant playback with seeking, streamed straight from your own Google Drive."),
-      feature("download", "Smart acquire", "Niva scores releases (HEVC, 1080p, seeders, size) and picks the best one for you."),
+      feature("download", "Magnet to Drive", "Paste a magnet link and Niva downloads it to your Google Drive."),
       feature("kid", "Kid mode", "Separate kid profiles keep the youngest viewers in a safe, simple library."),
     );
 
@@ -1341,11 +1430,14 @@
       rpc("ListWatchlist", { profileId: state.activeProfile }),
       rpc("ListWanted", {}),
       rpc("ListHomeRows", { profileId: state.activeProfile }),
+      rpc("SyncLibrary", {}).catch(function () { return null; }), // Drive not connected: show all
     ]);
     state.catalog = ((results[0].rows || [])).reduce(function (acc, r) { return acc.concat(r.items || []); }, []);
     state.wanted = {};
     (results[4].items || []).forEach(function (w) { if (w.imdbId) state.wanted[w.imdbId] = w; });
     var titles = results[1].titles || [];
+    var have = results[6] && results[6].ids;
+    if (have) titles = titles.filter(function (x) { return have.indexOf(x.id) >= 0; });
     state.favorites = {};
     (results[2].favorites || []).forEach(function (f) { state.favorites[f.titleId] = true; });
     state.watchlist = {};
@@ -1720,6 +1812,24 @@
   /** Netflix-style title page for ANY IMDb title — even one without a single
    *  torrent: backdrop, plot, cast, seasons + episode list (TVMaze), My list,
    *  and play-time torrent options. */
+  // File/release name -> {series, season, episodes[]}, or null for a movie.
+  function parseEpisodes(name) {
+    var s = String(name || "").replace(/\.(mkv|mp4|m4v|webm)$/i, "").replace(/[._]+/g, " ");
+    var m, season = 1, first, last;
+    if ((m = /\bS(\d{1,2}) ?E(\d{1,4})((?: ?- ?E?\d{1,4}(?![\dp])| ?E\d{1,4})*)/i.exec(s))) {
+      season = +m[1]; first = +m[2]; last = +((m[3].match(/\d+/g) || []).pop() || first);
+    } else if ((m = /\b(\d{1,2})x(\d{2,3})\b/.exec(s))) {
+      season = +m[1]; first = last = +m[2];
+    } else if ((m = /(?:\b(?:S|Season )(\d{1,2})\b.*?)?(?: - (?=\d{2})|\b(?:Episode|EP|E) ?(?=\d))(\d{1,4})(?: ?[-~] ?(\d{1,4}))?(?![\dp])/i.exec(s))) {
+      season = +(m[1] || (/\b(?:S|Season )(\d{1,2})\b/i.exec(s) || [])[1] || 1); first = +m[2]; last = +(m[3] || first);
+    } else return null;
+    var episodes = [];
+    for (var e = first; e <= Math.max(first, Math.min(last, first + 99)); e++) episodes.push(e);
+    var series = s.slice(0, m.index).replace(/\[[^\]]*\]|\((?:19|20)\d\d\)/g, " ")
+      .replace(/\b(?:S\d{1,2}|Season \d{1,2}|(?:19|20)\d\d)\b.*$/i, "").replace(/[\s([-]+$/, "").replace(/\s+/g, " ").trim();
+    return { series: series, season: season, episodes: episodes };
+  }
+
   async function renderCatalogDetail(imdbId, seq) {
     if (!/^tt\d+$/.test(imdbId)) { renderLibrary(seq); return; }
     var content = h("div", null, h("p", { class: "muted" }, "Loading…"));
@@ -1758,7 +1868,7 @@
         d.stars ? h("p", { class: "muted small", style: "margin:.4rem 0 0" }, d.stars) : null));
 
     // ---- actions ----
-    var listBtn = btn(wanted ? "✓ " + t("my_list", "My list") : t("list_add", "+ My list"), "plus", {
+    var listBtn = btn(wanted ? "✓ " + t("my_list", "My list") : t("list_add", "My list"), "plus", {
       class: "btn" + (wanted ? " on" : ""),
       onclick: async function () {
         var next = !state.wanted[d.imdbId];
@@ -1766,7 +1876,7 @@
           var r = await rpc("SetWanted", { imdbId: d.imdbId, on: next, title: d.title, year: d.year || 0 });
           if (r.on) state.wanted[d.imdbId] = { imdbId: d.imdbId, title: d.title, year: d.year || 0 };
           else delete state.wanted[d.imdbId];
-          listBtn.textContent = r.on ? "✓ " + t("my_list", "My list") : t("list_add", "+ My list");
+          listBtn.textContent = r.on ? "✓ " + t("my_list", "My list") : t("list_add", "My list");
           listBtn.classList.toggle("on", r.on);
           toast(r.on ? t("list_added", "Added to My list ✓") : t("list_removed", "Removed from My list"), "ok");
         } catch (err) { toast(err.message || "failed", "error"); }
@@ -1801,18 +1911,19 @@
       }));
     }
     actionBar.append(
-      btn(t("find_torrents", "Find torrents"), "search", {
+      d.kind === "series" ? h("span") : btn(t("find_torrents", "Find torrents"), "search", {
         class: "btn btn-ghost",
         onclick: function () {
           torrentPicker({ title: d.title, year: d.year || 0, imdbId: d.imdbId, query: d.title + (d.kind === "series" ? "" : d.year ? " " + d.year : "") });
         },
       }),
       listBtn,
-      local ? btn(t("library_page", "Library page"), "info", { class: "btn btn-ghost", onclick: function () { location.hash = "#/title/" + local.titleId; } }) : h("span"));
+      local ? btn("Save", "plus", { class: "btn btn-ghost", onclick: function () { saveMenu(local.titleId, d.title); } }) : h("span"),
+      h("span"));
 
     // ---- info card ----
     var infoCard = h("div", { class: "card", style: "margin-top:1rem" },
-      h("h2", null, t("about", "About")),
+      h("h2", { class: "about-h" }, t("about", "About")),
       h("p", { class: "muted small" },
         (d.kind === "series" ? t("kind_series", "Series") : t("kind_movie", "Movie")) +
         (d.year ? " · " + d.year : "") +
@@ -1838,6 +1949,27 @@
         seasonsCard.append(h("p", { class: "muted" }, t("no_episode_data", "Episode data is unavailable right now. Try again later.")));
       } else {
         var currentSeason = seasons[0].season;
+        var have = {};
+        try {
+          var lib = await rpc("ListTitles", { limit: 500 });
+          (lib.titles || []).filter(function (x) { return x.imdbId === d.imdbId; }).forEach(function (x) {
+            (x.releases || []).forEach(function (r) {
+              var p = r.file && parseEpisodes(r.file);
+              if (!p) p = r.file && parseEpisodes(r.releaseName);
+              (p ? p.episodes : []).forEach(function (n) {
+                // long anime runs number episodes across seasons
+                var sn = p.season, num = n;
+                if (sn === 1) for (var i = 0; i < seasons.length; i++) {
+                  var len = (seasons[i].episodes || []).length;
+                  if (!seasons[i].season) continue;
+                  if (num <= len) { sn = seasons[i].season; break; }
+                  num -= len;
+                }
+                have[sn + ":" + num] = { titleId: x.id, file: r.file };
+              });
+            });
+          });
+        } catch (e) { /* show the list without marks */ }
         seasons.forEach(function (sn) {
           seasonTabs.append(h("button", {
             class: "tab",
@@ -1856,8 +1988,11 @@
          *  human dates, an Upcoming chip for unaired episodes, and the
          *  still itself opens the release picker. */
         function epRow(ep) {
+          var mine = have[ep.season + ":" + ep.episode];
+          function watch() { location.hash = "#/watch/" + mine.titleId + "?file=" + encodeURIComponent(mine.file); }
           var q = d.title + " s" + String(ep.season).padStart(2, "0") + "e" + String(ep.episode).padStart(2, "0");
           function openPicker() {
+            if (mine) return watch();
             // v14: the clicked episode drives the smart filter — the
             // backend only returns releases that really contain it.
             var absolute = ep.episode;
@@ -1894,15 +2029,14 @@
           }
           if (ep.runtimeMinutes) meta.append(chip(ep.runtimeMinutes + " " + t("min_short", "min")));
           if (ep.rating) meta.append(chip("★ " + ep.rating, "ok"));
-          return h("div", { class: "row-item ep-row" },
+          return h("div", { class: "row-item ep-row" + (mine ? " ep-have" : "") },
             art,
             h("div", { class: "row-main" },
               h("div", { class: "row-title", style: "cursor:pointer", onclick: openPicker }, "S" + ep.season + "E" + ep.episode + " · " + ep.name),
               meta,
               ep.summary ? h("div", { class: "row-sub muted ep-summary" }, ep.summary) : null),
-            btn(t("play"), "play", {
-              class: "btn btn-primary btn-small",
-              title: t("play_searches_torrents", "Play searches torrents — you pick the release"),
+            btn(mine ? t("play") : "Find", mine ? "play" : "search", {
+              class: "btn btn-small " + (mine ? "btn-primary" : "btn-ghost"),
               onclick: openPicker,
             }));
         }
@@ -2067,7 +2201,7 @@
       out.replaceChildren(shelf("Fits before " + time.value, fits.map(function (x) { return shelfTile(x.tt); })) ||
         h("p", { class: "muted" }, "Nothing downloaded fits before " + time.value + "."));
     }
-    return h("section", { class: "shelf" }, h("div", { class: "shelf-head" }, h("h2", null, "Finish tonight")),
+    return h("section", { class: "shelf finish-tonight" }, h("div", { class: "shelf-head" }, h("h2", null, "Finish tonight")),
       time, " ", btn("Show", "play", { class: "btn btn-ghost btn-small", onclick: show }), out);
   }
 
@@ -2345,6 +2479,7 @@
       return;
     }
     if (seq !== state.routeSeq) return;
+    if (title.kind === "series" && title.imdbId) { location.replace("#/catalog/" + title.imdbId); return; }
 
     var releases = title.releases || [];
     var ready = releases.filter(function (x) { return x.file; });
@@ -2420,7 +2555,7 @@
 
     // --- info panel ---
     var infoCard = h("div", { class: "card", style: "margin-top:1rem" },
-      h("h2", null, t("about", "About")),
+      h("h2", { class: "about-h" }, t("about", "About")),
       h("p", { class: "muted small" },
         (title.kind === "series" ? t("kind_series", "Series") : t("kind_movie", "Movie")) +
         (title.year ? " · " + title.year : "") +
@@ -2469,21 +2604,14 @@
     }
 
     // --- releases ---
-    var releasesCard = h("div", { class: "card", style: "margin-top:1rem" }, h("h2", null, t("releases", "Releases & quality")));
+    var releasesCard = h("div", { class: "card", style: "margin-top:1rem" }, h("h2", null, "Files"));
     if (!releases.length) releasesCard.append(h("p", { class: "muted" }, t("no_releases", "No releases scanned yet — acquire one from Search.")));
     releases.forEach(function (r) {
       var scoreBar = h("span", { class: "score-bar", "aria-hidden": "true" });
       scoreBar.append(h("span", { style: "width:" + Math.round((r.score || 0) * 100) + "%" }));
       releasesCard.append(h("div", { class: "row-item" },
         h("div", { class: "row-main" },
-          h("div", { class: "row-title" }, r.releaseName),
-          h("div", { class: "tile-meta" },
-            chip(r.source || "?"),
-            chip(fmtBytes(r.sizeBytes)),
-            chip(r.seeders + " " + t("seeders", "seeders")),
-            r.file ? chip(t("ready", "Ready"), "ok") : chip(t("not_downloaded", "Not downloaded")),
-            r.hasSubtitle ? chip(t("subtitles"), "accent", "cc") : null),
-          h("div", { class: "row-sub" }, "score ", String(r.score), " ", scoreBar)),
+          h("div", { class: "row-title", title: r.releaseName }, quality(r.releaseName) + " · " + fmtBytes(r.sizeBytes) + (r.hasSubtitle ? " · CC" : ""))),
         r.file && r.file !== file ? btn(t("play_this_cut"), "play", {
           class: "btn btn-ghost btn-small",
           onclick: function () { location.hash = "#/watch/" + titleId + "?file=" + encodeURIComponent(r.file); },
@@ -2500,6 +2628,8 @@
           },
         }) : null));
     });
+
+    releasesCard.append(btn("Save to playlist", "plus", { class: "btn btn-ghost btn-small", onclick: function () { saveMenu(titleId, title.name); } }));
 
     // --- chapters ---
     var chaptersCard = null;
@@ -2629,6 +2759,9 @@
   }
 
   function titleTile(tt, rowCard) {
+    return withSave(titleTileRaw(tt, rowCard), tt);
+  }
+  function titleTileRaw(tt, rowCard) {
     var fav = !!state.favorites[tt.id];
     var onList = !!state.watchlist[tt.id];
     var file = playableFile(tt);
@@ -3111,24 +3244,18 @@
     // v16: WORLDWIDE coming — keyless /api/coming (TVMaze + premieres),
     // every show on air around the world, countdown ticking to the second.
     var worldHead = h("h2", { class: "section-title" }, t("coming_worldwide", "Coming worldwide"));
-    var worldList = h("div", { class: "cal-list" });
+    var worldList = h("div");
     function loadWorldwide() {
       restJson("/api/coming?days=6").then(function (data) {
-        var now = Date.now();
-        var items = ((data && data.items) || []).filter(function (it) { return (it.airStamp || 0) > now; }).slice(0, 30);
+        var items = ((data && data.items) || []).filter(function (it) { return (it.airStamp || 0) > Date.now(); });
         worldList.replaceChildren();
-        if (!items.length) {
-          worldList.append(h("p", { class: "muted" }, t("no_worldwide", "Nothing in the worldwide schedule right now.")));
-          return;
-        }
-        items.forEach(function (it) {
-          worldList.append(h("a", { class: "row-item", href: "#/search?q=" + encodeURIComponent(it.title || "") },
-            h("div", { class: "row-main" },
-              h("div", { class: "row-title" }, (it.title || "") + (it.kind === "movie" ? " · " + t("premiere", "Premiere") : " · S" + it.season + "E" + it.episode)),
-              h("div", { class: "row-sub muted" }, (it.network || "") + (it.country ? " · " + it.country : "") + " · " + new Date(it.airStamp).toLocaleString(undefined, { weekday: "short", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }))),
-            h("span", { class: "chip chip-accent", style: "font-variant-numeric:tabular-nums", dataset: { countdownTo: String(it.airStamp || 0) } }, fmtCountdown((it.airStamp || 0) - Date.now()))));
+        [["series", "Series and anime"], ["movie", "Movies"]].forEach(function (g) {
+          var list = items.filter(function (it) { return it.kind === g[0]; }).slice(0, 24);
+          if (list.length) worldList.append(h("h3", null, g[1]),
+            h("div", { style: "display:grid;gap:1rem;grid-template-columns:repeat(auto-fill,minmax(130px,1fr))" }, list.map(comingTile)));
         });
-        startComingTicker(seq); // live dd hh:mm:ss ticking
+        if (!items.length) worldList.append(h("p", { class: "muted" }, t("no_worldwide", "Nothing in the worldwide schedule right now.")));
+        startComingTicker(seq);
       }).catch(function () { worldList.replaceChildren(); });
     }
 
@@ -3156,7 +3283,7 @@
       if (seq !== state.routeSeq) return;
       var list = h("div", { class: "row-list" });
       (data.playlists || []).forEach(function (p) { list.append(playlistCard(p)); });
-      if (!(data.playlists || []).length) list.append(h("div", { class: "empty" }, "No playlists yet — create one or ask for a mood playlist."));
+      if (!(data.playlists || []).length) list.append(h("div", { class: "empty" }, "No playlists yet"));
 
       var nameInput = h("input", { type: "text", placeholder: t("new_playlist"), "aria-label": t("new_playlist") });
       var moodInput = h("input", { type: "text", placeholder: t("suggest_playlist") + " — e.g. cozy winter evening", "aria-label": t("suggest_playlist") });
@@ -3599,7 +3726,7 @@
     var status = statusChip(j.status);
     var stage = chip(JOB_STAGE_FRIENDLY[shortStage(j.stage)] || shortStage(j.stage), "accent");
     var sub = h("div", { class: "row-sub" }, j.detail || "—", " ", bar, " ", String(pct) + "%");
-    var title = h("div", { class: "row-title" }, (j.kind === "subtitle" ? "Subtitles" : "Acquire") + " · " + (j.releaseName || j.titleId || j.id));
+    var title = h("div", { class: "row-title" }, (j.kind === "subtitle" ? "Subtitles · " : "") + (niceName(j.releaseName) || j.titleId || j.id));
     var chips = h("div", { class: "tile-meta" }, status, stage, chip(new Date(j.updatedAt || Date.now()).toLocaleTimeString()));
     if (j.error) chips.append(chip(j.error, "danger", "warn"));
 
@@ -4212,8 +4339,7 @@
 
     var userCard = h("div", { class: "card", style: "margin-bottom:1rem" },
       h("h2", null, t("account")),
-      h("p", null, state.user ? state.user.name + " · " + state.user.email : ""),
-      h("p", { class: "muted small" }, "Signed in via " + (state.user ? state.user.provider : "") + ". Access tokens refresh automatically; refresh tokens last 30 days."),
+      h("p", null, state.user ? [state.user.name || state.user.username, state.user.email].filter(Boolean).join(" · ") : ""),
       h("div", { class: "field" }, h("label", null, "Active profile"), profileSelect),
     );
 
@@ -4231,7 +4357,7 @@
     // hand-made tokens. Drive = media storage; GitHub = job runners.
     var servicesCard = h("div", { class: "card", style: "margin-bottom:1rem" },
       h("h2", null, t("services", "Connected services")),
-      h("p", { class: "muted small" }, "Drive: deploy your Apps Script and paste its URL. GitHub: paste a token."));
+      null);
     var driveSvc = h("p", { class: "svc-status muted" }, "Checking Google Drive…");
     var ghSvc = h("p", { class: "svc-status muted" }, "Checking GitHub…");
     function ext(label, url) {
@@ -4722,6 +4848,7 @@
       h("h1", null, t("settings")),
       h("section", { class: "settings-grid" }, userCard, driveCard),
       adminCard || "",
+      aiCard(),
       keysCard(),
       cleanupCard(),
       h("h2", { class: "section-title" }, "Services"),
@@ -4836,7 +4963,7 @@
       // v17: Drive is per-user - suggest the connect to ANY account that has
       // not connected its own Drive yet, and only when the server has the
       // OAuth keys configured.
-      if (!d.connected && d.configured !== false) {
+      if (state.user && !d.connected && d.configured !== false) {
         var link = h("a", { role: "button", tabindex: "0", style: "color:inherit;font-weight:600", onclick: function () { connectService("drive"); } }, "Connect Google Drive storage →");
         toast(link, "ok");
       }

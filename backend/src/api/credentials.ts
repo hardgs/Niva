@@ -115,6 +115,38 @@ async function aesKey(env: Env): Promise<CryptoKey> {
   return crypto.subtle.importKey("raw", raw, "AES-GCM", false, ["encrypt", "decrypt"]);
 }
 
+async function seal(env: Env, userId: string, provider: string, value: string): Promise<void> {
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const cipher = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, await aesKey(env), enc.encode(value));
+  await env.DB.prepare("INSERT OR REPLACE INTO user_secrets (user_id, provider, iv, cipher, last4) VALUES (?, ?, ?, ?, ?)")
+    .bind(userId, provider, b64(iv), b64(cipher), provider === "ai" ? "" : value.slice(-4)).run();
+}
+
+async function open(env: Env, userId: string, provider: string): Promise<string> {
+  const row = await env.DB.prepare("SELECT iv, cipher FROM user_secrets WHERE user_id = ? AND provider = ?")
+    .bind(userId, provider).first<{ iv: string; cipher: string }>();
+  if (!row) return "";
+  return new TextDecoder().decode(await crypto.subtle.decrypt({ name: "AES-GCM", iv: unb64(row.iv) }, await aesKey(env), unb64(row.cipher)));
+}
+
+export async function handleAiSettings(req: Request, env: Env): Promise<Response> {
+  const { user } = await requireUser(env, req);
+  let cfg = JSON.parse((await open(env, user.id, "ai")) || '{"llm":"groq","asr":"groq"}');
+  if (req.method === "POST") {
+    const b = await body(req);
+    const llm = String(b.llm), asr = String(b.asr);
+    const host = String(b.host ?? "").trim().replace(/\/+$/, ""), model = String(b.model ?? "").trim();
+    if (!["groq", "cloudflare", "openai"].includes(llm) || !["groq", "cloudflare"].includes(asr)) return bad("Unknown type");
+    if (llm === "openai" && (!/^https:\/\/\S+$/.test(host) || !model)) return bad("Enter an https host and a model name");
+    // A saved key is only reused for the same host.
+    const key = String(b.key ?? "").trim() || (host === cfg.host ? cfg.key : "");
+    cfg = { llm, asr, host, model, key };
+    await seal(env, user.id, "ai", JSON.stringify(cfg));
+  }
+  const { key, ...shown } = cfg;
+  return json({ ...shown, hasKey: !!key }, 200, { "cache-control": "no-store" });
+}
+
 export async function handleKeys(req: Request, env: Env): Promise<Response> {
   const { user } = await requireUser(env, req);
   if (req.method === "POST") {
@@ -142,10 +174,30 @@ export async function handleRunnerKey(req: Request, env: Env): Promise<Response>
   const expected = await hmacB64u(env.INTERNAL_HMAC_SECRET, raw);
   if (!timingSafeEq(req.headers.get("x-niva-signature") ?? "", expected)) return bad("bad signature", 401);
   const { jobId } = JSON.parse(raw) as { jobId?: string };
-  const row = await env.DB.prepare(
-    "SELECT s.iv, s.cipher FROM jobs j JOIN user_secrets s ON s.user_id = j.user_id AND s.provider = 'groq' WHERE j.id = ?",
-  ).bind(String(jobId ?? "")).first<{ iv: string; cipher: string }>();
-  if (!row) return new Response("");
-  const plain = await crypto.subtle.decrypt({ name: "AES-GCM", iv: unb64(row.iv) }, await aesKey(env), unb64(row.cipher));
-  return new Response(new TextDecoder().decode(plain), { headers: { "cache-control": "no-store" } });
+  const job = await env.DB.prepare("SELECT user_id FROM jobs WHERE id = ?").bind(String(jobId ?? "")).first<{ user_id: string }>();
+  if (!job) return new Response("");
+  const groq = await open(env, job.user_id, "groq");
+  const ai = await open(env, job.user_id, "ai");
+  const out = ai ? "cfg:" + btoa(JSON.stringify({ ...JSON.parse(ai), groq })) : groq;
+  return new Response(out, { headers: { "cache-control": "no-store" } });
+}
+
+export async function handleRunnerAi(req: Request, env: Env): Promise<Response> {
+  const raw = await req.arrayBuffer();
+  const digest = [...new Uint8Array(await crypto.subtle.digest("SHA-256", raw))].map((x) => x.toString(16).padStart(2, "0")).join("");
+  if (!timingSafeEq(req.headers.get("x-niva-signature") ?? "", await hmacB64u(env.INTERNAL_HMAC_SECRET, digest))) return bad("bad signature", 401);
+  const ai = (env as any).AI;
+  const type = req.headers.get("content-type") ?? "";
+  if (type.startsWith("multipart/")) {
+    const file = (await new Response(raw, { headers: { "content-type": type } }).formData()).get("file") as unknown as Blob;
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    let bin = "";
+    for (let i = 0; i < bytes.length; i += 32768) bin += String.fromCharCode(...bytes.subarray(i, i + 32768));
+    const out = await ai.run("@cf/openai/whisper-large-v3-turbo", { audio: btoa(bin) });
+    const ts = (n: number) => new Date(Math.round(n * 1000)).toISOString().slice(11, 23).replace(".", ",");
+    return new Response((out.segments ?? []).map((g: any, i: number) => `${i + 1}\n${ts(g.start)} --> ${ts(g.end)}\n${g.text.trim()}\n`).join("\n"));
+  }
+  const { messages } = JSON.parse(new TextDecoder().decode(raw));
+  const out = await ai.run("@cf/meta/llama-3.3-70b-instruct-fp8-fast", { messages, max_tokens: 4096 });
+  return json({ choices: [{ message: { content: out.response } }] });
 }
