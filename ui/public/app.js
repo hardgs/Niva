@@ -28,7 +28,8 @@
    *  one dominant hue for surfaces, a complementary accent, analogous
    *  support, all AA-checked. See styles.css "THEMES" for the color math. */
   var THEME_COLORS = {
-    midnight: "#0b0c10",
+    midnight: "#070a18",
+    aurora: "#070810",
     noir: "#0c0f0e",
     daylight: "#f2f5fc",
     matcha: "#0c120e",
@@ -39,6 +40,51 @@
     try { localStorage.setItem(THEME_KEY, name); } catch (e) { /* private mode */ }
     var meta = document.querySelector('meta[name="theme-color"]');
     if (meta) meta.setAttribute("content", THEME_COLORS[name]);
+    // Re-check the accent override against the new background.
+    applyAppearance(loadAppearance());
+  }
+
+  // Appearance Studio (v50): every control maps to <html> CSS vars / data attributes.
+  var APPEARANCE_KEY = "niva.appearance";
+  var APPEARANCE_DEFAULTS = { accent: "", density: "comfortable", poster: "medium", radius: "soft", scale: 100, motion: "auto" };
+  var APPEARANCE_RADII = { sharp: ["8px", "6px", "4px"], soft: ["16px", "10px", "8px"], round: ["22px", "16px", "12px"] };
+  function loadAppearance() {
+    try { return Object.assign({}, APPEARANCE_DEFAULTS, JSON.parse(localStorage.getItem(APPEARANCE_KEY) || "{}") || {}); }
+    catch (e) { return Object.assign({}, APPEARANCE_DEFAULTS); }
+  }
+  function validHexColor(c) { return typeof c === "string" && /^#[0-9a-f]{6}$/i.test(c); }
+  function relLum(hex) {
+    var v = [1, 3, 5].map(function (i) { var c = parseInt(hex.slice(i, i + 2), 16) / 255; return c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4); });
+    return 0.2126 * v[0] + 0.7152 * v[1] + 0.0722 * v[2];
+  }
+  function cssHex(str, fallback) {
+    str = String(str || "").trim();
+    if (validHexColor(str)) return str;
+    var m = /^rgba?\((\d+),\s*(\d+),\s*(\d+)/i.exec(str);
+    return m ? "#" + [m[1], m[2], m[3]].map(function (n) { return ("0" + Number(n).toString(16)).slice(-2); }).join("") : fallback;
+  }
+  function applyAppearance(prefs) {
+    prefs = Object.assign({}, APPEARANCE_DEFAULTS, prefs || {});
+    var root = document.documentElement, ok = true;
+    var accent = validHexColor(prefs.accent) ? prefs.accent : "";
+    if (accent) {
+      var la = relLum(accent), lb = relLum(cssHex(getComputedStyle(root).getPropertyValue("--bg"), "#0b0c10"));
+      if ((Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05) < 3) { accent = ""; ok = false; }
+    }
+    if (accent) {
+      var rgb = [1, 3, 5].map(function (i) { return parseInt(accent.slice(i, i + 2), 16); });
+      root.style.setProperty("--accent", accent);
+      root.style.setProperty("--ring", "rgba(" + rgb.join(",") + ",.22)");
+      root.style.setProperty("--focus-ring", accent);
+    } else { ["--accent", "--ring", "--focus-ring"].forEach(function (v) { root.style.removeProperty(v); }); }
+    root.dataset.density = prefs.density === "compact" ? "compact" : "comfortable";
+    root.dataset.poster = ["small", "medium", "large"].indexOf(prefs.poster) >= 0 ? prefs.poster : "medium";
+    root.dataset.motion = prefs.motion === "reduced" ? "reduced" : "auto";
+    var scale = Number(prefs.scale);
+    root.style.fontSize = scale >= 85 && scale <= 130 && scale !== 100 ? scale + "%" : "";
+    var r = APPEARANCE_RADII[prefs.radius] || APPEARANCE_RADII.soft;
+    ["--radius", "--radius-sm", "--radius-xs"].forEach(function (v, i) { root.style.setProperty(v, r[i]); });
+    return ok;
   }
 
   var state = {
@@ -2130,12 +2176,42 @@
     }).slice(0, 12);
     var similarShelf = similar.length ? shelf(t("more_like_this"), similar.map(function (x) { return catalogTile(x); })) : null;
 
+    // Parents guide (v50): advisory categories from the backend; never invented.
+    var PL = { nudity: "Nudity", sex: "Sexual content", violence: "Violence", gore: "Gore", language: "Language", drugs: "Drugs & alcohol", frightening: "Frightening scenes" };
+    var guideCard = h("div", { class: "card", style: "margin-top:1rem" }, h("h2", null, t("parents_guide", "Parents guide")));
+    if (/^tt\d+$/.test(d.imdbId)) {
+      Promise.all([
+        rest("/api/parents/" + encodeURIComponent(d.imdbId)).then(function (r) { return r.ok ? r.json() : null; }).catch(function () { return null; }),
+        rest("/api/screenwise/" + encodeURIComponent(d.imdbId)).then(function (r) { return r.ok ? r.json() : null; }).catch(function () { return null; }),
+      ]).then(function (res) {
+        var g = res[0], s = res[1], cats = (g && g.categories) || {}, badges = h("div", { class: "adv-badges" }), lines = [];
+        Object.keys(PL).forEach(function (k) {
+          var sev = String(cats[k] || (k === "nudity" && g ? g.nuditySeverity : "") || "unknown").toLowerCase();
+          if (sev === "unknown") return;
+          badges.append(chip(PL[k] + ": " + sev, sev === "none" ? "ok" : sev === "severe" ? "danger" : sev === "mild" ? "" : "warn"));
+        });
+        if (g && g.goreAdvisory && !(cats.gore && cats.gore !== "unknown")) badges.append(chip("Gore / intense content", "warn"));
+        if (d.mpaa) lines.push("Official rating: " + d.mpaa + ".");
+        if (s && s.safe >= 0) lines.push("Screenwise: safety " + s.safe + ", wholesome " + s.wholesome + ", recommended age " + s.recommendedAge + "+.");
+        if (!badges.children.length) lines.push("No category advisories are available for this title — the source has no entry or did not respond.");
+        var prof = state.profiles.filter(function (p) { return p.id === state.activeProfile; })[0];
+        var kind = prof ? (prof.kind || "adult") : "adult";
+        lines.push(kind === "kids" ? "Kids profile: titles without advisory data are hidden (fail closed)."
+          : kind === "moral" ? "Moral profile: the official rating still applies when advisory data is missing; custom category rules always apply."
+          : "Adult profile: no content filters apply.");
+        guideCard.append(badges, h("p", { class: "muted small adv-note" }, lines.join(" ")));
+      });
+    } else {
+      guideCard.append(h("p", { class: "muted small" }, "No advisory lookup is possible without an IMDb id."));
+    }
+
     content.replaceChildren(
       h("div", { class: "player-head" },
         h("a", { href: "#/home", class: "btn btn-ghost btn-small back-chip" }, "← " + t("nav_home"))),
       hero,
       actionBar,
       infoCard,
+      guideCard,
       seasonsCard || h("span"),
       similarShelf || h("span"),
     );
@@ -2789,16 +2865,6 @@
     return null;
   }
 
-  function rowScroller(children) {
-    var row = h("div", { class: "row-scroll", role: "list", tabindex: "0" });
-    children.forEach(function (c) {
-      var wrap = h("div", { role: "listitem" });
-      wrap.append(c);
-      row.append(wrap);
-    });
-    return row;
-  }
-
   function errorBox(err) {
     var box = h("div", { class: "empty" }, String(err && err.message ? err.message : err));
     if (err && err.errorId) {
@@ -3092,12 +3158,6 @@
         h("div", { class: "filters" }, tabs)),
       results), "search");
     if (q0) run();
-  }
-
-  var titleCache = [];
-  function findTileByIdCache(id) {
-    for (var i = 0; i < titleCache.length; i++) if (titleCache[i].id === id) return titleCache[i];
-    return { id: id, name: id, releases: [] };
   }
 
   function fmtTime(sec) {
@@ -5179,16 +5239,17 @@
       ghSvc.textContent = "";
     });
 
-    // ---- appearance (themes — Newton color-wheel palettes) ----------------
+    // ---- appearance studio (v50) ------------------------------------------
     var THEMES = [
-      ["midnight", "Midnight", "Cinema black · orange accent"],
+      ["midnight", "Midnight", "Deep navy · indigo & violet"],
+      ["aurora", "Aurora", "Violet night · cyan & lavender"],
       ["noir", "Noir", "Charcoal · teal & coral"],
       ["daylight", "Daylight", "Light · blue & orange"],
       ["matcha", "Matcha", "Deep green · lime & rose"],
     ];
     var appearanceCard = h("div", { class: "card", style: "margin-bottom:1rem" },
       h("h2", null, t("appearance", "Appearance")),
-      h("p", { class: "muted small" }, "Palettes follow the color wheel (Newton-style harmony): each accent has a complementary partner and analogous support, and every theme passes WCAG AA."));
+      h("p", { class: "muted small" }, "Theme, accent, density, poster size, shape, text size and motion. Every control applies to all screens and persists on this device."));
     var swatches = h("div", { class: "swatch-row", role: "radiogroup", "aria-label": t("appearance", "Appearance") });
     THEMES.forEach(function (th) {
       var on = (localStorage.getItem("niva.theme") || "midnight") === th[0];
@@ -5210,7 +5271,45 @@
       });
       swatches.append(b);
     });
-    appearanceCard.append(swatches);
+
+    var prefs = loadAppearance();
+    var accentMsg = h("span", { class: "muted small", role: "status", "aria-live": "polite" });
+    function commit(patch) {
+      prefs = Object.assign({}, prefs, patch);
+      var ok = applyAppearance(prefs);
+      try { localStorage.setItem(APPEARANCE_KEY, JSON.stringify(ok ? prefs : Object.assign({}, prefs, { accent: "" }))); } catch (e) {}
+      accentMsg.textContent = ok ? "" : "That accent needs 3:1 contrast with the background — the theme accent is used instead.";
+    }
+    var accentInput = h("input", { type: "color", class: "accent-pick", "aria-label": "Custom accent color", value: validHexColor(prefs.accent) ? prefs.accent : "#f5b13d" });
+    accentInput.addEventListener("input", function () { commit({ accent: accentInput.value }); });
+    var accentRow = h("div", { class: "accent-row" }, accentInput,
+      btn("Use theme accent", "spark", { class: "btn btn-ghost btn-small", onclick: function () { accentInput.value = "#f5b13d"; commit({ accent: "" }); } }), accentMsg);
+    function selectField(label, value, options, key) {
+      var sel = h("select");
+      options.forEach(function (o) { sel.append(h("option", { value: o[0], selected: value === o[0] }, o[1])); });
+      sel.addEventListener("change", function () { var p = {}; p[key] = sel.value; commit(p); });
+      return h("label", { class: "appearance-field" }, h("span", null, label), sel);
+    }
+    var scaleVal = h("span", null, String(prefs.scale || 100) + "%");
+    var scaleInput = h("input", { type: "range", min: "85", max: "130", step: "5", value: String(prefs.scale || 100), "aria-label": "Text size" });
+    scaleInput.addEventListener("input", function () { scaleVal.textContent = scaleInput.value + "%"; commit({ scale: Number(scaleInput.value) }); });
+    var studio = h("div", { class: "appearance-grid" },
+      h("div", { class: "appearance-field" }, h("span", null, "Accent color"), accentRow),
+      selectField("Density", prefs.density, [["comfortable", "Comfortable"], ["compact", "Compact"]], "density"),
+      selectField("Poster size", prefs.poster, [["small", "Small"], ["medium", "Medium"], ["large", "Large"]], "poster"),
+      selectField("Corner shape", prefs.radius, [["sharp", "Sharp"], ["soft", "Soft"], ["round", "Round"]], "radius"),
+      h("label", { class: "appearance-field" }, h("span", null, "Text size"), h("div", { class: "accent-row" }, scaleInput, scaleVal)),
+      selectField("Motion", prefs.motion, [["auto", "Follow system"], ["reduced", "Reduced motion"]], "motion"));
+    var resetBtn = btn("Reset appearance", "close", {
+      class: "btn btn-ghost btn-small",
+      onclick: function () {
+        try { localStorage.removeItem(APPEARANCE_KEY); } catch (e) {}
+        applyAppearance(APPEARANCE_DEFAULTS);
+        toast("Appearance reset to defaults", "ok");
+        renderSettings();
+      },
+    });
+    appearanceCard.append(swatches, studio, h("div", { style: "display:flex;gap:.5rem;flex-wrap:wrap;margin-top:.4rem" }, resetBtn));
 
     // ---- integrations + data ----
     var integrationCard = h("div", { class: "card", style: "margin-bottom:1rem" }, h("h2", null, t("import") + " & sync"));
@@ -5861,6 +5960,7 @@
 
   async function boot() {
     applyTheme(localStorage.getItem(THEME_KEY) || "midnight");
+    applyAppearance(loadAppearance());
     // v48: performance profile applies from the first paint.
     document.documentElement.dataset.perf = localStorage.getItem("niva.perf") || "balanced";
     app.replaceChildren(h("div", { class: "splash" }, "Loading Niva…"));

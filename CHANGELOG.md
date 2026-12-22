@@ -1,3 +1,51 @@
+## v50 — audit pass: content-gate correctness, RPC contracts, anime fairness, artwork, Appearance Studio and Nova identity
+
+### Fixed
+- **Content gate ignored profile rules and could be bypassed.** `lib/gate.ts`
+  accepted a `rules` argument and never used it; `profiles.rules_json` and
+  `profile_rules` were never read. A passing Screenwise score returned before
+  category limits were checked. Partial advisory data was treated as safe.
+  The gate now has explicit outcomes (`allowed`, `blocked`,
+  `allowed_with_warning`, `insufficient`), enforces MPAA → explicit category
+  rules (independently of Screenwise) → Screenwise → Parents Guide → unknown
+  policy → warning-only mode. `loadGateProfile()` loads full thresholds and
+  rules, and all callers use it (recs, catalog, transcripts, onboarding,
+  cold start, family row). Restricted profiles also gate rows without an IMDb
+  id and never receive TMDB-only cards.
+- **12 recommendation/onboarding RPCs were missing from the native wire
+  schema and `.proto`.** Added `ListRecommended`, `GetTasteProfile`,
+  `UpdateTastePreferences`, `RecordTasteFeedback`, `GetOnboardingState`,
+  `SaveOnboardingStep`, `CompleteOnboarding`, `ResetOnboarding`, `ListGenres`,
+  `ListOnboardingTitles`, `ListInitialRecommendations` and their messages.
+  New `tests/rpc-schema.test.ts` locks handlers, `wire.json` and `niva.proto`
+  together and round-trips the new messages.
+- **Anime could be squeezed out of `/api/coming`.** `mergeComingItems()` now
+  reserves up to 45% of the response cap for anime, dedupes by id and sorts by
+  air time. New `tests/coming.test.ts`.
+- **TMDB enrichment did not write `titles.poster_url`.** Background enrichment
+  now fills it when empty; recommendation cards fall back to it.
+- **Parents Guide parsing** now produces 7 advisory categories (nudity, sex,
+  violence, gore, language, drugs, frightening). Unreported categories stay
+  `unknown` (never guessed).
+
+### Added
+- **Parents Guide card** on title details: category chips, official rating,
+  Screenwise scores, unknown-data notice and the active profile policy.
+- **Appearance Studio**: custom accent with 3:1 contrast validation, density,
+  poster size, corner shape, text size (85–130%), reduced motion, reset to
+  defaults, persistence in `localStorage` and a pre-paint script in
+  `index.html`.
+- **Nova identity layer** and an **Aurora** theme: deep navy default palette
+  with indigo/violet accents, ambient background light, glass topbar/dock,
+  cinematic hero, refined cards/buttons, larger TV focus and cards.
+- `tests/gate.test.ts` (22 tests).
+
+### Changed
+- Static payload budget is now an informational report, not a hard limit.
+- GitHub Actions: `acquire.yml` / `subtitle.yml` use shallow sparse checkout
+  (`backend/actions` only); `release.yml` / `deploy.yml` use `fetch-depth: 1`.
+- Removed unused `rowScroller` and `findTileByIdCache` helpers.
+
 # Changelog
 
 All notable changes to Niva are documented here. Format follows

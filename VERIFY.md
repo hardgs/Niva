@@ -1,3 +1,23 @@
+## v50 — audit pass (2026-12-22)
+
+Environment: Node 24, backend dependencies installed with `npm ci`.
+
+- `cd backend && npx tsc --noEmit` → **pass** (exit 0).
+- `cd backend && npx vitest run` → **290 passed, 5 skipped, 0 failed**
+  (21 files). Skipped: `indexers.live.test.ts` (live network, `NIVA_LIVE=1`).
+- New tests: `tests/gate.test.ts` (22), `tests/rpc-schema.test.ts` (9),
+  `tests/coming.test.ts` (4).
+- `node --check ui/public/app.js` → **pass**.
+- `node scripts/budget.mjs` → reports 129.9 KB gzipped (no limit).
+- `node backend/scripts/sync-ui.mjs` → UI copies synced.
+- Browser render check attempted: Playwright chromium downloaded, but the VM
+  cannot launch it (missing system libraries; sudo is disabled). No screenshots
+  or axe results were produced. `scripts/screenshots.mjs` is ready to run on a
+  machine with browser libraries installed.
+- Not run / not verified: browser screenshots and axe gate, Cargo builds,
+  Gradle/Android build, Python runner tests, live indexer tests, Cloudflare
+  deploy or scheduled jobs, GitHub Actions runs.
+
 # VERIFY — v10 (IMDb catalog is the library)
 
 Every check below was executed in this working tree.

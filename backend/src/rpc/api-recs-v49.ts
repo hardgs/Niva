@@ -19,6 +19,7 @@ import { ConnectError } from "../http";
 import { bool as getBool, str as getStr, unary, type RpcContext } from "./connect";
 import { ownProfile } from "../api/watch";
 import { coldStartRecommendations, invalidateSnapshots, recommend, type RecItem } from "../recs/engine";
+import { loadGateProfile, type GateProfile } from "../lib/gate";
 import { bumpTasteVersion, invalidateTasteCache, loadTasteProfile, saveTasteProfile, tasteFromOnboarding, type Era, type OnboardingAnswers, type RuntimePref, type TypePref } from "../recs/taste";
 import { kvGet, kvPut } from "../lib/kv";
 import { tmdbDiscover, tmdbEnabled, tmdbGenres, tmdbImage } from "../lib/tmdb";
@@ -30,11 +31,8 @@ function validStep(step: string): string {
   return (ONBOARDING_STEPS as readonly string[]).includes(step) ? step : "welcome";
 }
 
-async function gateProfileOf(c: RpcContext, profileId: string): Promise<{ kind: "adult" | "kids" | "moral" }> {
-  const row = await c.env.DB.prepare("SELECT kind FROM profiles WHERE id = ? AND user_id = ?")
-    .bind(profileId, c.user.id)
-    .first<{ kind: string }>();
-  return { kind: (row?.kind ?? "adult") as "adult" | "kids" | "moral" };
+async function gateProfileOf(c: RpcContext, profileId: string): Promise<GateProfile> {
+  return loadGateProfile(c.env, c.user.id, profileId);
 }
 
 function toWire(it: RecItem) {
@@ -66,8 +64,7 @@ unary("ListRecommended", async (c) => {
   const profileId = await ownProfile(c.env, c.user, getStr(c.body, "profileId", "profile_id"));
   const limit = Math.min(Math.max(Math.trunc(Number(c.body.limit ?? 18) || 18), 1), 40);
   const refresh = getBool(c.body, "refresh");
-  const { kind } = await gateProfileOf(c, profileId);
-  const profile = { id: profileId, kind };
+  const profile = await gateProfileOf(c, profileId);
   if (refresh) {
     // Explicit user action ("Refresh recommendations") — may compute with
     // cached fingerprints; anything still missing goes to background
@@ -252,7 +249,8 @@ unary("CompleteOnboarding", async (c) => {
   const vector = tasteFromOnboarding(answers as OnboardingAnswers, (answers.genreNames as Record<string, string>) ?? {});
   await saveTasteProfile(c.env, profileId, vector);
   await invalidateSnapshots(c.env, profileId);
-  const items = await coldStartRecommendations(c.env, profileId, answers, c.execCtx).catch(() => [] as RecItem[]);
+  const gateProfile = await gateProfileOf(c, profileId);
+  const items = await coldStartRecommendations(c.env, profileId, answers, c.execCtx, gateProfile).catch(() => [] as RecItem[]);
   if (items.length) {
     const snapshotKey = `1:${Math.floor(Date.now() / 86400_000)}:home`;
     await c.env.DB.prepare(
@@ -355,6 +353,7 @@ unary("ListInitialRecommendations", async (c) => {
   } catch {
     answers = {};
   }
-  const items = await coldStartRecommendations(c.env, profileId, answers, c.execCtx).catch(() => [] as RecItem[]);
+  const gateProfile = await gateProfileOf(c, profileId);
+  const items = await coldStartRecommendations(c.env, profileId, answers, c.execCtx, gateProfile).catch(() => [] as RecItem[]);
   return { items: items.map(toWire) };
 });

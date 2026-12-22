@@ -137,15 +137,41 @@ export async function fetchTitleMeta(env: Env, imdbId: string, execCtx?: Executi
 
 // ------------------------------------------------------------------ Parents Guide
 
+export type AdvisorySeverity = "none" | "mild" | "moderate" | "severe" | "unknown";
+
 export interface ParentsGuide {
-  nuditySeverity: "none" | "mild" | "moderate" | "severe" | "unknown";
+  nuditySeverity: AdvisorySeverity;
   goreAdvisory: boolean;
+  /** Per-category severity; a category the upstream did not report stays
+   *  "unknown" (absence of a report is not proof of "none"). */
+  categories: Record<string, AdvisorySeverity>;
+  /** Where the advisory data came from. */
+  source: "imdb-parents-guide";
 }
 
 const SEVERITY_ORDER = ["none", "mild", "moderate", "severe"];
+const GUIDE_CATEGORIES = ["nudity", "sex", "violence", "gore", "language", "drugs", "frightening"] as const;
+
+function guideCategory(label: string): (typeof GUIDE_CATEGORIES)[number] | null {
+  if (label.includes("nudit")) return "nudity";
+  if (label.includes("sex")) return "sex";
+  if (label.includes("gore") || label.includes("blood")) return "gore";
+  if (label.includes("violen")) return "violence";
+  if (label.includes("language") || label.includes("profan")) return "language";
+  if (label.includes("drug") || label.includes("substance") || label.includes("alcohol") || label.includes("smok")) return "drugs";
+  if (label.includes("fright") || label.includes("intense")) return "frightening";
+  return null;
+}
 
 export function parseParentsGuide(data: unknown): ParentsGuide {
-  const out: ParentsGuide = { nuditySeverity: "unknown", goreAdvisory: false };
+  const categories: Record<string, AdvisorySeverity> = {};
+  for (const c of GUIDE_CATEGORIES) categories[c] = "unknown";
+  const out: ParentsGuide = {
+    nuditySeverity: "unknown",
+    goreAdvisory: false,
+    categories,
+    source: "imdb-parents-guide",
+  };
   if (!data || typeof data !== "object") return out;
   const obj = data as Record<string, unknown>;
   const items = (Array.isArray(obj.items) ? obj.items : []) as Record<string, unknown>[];
@@ -153,16 +179,20 @@ export function parseParentsGuide(data: unknown): ParentsGuide {
     const label = String(item.label ?? item.title ?? "").toLowerCase();
     const severity = String(item.severity ?? item.status ?? "").toLowerCase();
     const rank = SEVERITY_ORDER.indexOf(severity as (typeof SEVERITY_ORDER)[number]);
-    if (label.includes("nudity") && rank >= 0) {
-      const current = SEVERITY_ORDER.indexOf(out.nuditySeverity);
-      if (out.nuditySeverity === "unknown" || rank > current) {
-        out.nuditySeverity = severity as ParentsGuide["nuditySeverity"];
-      }
-    }
-    if (label.includes("frightening") || label.includes("gore") || label.includes("violence")) {
-      if (rank >= SEVERITY_ORDER.indexOf("moderate")) out.goreAdvisory = true;
+    if (rank < 0) continue;
+    const cat = guideCategory(label);
+    if (cat) {
+      const current = categories[cat];
+      const currentRank = SEVERITY_ORDER.indexOf(current as (typeof SEVERITY_ORDER)[number]);
+      if (current === "unknown" || rank > currentRank) categories[cat] = severity as AdvisorySeverity;
     }
   }
+  out.nuditySeverity = (categories.nudity ?? "unknown") as AdvisorySeverity;
+  const goreRank = categories.gore === "unknown" ? -1 : SEVERITY_ORDER.indexOf(categories.gore as (typeof SEVERITY_ORDER)[number]);
+  const violRank = categories.violence === "unknown" ? -1 : SEVERITY_ORDER.indexOf(categories.violence as (typeof SEVERITY_ORDER)[number]);
+  const frightRank = categories.frightening === "unknown" ? -1 : SEVERITY_ORDER.indexOf(categories.frightening as (typeof SEVERITY_ORDER)[number]);
+  // Legacy flag: any graphic gore OR moderate+ gore/violence/frightening.
+  out.goreAdvisory = goreRank >= 2 || violRank >= 2 || frightRank >= 2;
   return out;
 }
 

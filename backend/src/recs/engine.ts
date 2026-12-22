@@ -292,7 +292,7 @@ export interface RecommendOpts {
   snapshotOnly?: boolean;
 }
 
-const TITLE_COLS = "id, name, year, kind, imdb_id, tmdb_id, tmdb_type, fingerprint, metadata, poster_url";
+const TITLE_COLS = "id, name, year, kind, imdb_id, mpaa, tmdb_id, tmdb_type, fingerprint, metadata, poster_url";
 
 interface TitleRowFull {
   id: string;
@@ -300,6 +300,7 @@ interface TitleRowFull {
   year: number;
   kind: string;
   imdb_id: string | null;
+  mpaa: string | null;
   tmdb_id: number | null;
   tmdb_type: string | null;
   fingerprint: string | null;
@@ -471,13 +472,18 @@ async function computeRecommendations(
   const gated: RecItem[] = [];
   for (const item of picked) {
     const row = rows.find((r) => r.id === item.titleId);
-    if (opts.profile.kind !== "adult" && row?.imdb_id) {
-      const ok = await gateTitle(env, opts.profile, { imdbId: row.imdb_id, mpaa: null }).catch(() => opts.profile.kind === "adult");
+    if (opts.profile.kind !== "adult") {
+      // Gate EVERY row for restricted profiles — rows without an IMDb id used
+      // to bypass the gate entirely. A gate failure is fail-closed.
+      const ok = await gateTitle(env, opts.profile, { imdbId: row?.imdb_id ?? null, mpaa: row?.mpaa ?? null }).catch(() => false);
       if (!ok) continue;
     }
     gated.push(toRecItem(item, row, taste));
   }
-  const items = [...gated, ...extraItems].slice(0, limit);
+  // TMDB-only extras have no rating/advisory data: never show them to kids/moral
+  // profiles (fail closed instead of guessing).
+  const safeExtras = opts.profile.kind === "adult" ? extraItems : [];
+  const items = [...gated, ...safeExtras].slice(0, limit);
   const personalized = taste.confidence > 0;
   return { items, personalized, snapshotKey: `computed:${opts.shelf}`, computedAt: Date.now() };
 }
@@ -498,7 +504,7 @@ function toRecItem(item: TitleScore, row: TitleRowFull | undefined, taste: Taste
     year: row?.year ?? 0,
     kind: row?.kind ?? "movie",
     imdbId: row?.imdb_id ?? null,
-    poster: meta?.poster ?? "",
+    poster: meta?.poster || (row?.poster_url ?? ""),
     score: Math.round(item.score * 1000) / 1000,
     reason: explain(taste, item.fp, item.parts),
   };
@@ -522,6 +528,7 @@ export async function coldStartRecommendations(
   profileId: string,
   answers: Record<string, unknown>,
   execCtx?: ExecutionContext,
+  profile?: GateProfile,
 ): Promise<RecItem[]> {
   const genreNames = (answers.genreNames as Record<string, string> | undefined) ?? {};
   const taste = tasteFromOnboarding(answers as never, genreNames);
@@ -540,9 +547,19 @@ export async function coldStartRecommendations(
   scored.sort((a, b) => b.score - a.score || a.titleId.localeCompare(b.titleId));
   const picked = diversifyMMR(scored, names, 12, { lambda: 0.65 });
 
-  const items = picked.map((item) => toRecItem(item, rows.find((r) => r.id === item.titleId), taste));
+  const gateProfile: GateProfile = profile ?? { id: profileId, kind: "adult" };
+  const items: RecItem[] = [];
+  for (const item of picked) {
+    const row = rows.find((r) => r.id === item.titleId);
+    if (gateProfile.kind !== "adult") {
+      const ok = await gateTitle(env, gateProfile, { imdbId: row?.imdb_id ?? null, mpaa: row?.mpaa ?? null }, execCtx).catch(() => false);
+      if (!ok) continue;
+    }
+    items.push(toRecItem(item, row, taste));
+  }
   // TMDB breadth for cold start: the library may not know the user's genres.
-  if (tmdbEnabled(env)) {
+  // Restricted profiles skip it (no advisory data for TMDB-only cards).
+  if (gateProfile.kind === "adult" && tmdbEnabled(env)) {
     const genreIds = taste.preferredGenres.map(Number).filter((n) => Number.isFinite(n) && n > 0);
     if (genreIds.length) {
       const [movies, tvs] = await Promise.all([
