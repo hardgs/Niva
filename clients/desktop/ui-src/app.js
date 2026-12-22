@@ -1225,7 +1225,7 @@
   function keysCard() {
     var list = h("div");
     var card = h("div", { class: "card", style: "margin-bottom:1rem" }, h("h2", null, "My API keys"),
-      null, list);
+      h("p", { class: "muted small" }, "Private to your account. Subtitle jobs use your Groq key; other keys are stored for future features."), list);
     function save(provider, value) {
       return restJson("/api/keys", { method: "POST", headers: { "content-type": "application/json" },
         body: JSON.stringify({ provider: provider, value: value }) }).then(show).catch(fail);
@@ -1258,35 +1258,6 @@
     }
     restJson("/api/keys").then(show).catch(fail);
     return card;
-  }
-
-  function aiCard() {
-    var pick = function (opts) { return h("select", null, opts.map(function (o) { return h("option", { value: o[0] }, o[1]); })); };
-    var llm = pick([["groq", "Groq"], ["cloudflare", "Built-in Cloudflare"], ["openai", "OpenAI-compatible (your host)"]]);
-    var asr = pick([["groq", "Groq"], ["cloudflare", "Built-in Cloudflare"]]);
-    var host = h("input", { type: "url", placeholder: "https://api.example.com/v1" });
-    var model = h("input", { placeholder: "Model name" });
-    var key = h("input", { type: "password", autocomplete: "off" });
-    var note = h("p", { class: "muted small" });
-    var field = function (label, el) { return h("div", { class: "field" }, h("label", null, label), el); };
-    var custom = h("div", null, field("API host", host), field("Model", model), field("API key", key));
-    var sync = function () { custom.hidden = llm.value !== "openai"; };
-    llm.addEventListener("change", sync);
-    function show(d) {
-      llm.value = d.llm; asr.value = d.asr; host.value = d.host || ""; model.value = d.model || "";
-      key.value = ""; key.placeholder = d.hasKey ? "saved" : "not set"; sync();
-    }
-    function fail(e) { note.textContent = "Could not save or load: " + e.message; }
-    sync();
-    restJson("/api/ai").then(show).catch(fail);
-    return h("div", { class: "card", style: "margin-bottom:1rem" }, h("h2", null, "AI subtitles"),
-      field("Translation (LLM API)", llm), custom, field("Speech to text (Whisper API)", asr),
-      h("p", { class: "muted small" }, "Cloudflare needs no key and uses your Workers AI allowance. The Groq key is set under My API keys."),
-      btn("Save", "check", { class: "btn btn-small", onclick: function () {
-        restJson("/api/ai", { method: "POST", headers: { "content-type": "application/json" },
-          body: JSON.stringify({ llm: llm.value, asr: asr.value, host: host.value, model: model.value, key: key.value }) })
-          .then(function (d) { show(d); note.textContent = "Saved."; }).catch(fail);
-      } }), note);
   }
 
   function renderLanding() {
@@ -1868,7 +1839,7 @@
         d.stars ? h("p", { class: "muted small", style: "margin:.4rem 0 0" }, d.stars) : null));
 
     // ---- actions ----
-    var listBtn = btn(wanted ? "✓ " + t("my_list", "My list") : t("list_add", "My list"), "plus", {
+    var listBtn = btn(wanted ? "✓ " + t("my_list", "My list") : t("list_add", "+ My list"), "plus", {
       class: "btn" + (wanted ? " on" : ""),
       onclick: async function () {
         var next = !state.wanted[d.imdbId];
@@ -1876,7 +1847,7 @@
           var r = await rpc("SetWanted", { imdbId: d.imdbId, on: next, title: d.title, year: d.year || 0 });
           if (r.on) state.wanted[d.imdbId] = { imdbId: d.imdbId, title: d.title, year: d.year || 0 };
           else delete state.wanted[d.imdbId];
-          listBtn.textContent = r.on ? "✓ " + t("my_list", "My list") : t("list_add", "My list");
+          listBtn.textContent = r.on ? "✓ " + t("my_list", "My list") : t("list_add", "+ My list");
           listBtn.classList.toggle("on", r.on);
           toast(r.on ? t("list_added", "Added to My list ✓") : t("list_removed", "Removed from My list"), "ok");
         } catch (err) { toast(err.message || "failed", "error"); }
@@ -1911,14 +1882,14 @@
       }));
     }
     actionBar.append(
-      d.kind === "series" ? h("span") : btn(t("find_torrents", "Find torrents"), "search", {
+      d.kind === "series" ? null : btn(t("find_torrents", "Find torrents"), "search", {
         class: "btn btn-ghost",
         onclick: function () {
           torrentPicker({ title: d.title, year: d.year || 0, imdbId: d.imdbId, query: d.title + (d.kind === "series" ? "" : d.year ? " " + d.year : "") });
         },
       }),
       listBtn,
-      local ? btn("Save", "plus", { class: "btn btn-ghost", onclick: function () { saveMenu(local.titleId, d.title); } }) : h("span"),
+      local ? btn("Save", "plus", { class: "btn btn-ghost", onclick: function () { saveMenu(local.titleId, d.title); } }) : null,
       h("span"));
 
     // ---- info card ----
@@ -3244,18 +3215,24 @@
     // v16: WORLDWIDE coming — keyless /api/coming (TVMaze + premieres),
     // every show on air around the world, countdown ticking to the second.
     var worldHead = h("h2", { class: "section-title" }, t("coming_worldwide", "Coming worldwide"));
-    var worldList = h("div");
+    var worldList = h("div", { class: "cal-list" });
     function loadWorldwide() {
       restJson("/api/coming?days=6").then(function (data) {
-        var items = ((data && data.items) || []).filter(function (it) { return (it.airStamp || 0) > Date.now(); });
+        var now = Date.now();
+        var items = ((data && data.items) || []).filter(function (it) { return (it.airStamp || 0) > now; }).slice(0, 30);
         worldList.replaceChildren();
-        [["series", "Series and anime"], ["movie", "Movies"]].forEach(function (g) {
-          var list = items.filter(function (it) { return it.kind === g[0]; }).slice(0, 24);
-          if (list.length) worldList.append(h("h3", null, g[1]),
-            h("div", { style: "display:grid;gap:1rem;grid-template-columns:repeat(auto-fill,minmax(130px,1fr))" }, list.map(comingTile)));
+        if (!items.length) {
+          worldList.append(h("p", { class: "muted" }, t("no_worldwide", "Nothing in the worldwide schedule right now.")));
+          return;
+        }
+        items.forEach(function (it) {
+          worldList.append(h("a", { class: "row-item", href: "#/search?q=" + encodeURIComponent(it.title || "") },
+            h("div", { class: "row-main" },
+              h("div", { class: "row-title" }, (it.title || "") + (it.kind === "movie" ? " · " + t("premiere", "Premiere") : " · S" + it.season + "E" + it.episode)),
+              h("div", { class: "row-sub muted" }, (it.network || "") + (it.country ? " · " + it.country : "") + " · " + new Date(it.airStamp).toLocaleString(undefined, { weekday: "short", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }))),
+            h("span", { class: "chip chip-accent", style: "font-variant-numeric:tabular-nums", dataset: { countdownTo: String(it.airStamp || 0) } }, fmtCountdown((it.airStamp || 0) - Date.now()))));
         });
-        if (!items.length) worldList.append(h("p", { class: "muted" }, t("no_worldwide", "Nothing in the worldwide schedule right now.")));
-        startComingTicker(seq);
+        startComingTicker(seq); // live dd hh:mm:ss ticking
       }).catch(function () { worldList.replaceChildren(); });
     }
 
@@ -4357,7 +4334,7 @@
     // hand-made tokens. Drive = media storage; GitHub = job runners.
     var servicesCard = h("div", { class: "card", style: "margin-bottom:1rem" },
       h("h2", null, t("services", "Connected services")),
-      null);
+      h("p", { class: "muted small" }, "Drive: deploy your Apps Script and paste its URL. GitHub: paste a token."));
     var driveSvc = h("p", { class: "svc-status muted" }, "Checking Google Drive…");
     var ghSvc = h("p", { class: "svc-status muted" }, "Checking GitHub…");
     function ext(label, url) {
@@ -4848,7 +4825,6 @@
       h("h1", null, t("settings")),
       h("section", { class: "settings-grid" }, userCard, driveCard),
       adminCard || "",
-      aiCard(),
       keysCard(),
       cleanupCard(),
       h("h2", { class: "section-title" }, "Services"),

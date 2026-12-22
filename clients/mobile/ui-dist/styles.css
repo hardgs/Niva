@@ -1231,6 +1231,7 @@ footer { display: none; }
 .tile-meta .chip.ok { color: #6ee7a8; } .tile-meta .chip.warn { color: #fbbf24; } .tile-meta .chip .ic { display: none; }
 .pipeline, footer, .ep-summary { display: none !important; }
 /* explanatory paragraphs */
+.settings-section .card > p.muted.small, .settings-grid .card > p.muted.small, #main .card > p.muted.small:not([role]) { display: none; }
 .card { background: transparent; border: 0; padding-inline: 0; }
 .save-sheet, .popover, .ctx-menu, .help-overlay, dialog .card, [role="dialog"].card, .overlay .card { background: var(--panel); padding-inline: 1rem; border: 1px solid var(--line); }
 .row-item { border: 0; background: var(--panel); border-radius: 14px; }
@@ -1250,5 +1251,3 @@ h1 { letter-spacing: -.025em; } h2 { font-size: 1.05rem; font-weight: 650; lette
   .ep-row > .btn .ic { width: 18px; height: 18px; margin: 0; }
 }
 .finish-tonight, .about-h, .card > .about-h ~ p { display: none !important; }
-.chip { background: none; border-color: transparent; padding-inline: 0; margin-inline-end: .5rem; }
-.tabs .chip, .tab { padding-inline: .8rem; }

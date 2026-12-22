@@ -288,7 +288,7 @@ fn now_ms() -> u64 {
 /// HEVC 10-bit does not play in every webview — mpv is the reliable path.
 #[tauri::command]
 fn play_with_mpv(url: String, title: Option<String>) -> Result<bool, String> {
-    let mut cmd = std::process::Command::new("mpv");
+    let mut cmd = Mpv::default();
     cmd.arg("--force-window=yes")
         .arg(&format!("--title={}", title.unwrap_or_else(|| "Niva".into())))
         .arg(&url)
@@ -317,7 +317,7 @@ fn play_with_options(url: String, title: Option<String>, options: PlayerOptions)
     #[cfg(not(unix))]
     let ipc_path: Option<PathBuf> = None;
 
-    let mut cmd = std::process::Command::new("mpv");
+    let mut cmd = Mpv::default();
     cmd.arg("--force-window=yes")
         .arg(&format!("--title={}", title.unwrap_or_else(|| "Niva".into())));
     if options.skip_silence {
@@ -360,7 +360,7 @@ fn play_with_options(url: String, title: Option<String>, options: PlayerOptions)
         cmd.arg(format!("--input-ipc-server={}", sock.to_string_lossy()));
     }
     cmd.arg(&url);
-    cmd.spawn().map_err(|e| format!("mpv not available: {e}"))?;
+    cmd.spawn()?;
 
     // Keep the server-side position in sync while the external window plays.
     // Detached: the tracker thread ends when mpv closes its socket.
@@ -486,4 +486,71 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
+}
+
+/// libmpv loaded in-process (no mpv executable). Options are collected like CLI
+/// flags; spawn() opens mpv's own window on a background thread.
+#[derive(Default)]
+struct Mpv(Vec<String>);
+
+impl Mpv {
+    fn arg(&mut self, a: impl AsRef<str>) -> &mut Self {
+        self.0.push(a.as_ref().to_string());
+        self
+    }
+
+    fn spawn(&mut self) -> Result<(), String> {
+        use std::ffi::{c_char, c_int, c_void, CString};
+        type Handle = *mut c_void;
+        const NAME: &str = if cfg!(windows) { "libmpv-2.dll" } else if cfg!(target_os = "macos") { "libmpv.2.dylib" } else { "libmpv.so.2" };
+        const OLD_NAME: &str = "libmpv.so.1"; // Ubuntu 22.04
+        #[repr(C)]
+        struct Event { id: c_int, error: c_int, userdata: u64, data: *mut c_void }
+
+        let args = std::mem::take(&mut self.0);
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let run = || -> Result<(), Box<dyn std::error::Error>> {
+                unsafe {
+                    let lib = libloading::Library::new(NAME).or_else(|e| libloading::Library::new(OLD_NAME).map_err(|_| e))?;
+                    let create: libloading::Symbol<unsafe extern "C" fn() -> Handle> = lib.get(b"mpv_create")?;
+                    let set: libloading::Symbol<unsafe extern "C" fn(Handle, *const c_char, *const c_char) -> c_int> = lib.get(b"mpv_set_option_string")?;
+                    let init: libloading::Symbol<unsafe extern "C" fn(Handle) -> c_int> = lib.get(b"mpv_initialize")?;
+                    let command: libloading::Symbol<unsafe extern "C" fn(Handle, *const *const c_char) -> c_int> = lib.get(b"mpv_command")?;
+                    let wait: libloading::Symbol<unsafe extern "C" fn(Handle, f64) -> *const Event> = lib.get(b"mpv_wait_event")?;
+                    let destroy: libloading::Symbol<unsafe extern "C" fn(Handle)> = lib.get(b"mpv_terminate_destroy")?;
+
+                    let mpv = create();
+                    if mpv.is_null() { return Err("mpv_create failed".into()); }
+                    let option = |k: &str, v: &str| -> Result<(), std::ffi::NulError> {
+                        set(mpv, CString::new(k)?.as_ptr(), CString::new(v)?.as_ptr());
+                        Ok(())
+                    };
+                    for k in ["osc", "input-default-bindings", "input-vo-keyboard"] { option(k, "yes")?; }
+                    let mut url = String::new();
+                    for a in &args {
+                        match a.strip_prefix("--") {
+                            Some(flag) => {
+                                let (k, v) = flag.split_once('=').unwrap_or((flag, "yes"));
+                                option(if k == "sub-file" { "sub-files-append" } else { k }, v)?;
+                            }
+                            None => url = a.clone(),
+                        }
+                    }
+                    if init(mpv) < 0 { destroy(mpv); return Err("mpv_initialize failed".into()); }
+                    let load = CString::new("loadfile")?;
+                    let url = CString::new(url)?;
+                    let cmd = [load.as_ptr(), url.as_ptr(), std::ptr::null()];
+                    if command(mpv, cmd.as_ptr()) < 0 { destroy(mpv); return Err("could not open the stream".into()); }
+                    let _ = tx.send(Ok(()));
+                    // 1 = shutdown (window closed), 7 = end of file
+                    loop { if matches!((*wait(mpv, 1.0)).id, 1 | 7) { break; } }
+                    destroy(mpv);
+                }
+                Ok(())
+            };
+            if let Err(e) = run() { let _ = tx.send(Err(format!("libmpv not available: {e}"))); }
+        });
+        rx.recv().map_err(|e| e.to_string())?
+    }
 }

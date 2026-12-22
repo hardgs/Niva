@@ -55,7 +55,7 @@ class PlayerActivity : Activity() {
         val builder = MediaItem.Builder().setUri(Uri.parse(url))
         if (subtitle.isNotEmpty()) {
             val subConfig = MediaItem.SubtitleConfiguration.Builder(Uri.parse(subtitle))
-                .setMimeType(MimeTypes.TEXT_VTT)
+                .setMimeType(if (subtitle.substringBefore("?").endsWith(".vtt")) MimeTypes.TEXT_VTT else MimeTypes.APPLICATION_SUBRIP)
                 .setLanguage("en")
                 .setLabel("Subtitles")
                 .build()
@@ -80,11 +80,16 @@ class PlayerActivity : Activity() {
         exo.apply {
             addListener(object : Player.Listener {
                 override fun onPlayerError(error: PlaybackException) {
-                    Toast.makeText(
-                        this@PlayerActivity,
-                        "Playback error: ${error.errorCodeName}",
-                        Toast.LENGTH_LONG,
-                    ).show()
+                    // A missing subtitle file must not kill the video: retry once without it.
+                    val current = exo.currentMediaItem
+                    if (current?.localConfiguration?.subtitleConfigurations?.isNotEmpty() == true) {
+                        exo.setMediaItem(current.buildUpon().setSubtitleConfigurations(emptyList()).build(), exo.currentPosition)
+                        exo.prepare()
+                        return
+                    }
+                    val http = (error.cause as? androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException)?.responseCode
+                    val why = if (http != null) "server answered HTTP $http" else error.errorCodeName
+                    Toast.makeText(this@PlayerActivity, "Playback error: $why", Toast.LENGTH_LONG).show()
                     finish()
                 }
             })

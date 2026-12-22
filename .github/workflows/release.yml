@@ -107,11 +107,23 @@ jobs:
         with:
           node-version: 22
 
+      - name: Fetch libmpv (Windows)
+        if: runner.os == 'Windows'
+        run: |
+          gh release download --repo shinchiro/mpv-winbuild-cmake --pattern 'mpv-dev-x86_64-[0-9]*.7z' --output mpv-dev.7z
+          7z e mpv-dev.7z libmpv-2.dll -oclients/desktop/src-tauri
+          test -f clients/desktop/src-tauri/libmpv-2.dll
+
       - name: Build installers (version taken from the tag)
         run: |
           VER="${TAG#v}"
+          case "$RUNNER_OS" in
+            Windows) EXTRA=',"bundle":{"resources":{"libmpv-2.dll":"libmpv-2.dll"}}' ;;
+            Linux) EXTRA=',"bundle":{"linux":{"deb":{"depends":["libmpv2 | libmpv1"]}}}' ;;
+            *) EXTRA='' ;;
+          esac
           npx --yes @tauri-apps/cli@^2 build --bundles ${{ matrix.bundles }} ${{ matrix.args }} \
-            --config "{\"version\":\"$VER\"}"
+            --config "{\"version\":\"$VER\"$EXTRA}"
         working-directory: clients/desktop
 
       - name: Upload to release

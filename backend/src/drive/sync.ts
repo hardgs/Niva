@@ -45,7 +45,7 @@ export async function syncLibrary(env: Env, userId: string): Promise<string[]> {
     await env.DB.prepare("INSERT OR REPLACE INTO drive_files (title_id, file, drive_id, size, owner, created_at) VALUES (?, ?, ?, ?, ?, ?)").bind(t.id, f.name, f.id, Number(f.size ?? 0), userId, Date.now()).run();
   }
 
-  const mine = "SELECT title_id FROM drive_files WHERE (owner = ?1 OR owner IS NULL) AND file NOT LIKE '%.json' AND file NOT LIKE '%.srt'";
+  const mine = "SELECT title_id FROM drive_files WHERE (owner = ?1 OR owner IS NULL) AND (file LIKE '%.mp4' OR file LIKE '%.mkv' OR file LIKE '%.webm' OR file LIKE '%.m4v')";
   const bare = (await env.DB.prepare(`SELECT id, name FROM titles WHERE poster_url = '' AND id IN (${mine}) LIMIT 8`).bind(userId).all<{ id: string; name: string }>()).results ?? [];
   await regroup(env, mine, userId);
   for (const t of bare) {

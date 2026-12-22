@@ -28,7 +28,7 @@
    *  one dominant hue for surfaces, a complementary accent, analogous
    *  support, all AA-checked. See styles.css "THEMES" for the color math. */
   var THEME_COLORS = {
-    midnight: "#0d1226",
+    midnight: "#0b0c10",
     noir: "#0c0f0e",
     daylight: "#f2f5fc",
     matcha: "#0c120e",
@@ -1430,19 +1430,22 @@
       rpc("ListWatchlist", { profileId: state.activeProfile }),
       rpc("ListWanted", {}),
       rpc("ListHomeRows", { profileId: state.activeProfile }),
-      rpc("SyncLibrary", {}).catch(function () { return null; }), // Drive not connected: show all
+      rpc("SyncLibrary", {}).catch(function (e) { toast("Could not check Google Drive: " + e.message); return null; }),
     ]);
     state.catalog = ((results[0].rows || [])).reduce(function (acc, r) { return acc.concat(r.items || []); }, []);
     state.wanted = {};
     (results[4].items || []).forEach(function (w) { if (w.imdbId) state.wanted[w.imdbId] = w; });
     var titles = results[1].titles || [];
     var have = results[6] && results[6].ids;
-    if (have) titles = titles.filter(function (x) { return have.indexOf(x.id) >= 0; });
+    titles = titles.filter(function (x) { return !!have && have.indexOf(x.id) >= 0; });
     state.favorites = {};
     (results[2].favorites || []).forEach(function (f) { state.favorites[f.titleId] = true; });
     state.watchlist = {};
     (results[3].items || []).forEach(function (w) { state.watchlist[w.titleId] = true; });
     var rows = results[5] || {};
+    ["continueWatching", "watchNext", "recentlyWatched"].forEach(function (k) {
+      rows[k] = (rows[k] || []).filter(function (c) { return !!have && have.indexOf(c.titleId) >= 0; });
+    });
     (rows.continueWatching || []).concat(rows.watchNext || []).concat(rows.recentlyWatched || []).forEach(function (c) {
       state.progress[c.titleId] = { progressFraction: c.progressFraction, manual: false, positionSeconds: c.positionSeconds, durationSeconds: c.durationSeconds, season: c.season, episode: c.episode, watchCount: c.watchCount };
     });
@@ -2156,10 +2159,14 @@
 
     // ---- IMDb catalog shelves (always populated) ----
     var s;
+    var best = rowsById.best_movies;
+    if (best && best.items && (s = catalogShelf({ id: "top10", title: "Top 10 movies", items: best.items.slice(0, 10) }))) {
+      s.classList.add("top10");
+      parts.push(s);
+    }
     if ((s = catalogShelf(rowsById.vitrin))) parts.push(s);
     if ((s = catalogShelf(rowsById.new))) parts.push(s);
     if ((s = catalogShelf(rowsById.recommended))) parts.push(s);
-    if ((s = catalogShelf(rowsById.best_movies))) parts.push(s);
     if ((s = catalogShelf(rowsById.best_series))) parts.push(s);
     if ((s = catalogShelf(rowsById.best_animation))) parts.push(s);
 
@@ -4488,7 +4495,7 @@
 
     // ---- appearance (themes — Newton color-wheel palettes) ----------------
     var THEMES = [
-      ["midnight", "Midnight", "Indigo night · amber accent"],
+      ["midnight", "Midnight", "Cinema black · orange accent"],
       ["noir", "Noir", "Charcoal · teal & coral"],
       ["daylight", "Daylight", "Light · blue & orange"],
       ["matcha", "Matcha", "Deep green · lime & rose"],

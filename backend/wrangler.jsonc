@@ -23,7 +23,7 @@
     {
       "binding": "DB",
       "database_name": "niva-db",
-      "database_id": "070ad0c7-0184-4e0c-883b-6815b6456a7b",
+      "database_id": "REPLACE_WITH_D1_ID",
       "migrations_dir": "migrations"
     }
   ],
