@@ -19,7 +19,7 @@ import { bool as getBool, num as getNum, str as getStr, unary, type RpcContext }
 import { buildCatalogRows, getCatalogDetails, seedByImdb, type CatalogDetails, type CatalogItem } from "../lib/catalog";
 import { resolveTrailerId } from "../lib/trailer";
 import { recommend } from "../recs/engine";
-import { gateTitle, type GateProfile } from "../lib/gate";
+import { loadGateProfile } from "../lib/gate";
 
 // ------------------------------------------------------------------ home rows
 
@@ -36,10 +36,8 @@ unary("BrowseCatalog", async (c) => {
   // in the nightly job / onboarding flow.
   if (profileId) {
     try {
-      const profileRow = await c.env.DB.prepare("SELECT kind FROM profiles WHERE id = ? AND user_id = ?")
-        .bind(profileId, c.user.id)
-        .first<{ kind: string }>();
-      const gateProfile: GateProfile = { id: profileId, kind: (profileRow?.kind ?? "adult") as GateProfile["kind"] };
+      // Full policy (thresholds + rules_json + profile_rules), not just kind.
+      const gateProfile = await loadGateProfile(c.env, c.user.id, profileId);
       const rec = await recommend(c.env, { profileId, profile: gateProfile, shelf: "home", limit: 18, allowTmdb: false, snapshotOnly: true }, c.execCtx);
       if (rec.personalized && rec.items.length > 0) {
         const slot = rows.find((r) => r.id === "recommended");

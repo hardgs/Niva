@@ -9,7 +9,7 @@ import { isEnabled, kvGet, kvPut } from "../lib/kv";
 import { enforceRateLimit } from "../lib/ratelimit";
 import { getOrFetch } from "../lib/cache";
 import { ownProfile } from "./watch";
-import { gateTitle } from "../lib/gate";
+import { gateTitle, loadGateProfile } from "../lib/gate";
 import { jobRowToProtoJSON } from "../rpc/api";
 import { fetchDriveMedia } from "../drive";
 import { uuid } from "../util";
@@ -381,14 +381,11 @@ export async function handleTranscriptSearch(req: Request, env: Env, url: URL): 
 
   // v12 fix: apply the profile gate — kids/moral profiles now never receive
   // transcript hits for adult-rated titles (the comment always claimed this).
-  const profile = profileId
-    ? await env.DB.prepare("SELECT kind FROM profiles WHERE id = ? AND user_id = ?").bind(profileId, user.id).first<{ kind: string }>()
-    : null;
-  const kind = profile?.kind ?? "adult";
+  const gateProfile = profileId ? await loadGateProfile(env, user.id, profileId) : null;
   const hits: Record<string, unknown>[] = [];
   for (const r of rows.results ?? []) {
-    if (kind !== "adult") {
-      const allowed = await gateTitle(env, { id: profileId, kind: kind as "kids" | "moral" }, { imdbId: r.imdb_id ? String(r.imdb_id) : null, mpaa: r.mpaa ? String(r.mpaa) : null });
+    if (gateProfile && gateProfile.kind !== "adult") {
+      const allowed = await gateTitle(env, gateProfile, { imdbId: r.imdb_id ? String(r.imdb_id) : null, mpaa: r.mpaa ? String(r.mpaa) : null });
       if (!allowed) continue;
     }
     hits.push({

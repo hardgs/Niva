@@ -598,7 +598,118 @@ service Api {
   rpc GetCatalogTitle(GetCatalogTitleRequest) returns (CatalogDetails);
   rpc SetWanted(SetWantedRequest) returns (SetWantedResult);
   rpc ListWanted(Empty) returns (WantedList);
+
+  // --- v49: recommendation intelligence + onboarding (wire.json is the
+  //     binary schema; these declarations keep the .proto in lockstep).
+  rpc ListRecommended(ListRecommendedRequest) returns (RecommendListResult);
+  rpc GetTasteProfile(GetTasteProfileRequest) returns (TasteProfileResult);
+  rpc UpdateTastePreferences(UpdateTastePreferencesRequest) returns (SavedResult);
+  rpc RecordTasteFeedback(RecordTasteFeedbackRequest) returns (SavedResult);
+  rpc GetOnboardingState(GetOnboardingStateRequest) returns (OnboardingStateResult);
+  rpc SaveOnboardingStep(SaveOnboardingStepRequest) returns (SaveOnboardingStepResult);
+  rpc CompleteOnboarding(CompleteOnboardingRequest) returns (CompleteOnboardingResult);
+  rpc ResetOnboarding(ResetOnboardingRequest) returns (ResetOnboardingResult);
+  rpc ListGenres(Empty) returns (GenreList);
+  rpc ListOnboardingTitles(ListOnboardingTitlesRequest) returns (ListOnboardingTitlesResult);
+  rpc ListInitialRecommendations(ListInitialRecommendationsRequest) returns (ListInitialRecommendationsResult);
 }
+
+// ---- v49 recommendation + onboarding messages ----
+
+message TitleRecommendation {
+  string title_id = 1;
+  string name = 2;
+  int32 year = 3;
+  string kind = 4;
+  string imdb_id = 5;
+  string poster = 6;
+  double score = 7;
+  string reason = 8;
+}
+message RecommendListResult {
+  repeated TitleRecommendation items = 1;
+  bool personalized = 2;
+  bool refreshable = 3;
+}
+message ListRecommendedRequest {
+  string profile_id = 1;
+  int32 limit = 2;
+  bool refresh = 3;
+}
+message GetTasteProfileRequest { string profile_id = 1; }
+message TasteWeight { string id = 1; string name = 2; double weight = 3; }
+message TasteProfileResult {
+  bool exists = 1;
+  bool onboarding_completed = 2;
+  double confidence = 3;
+  repeated TasteWeight top_genres = 4;
+  repeated TasteWeight top_people = 5;
+  repeated string preferred_genres = 6;
+  repeated string disliked_genres = 7;
+  int64 updated_at = 8;
+}
+message UpdateTastePreferencesRequest {
+  string profile_id = 1;
+  repeated string preferred_genres = 2;
+  repeated string disliked_genres = 3;
+  repeated string preferred_langs = 4;
+  string era = 5;
+  string runtime_pref = 6;
+  string type_pref = 7;
+}
+message SavedResult { bool saved = 1; }
+message RecordTasteFeedbackRequest {
+  string profile_id = 1;
+  string title_id = 2;
+  string action = 3;  // like | dislike | save | skip | not_interested
+}
+message GetOnboardingStateRequest { string profile_id = 1; }
+message OnboardingStateResult {
+  string profile_id = 1;
+  string step = 2;
+  bool completed = 3;
+  bytes answers = 4;  // UTF-8 JSON document (onboarding answers)
+  bool started = 5;
+  int64 updated_at = 6;
+}
+message SaveOnboardingStepRequest {
+  string profile_id = 1;
+  string step = 2;
+  bytes answers = 3;  // UTF-8 JSON document
+}
+message SaveOnboardingStepResult {
+  bool saved = 1;
+  string step = 2;
+  bytes answers = 3;  // UTF-8 JSON document
+}
+message CompleteOnboardingRequest {
+  string profile_id = 1;
+  bytes answers = 2;  // UTF-8 JSON document
+}
+message CompleteOnboardingResult {
+  bool completed = 1;
+  repeated TitleRecommendation items = 2;
+}
+message ResetOnboardingRequest { string profile_id = 1; bool keep_answers = 2; }
+message ResetOnboardingResult { bool reset = 1; }
+message GenreInfo { int32 id = 1; string name = 2; }
+message GenreList { repeated GenreInfo movie = 1; repeated GenreInfo tv = 2; }
+message ListOnboardingTitlesRequest { string profile_id = 1; repeated string genres = 2; }
+message OnboardingTitle {
+  int32 tmdb_id = 1;
+  string kind = 2;
+  string name = 3;
+  int32 year = 4;
+  string poster = 5;
+  double rating = 6;
+  string imdb_id = 7;
+}
+message ListOnboardingTitlesResult {
+  repeated OnboardingTitle items = 1;
+  string source = 2;
+}
+message ListInitialRecommendationsRequest { string profile_id = 1; }
+message ListInitialRecommendationsResult { repeated TitleRecommendation items = 1; }
 
 // ---- v10 catalog messages (Connect-JSON shapes) ----
 

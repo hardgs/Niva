@@ -13,7 +13,7 @@ import { requireUser } from "../auth/session";
 import { ownProfile } from "./watch";
 import { kvGet, kvPut } from "../lib/kv";
 import { enforceRateLimit } from "../lib/ratelimit";
-import { gateTitle, type GateProfile } from "../lib/gate";
+import { gateTitle, loadGateProfile, type GateProfile } from "../lib/gate";
 import { centroid, getFingerprints, scoreFingerprints, type Fingerprint, parseFingerprint } from "../recs/fingerprint";
 import { ensureTasteProfile, scoreTitle } from "../recs/engine";
 import { emptyTaste, type TasteVector } from "../recs/taste";
@@ -29,18 +29,15 @@ interface TitleRowLite {
 }
 
 async function profileOf(env: Env, userId: string, profileId: string): Promise<GateProfile & { id: string }> {
-  const row = await env.DB.prepare("SELECT id, kind, max_mpaa, max_recommended_age, min_screenwise_safe, min_screenwise_wholesome FROM profiles WHERE id = ? AND user_id = ?")
-    .bind(profileId || "", userId)
-    .first<Record<string, unknown>>();
-  if (!row && profileId) throw new ConnectError("invalid_argument", "unknown profile for this user");
-  return {
-    id: profileId,
-    kind: (row ? String(row.kind) : "adult") as "adult" | "kids" | "moral",
-    maxMpaa: row?.max_mpaa ? String(row.max_mpaa) : null,
-    maxRecommendedAge: row?.max_recommended_age ? Number(row.max_recommended_age) : null,
-    minScreenwiseSafe: row?.min_screenwise_safe ? Number(row.min_screenwise_safe) : null,
-    minScreenwiseWholesome: row?.min_screenwise_wholesome ? Number(row.min_screenwise_wholesome) : null,
-  };
+  if (profileId) {
+    const exists = await env.DB.prepare("SELECT id FROM profiles WHERE id = ? AND user_id = ?")
+      .bind(profileId, userId)
+      .first<{ id: string }>();
+    if (!exists) throw new ConnectError("invalid_argument", "unknown profile for this user");
+  }
+  // Full gate policy (thresholds + rules_json + profile_rules) — a partial
+  // {id, kind} profile silently ignored every custom limit.
+  return loadGateProfile(env, userId, profileId);
 }
 
 async function libraryTitles(env: Env, limit = 300): Promise<TitleRowLite[]> {

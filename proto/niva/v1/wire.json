@@ -2446,6 +2446,424 @@
         "k": "ids",
         "t": "repeated:string"
       }
+    ],
+    "TitleRecommendation": [
+      {
+        "n": 1,
+        "k": "titleId",
+        "t": "string"
+      },
+      {
+        "n": 2,
+        "k": "name",
+        "t": "string"
+      },
+      {
+        "n": 3,
+        "k": "year",
+        "t": "int32"
+      },
+      {
+        "n": 4,
+        "k": "kind",
+        "t": "string"
+      },
+      {
+        "n": 5,
+        "k": "imdbId",
+        "t": "string"
+      },
+      {
+        "n": 6,
+        "k": "poster",
+        "t": "string"
+      },
+      {
+        "n": 7,
+        "k": "score",
+        "t": "double"
+      },
+      {
+        "n": 8,
+        "k": "reason",
+        "t": "string"
+      }
+    ],
+    "RecommendListResult": [
+      {
+        "n": 1,
+        "k": "items",
+        "t": "repeated:msg:TitleRecommendation"
+      },
+      {
+        "n": 2,
+        "k": "personalized",
+        "t": "bool"
+      },
+      {
+        "n": 3,
+        "k": "refreshable",
+        "t": "bool"
+      }
+    ],
+    "ListRecommendedRequest": [
+      {
+        "n": 1,
+        "k": "profileId",
+        "t": "string"
+      },
+      {
+        "n": 2,
+        "k": "limit",
+        "t": "int32"
+      },
+      {
+        "n": 3,
+        "k": "refresh",
+        "t": "bool"
+      }
+    ],
+    "GetTasteProfileRequest": [
+      {
+        "n": 1,
+        "k": "profileId",
+        "t": "string"
+      }
+    ],
+    "TasteWeight": [
+      {
+        "n": 1,
+        "k": "id",
+        "t": "string"
+      },
+      {
+        "n": 2,
+        "k": "name",
+        "t": "string"
+      },
+      {
+        "n": 3,
+        "k": "weight",
+        "t": "double"
+      }
+    ],
+    "TasteProfileResult": [
+      {
+        "n": 1,
+        "k": "exists",
+        "t": "bool"
+      },
+      {
+        "n": 2,
+        "k": "onboardingCompleted",
+        "t": "bool"
+      },
+      {
+        "n": 3,
+        "k": "confidence",
+        "t": "double"
+      },
+      {
+        "n": 4,
+        "k": "topGenres",
+        "t": "repeated:msg:TasteWeight"
+      },
+      {
+        "n": 5,
+        "k": "topPeople",
+        "t": "repeated:msg:TasteWeight"
+      },
+      {
+        "n": 6,
+        "k": "preferredGenres",
+        "t": "repeated:string"
+      },
+      {
+        "n": 7,
+        "k": "dislikedGenres",
+        "t": "repeated:string"
+      },
+      {
+        "n": 8,
+        "k": "updatedAt",
+        "t": "int64"
+      }
+    ],
+    "UpdateTastePreferencesRequest": [
+      {
+        "n": 1,
+        "k": "profileId",
+        "t": "string"
+      },
+      {
+        "n": 2,
+        "k": "preferredGenres",
+        "t": "repeated:string"
+      },
+      {
+        "n": 3,
+        "k": "dislikedGenres",
+        "t": "repeated:string"
+      },
+      {
+        "n": 4,
+        "k": "preferredLangs",
+        "t": "repeated:string"
+      },
+      {
+        "n": 5,
+        "k": "era",
+        "t": "string"
+      },
+      {
+        "n": 6,
+        "k": "runtimePref",
+        "t": "string"
+      },
+      {
+        "n": 7,
+        "k": "typePref",
+        "t": "string"
+      }
+    ],
+    "SavedResult": [
+      {
+        "n": 1,
+        "k": "saved",
+        "t": "bool"
+      }
+    ],
+    "RecordTasteFeedbackRequest": [
+      {
+        "n": 1,
+        "k": "profileId",
+        "t": "string"
+      },
+      {
+        "n": 2,
+        "k": "titleId",
+        "t": "string"
+      },
+      {
+        "n": 3,
+        "k": "action",
+        "t": "string"
+      }
+    ],
+    "GetOnboardingStateRequest": [
+      {
+        "n": 1,
+        "k": "profileId",
+        "t": "string"
+      }
+    ],
+    "OnboardingStateResult": [
+      {
+        "n": 1,
+        "k": "profileId",
+        "t": "string"
+      },
+      {
+        "n": 2,
+        "k": "step",
+        "t": "string"
+      },
+      {
+        "n": 3,
+        "k": "completed",
+        "t": "bool"
+      },
+      {
+        "n": 4,
+        "k": "answers",
+        "t": "json"
+      },
+      {
+        "n": 5,
+        "k": "started",
+        "t": "bool"
+      },
+      {
+        "n": 6,
+        "k": "updatedAt",
+        "t": "int64"
+      }
+    ],
+    "SaveOnboardingStepRequest": [
+      {
+        "n": 1,
+        "k": "profileId",
+        "t": "string"
+      },
+      {
+        "n": 2,
+        "k": "step",
+        "t": "string"
+      },
+      {
+        "n": 3,
+        "k": "answers",
+        "t": "json"
+      }
+    ],
+    "SaveOnboardingStepResult": [
+      {
+        "n": 1,
+        "k": "saved",
+        "t": "bool"
+      },
+      {
+        "n": 2,
+        "k": "step",
+        "t": "string"
+      },
+      {
+        "n": 3,
+        "k": "answers",
+        "t": "json"
+      }
+    ],
+    "CompleteOnboardingRequest": [
+      {
+        "n": 1,
+        "k": "profileId",
+        "t": "string"
+      },
+      {
+        "n": 2,
+        "k": "answers",
+        "t": "json"
+      }
+    ],
+    "CompleteOnboardingResult": [
+      {
+        "n": 1,
+        "k": "completed",
+        "t": "bool"
+      },
+      {
+        "n": 2,
+        "k": "items",
+        "t": "repeated:msg:TitleRecommendation"
+      }
+    ],
+    "ResetOnboardingRequest": [
+      {
+        "n": 1,
+        "k": "profileId",
+        "t": "string"
+      },
+      {
+        "n": 2,
+        "k": "keepAnswers",
+        "t": "bool"
+      }
+    ],
+    "ResetOnboardingResult": [
+      {
+        "n": 1,
+        "k": "reset",
+        "t": "bool"
+      }
+    ],
+    "GenreInfo": [
+      {
+        "n": 1,
+        "k": "id",
+        "t": "int32"
+      },
+      {
+        "n": 2,
+        "k": "name",
+        "t": "string"
+      }
+    ],
+    "GenreList": [
+      {
+        "n": 1,
+        "k": "movie",
+        "t": "repeated:msg:GenreInfo"
+      },
+      {
+        "n": 2,
+        "k": "tv",
+        "t": "repeated:msg:GenreInfo"
+      }
+    ],
+    "ListOnboardingTitlesRequest": [
+      {
+        "n": 1,
+        "k": "profileId",
+        "t": "string"
+      },
+      {
+        "n": 2,
+        "k": "genres",
+        "t": "repeated:string"
+      }
+    ],
+    "OnboardingTitle": [
+      {
+        "n": 1,
+        "k": "tmdbId",
+        "t": "int32"
+      },
+      {
+        "n": 2,
+        "k": "kind",
+        "t": "string"
+      },
+      {
+        "n": 3,
+        "k": "name",
+        "t": "string"
+      },
+      {
+        "n": 4,
+        "k": "year",
+        "t": "int32"
+      },
+      {
+        "n": 5,
+        "k": "poster",
+        "t": "string"
+      },
+      {
+        "n": 6,
+        "k": "rating",
+        "t": "double"
+      },
+      {
+        "n": 7,
+        "k": "imdbId",
+        "t": "string"
+      }
+    ],
+    "ListOnboardingTitlesResult": [
+      {
+        "n": 1,
+        "k": "items",
+        "t": "repeated:msg:OnboardingTitle"
+      },
+      {
+        "n": 2,
+        "k": "source",
+        "t": "string"
+      }
+    ],
+    "ListInitialRecommendationsRequest": [
+      {
+        "n": 1,
+        "k": "profileId",
+        "t": "string"
+      }
+    ],
+    "ListInitialRecommendationsResult": [
+      {
+        "n": 1,
+        "k": "items",
+        "t": "repeated:msg:TitleRecommendation"
+      }
     ]
   },
   "methods": {
@@ -2672,6 +3090,50 @@
     "SyncLibrary": [
       "Empty",
       "SyncLibraryResult"
+    ],
+    "ListRecommended": [
+      "ListRecommendedRequest",
+      "RecommendListResult"
+    ],
+    "GetTasteProfile": [
+      "GetTasteProfileRequest",
+      "TasteProfileResult"
+    ],
+    "UpdateTastePreferences": [
+      "UpdateTastePreferencesRequest",
+      "SavedResult"
+    ],
+    "RecordTasteFeedback": [
+      "RecordTasteFeedbackRequest",
+      "SavedResult"
+    ],
+    "GetOnboardingState": [
+      "GetOnboardingStateRequest",
+      "OnboardingStateResult"
+    ],
+    "SaveOnboardingStep": [
+      "SaveOnboardingStepRequest",
+      "SaveOnboardingStepResult"
+    ],
+    "CompleteOnboarding": [
+      "CompleteOnboardingRequest",
+      "CompleteOnboardingResult"
+    ],
+    "ResetOnboarding": [
+      "ResetOnboardingRequest",
+      "ResetOnboardingResult"
+    ],
+    "ListGenres": [
+      "Empty",
+      "GenreList"
+    ],
+    "ListOnboardingTitles": [
+      "ListOnboardingTitlesRequest",
+      "ListOnboardingTitlesResult"
+    ],
+    "ListInitialRecommendations": [
+      "ListInitialRecommendationsRequest",
+      "ListInitialRecommendationsResult"
     ]
   }
 }

@@ -41,6 +41,10 @@ jobs:
       P: ${{ toJSON(github.event.client_payload) }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+          sparse-checkout: |
+            backend/actions
       - id: p
         run: |
           command -v aria2c >/dev/null || { sudo apt-get update -qq; sudo apt-get install -y -qq aria2; }
@@ -64,6 +68,10 @@ jobs:
       P: ${{ toJSON(github.event.client_payload) }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+          sparse-checkout: |
+            backend/actions
 
       - name: Select this episode
         if: ${{ matrix.ep.index > 0 }}
@@ -432,6 +440,10 @@ jobs:
       P: ${{ toJSON(github.event.client_payload) }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+          sparse-checkout: |
+            backend/actions
       - run: |
           if [ "${{ needs.run.result }}" = "success" ]; then S=done; D="library updated"; else S=failed; D="some episodes failed: Retry"; fi
           bash backend/actions/report.sh "$(jq -r .jobId <<<"$P")" finalize "$S" 1.0 "$D"

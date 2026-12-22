@@ -91,16 +91,23 @@ export async function enrichTitlesBatch(env: Env, max = 20, execCtx?: ExecutionC
           continue;
         }
         const fp = fingerprintFromNormalized(meta);
+        const poster = meta.posterPath ? `https://image.tmdb.org/t/p/w342${meta.posterPath}` : "";
+        // Also fill titles.poster_url: the API/library surfaces read that
+        // column, so metadata-only posters left those screens without art.
         await env.DB.prepare(
-          "UPDATE titles SET fingerprint = ?, tmdb_id = ?, tmdb_type = ?, keywords = ?, metadata = ?, metadata_updated_at = ? WHERE id = ?",
+          `UPDATE titles SET fingerprint = ?, tmdb_id = ?, tmdb_type = ?, keywords = ?, metadata = ?, metadata_updated_at = ?,
+             poster_url = CASE WHEN (poster_url IS NULL OR poster_url = '') AND ? <> '' THEN ? ELSE poster_url END
+           WHERE id = ?`,
         )
           .bind(
             serializeFingerprint(fp),
             meta.tmdbId,
             meta.tmdbType,
             JSON.stringify(meta.keywords),
-            JSON.stringify({ poster: meta.posterPath ? `https://image.tmdb.org/t/p/w342${meta.posterPath}` : "", backdrop: meta.backdropPath ? `https://image.tmdb.org/t/p/w780${meta.backdropPath}` : "", rating: meta.rating, votes: meta.votes, lang: meta.lang, countries: meta.countries, genres: meta.genres }),
+            JSON.stringify({ poster, backdrop: meta.backdropPath ? `https://image.tmdb.org/t/p/w780${meta.backdropPath}` : "", rating: meta.rating, votes: meta.votes, lang: meta.lang, countries: meta.countries, genres: meta.genres }),
             Date.now(),
+            poster,
+            poster,
             title.id,
           )
           .run()

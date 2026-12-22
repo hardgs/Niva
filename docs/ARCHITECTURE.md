@@ -275,8 +275,8 @@ Implementation: `backend/actions/subtitle_pipeline.py`. ASR chunks are
 ## Performance posture
 
 - Website: vanilla JS, no framework, no build step; SW-cached static assets
-  (precache `niva-static-v7`); CI gate at 120 KB gzipped (currently
-  66.8 KB, `npm run budget`).
+  (precache `niva-static-v7`); `npm run budget` reports the gzipped size
+  (no enforced limit).
 - Worker: zero runtime npm dependencies — cold starts stay minimal and
   `npm install` cannot break deploys.
 - Lighthouse targets: performance ≥ 90, accessibility ≥ 95, best-practices ≥ 95.

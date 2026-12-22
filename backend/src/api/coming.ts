@@ -302,6 +302,32 @@ async function comingMovies(env: Env, start: Date, days: number): Promise<Coming
   }
 }
 
+/** Merge the per-source groups into one shelf with a reserved anime share.
+ *  Without the reservation a busy TV day (many rows with earlier air times)
+ *  fills the cap and silently removes every anime result. */
+export function mergeComingItems(
+  groups: { tv: ComingItem[]; anime: ComingItem[]; movies: ComingItem[] },
+  max: number = MAX_ITEMS,
+): ComingItem[] {
+  const dedupe = (list: ComingItem[]): ComingItem[] => {
+    const seen = new Set<string>();
+    const out: ComingItem[] = [];
+    for (const it of list) {
+      if (seen.has(it.id)) continue;
+      seen.add(it.id);
+      out.push(it);
+    }
+    return out.sort((a, b) => a.airStamp - b.airStamp);
+  };
+  const anime = dedupe(groups.anime);
+  const rest = dedupe([...groups.tv, ...groups.movies]).filter((it) => !anime.some((a) => a.id === it.id));
+  const animeQuota = Math.min(anime.length, Math.max(1, Math.floor(max * 0.45)));
+  const animePick = anime.slice(0, animeQuota);
+  const remaining = Math.max(0, max - animePick.length);
+  const restPick = rest.slice(0, remaining);
+  return [...animePick, ...restPick].sort((a, b) => a.airStamp - b.airStamp);
+}
+
 // GET /api/coming?days=6
 export async function handleComing(req: Request, env: Env, url: URL): Promise<Response> {
   await requireUser(env, req);
@@ -313,17 +339,20 @@ export async function handleComing(req: Request, env: Env, url: URL): Promise<Re
     Array.from({ length: days }, (_, i) => {
       const d = new Date(start);
       d.setUTCDate(d.getUTCDate() + i);
-      return Promise.all([comingDay(env, isoDate(d)), comingAnimeDay(env, isoDate(d))]).then(([tv, anime]) => [...tv, ...anime]);
+      return Promise.all([comingDay(env, isoDate(d)), comingAnimeDay(env, isoDate(d))]);
     }),
   );
-  const items: ComingItem[] = [];
-  for (const r of slices) if (r.status === "fulfilled") items.push(...r.value);
-  items.push(...(await comingMovies(env, start, days)));
+  const tv: ComingItem[] = [];
+  const anime: ComingItem[] = [];
+  for (const r of slices) {
+    if (r.status !== "fulfilled") continue;
+    tv.push(...r.value[0]);
+    anime.push(...r.value[1]);
+  }
+  const movies = await comingMovies(env, start, days);
 
-  // Dedupe (US + GB can both list a show) and sort by air time.
-  const byId = new Map<string, ComingItem>();
-  for (const it of items) if (!byId.has(it.id)) byId.set(it.id, it);
-  const merged = [...byId.values()].sort((a, b) => a.airStamp - b.airStamp).slice(0, MAX_ITEMS);
+  // Dedupe + sort; reserve an anime share so TV volume cannot squeeze it out.
+  const merged = mergeComingItems({ tv, anime, movies }, MAX_ITEMS);
 
   const sources = ["tvmaze", "anilist", ...(env.TRAKT_CLIENT_ID ? ["trakt"] : [])];
   return json({ sources, items: merged }, 200, { "cache-control": "public, max-age=300" });
