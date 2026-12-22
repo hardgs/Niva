@@ -7,7 +7,49 @@ Everything below was checked against source code. "Verified" means a test or
 check ran in this environment. "Not verified" means the code exists but was
 not executed here (no browser, Cargo, Gradle, or Cloudflare account).
 
-## Feature status matrix
+## v52 — general platform pass (2026-12-22)
+
+| Item | Previous behavior | Defect | Change | Status |
+| --- | --- | --- | --- | --- |
+| Anime scope | Own nav item, `#/anime` route, hub page | Anime treated as a separate pillar of a general platform | Removed nav item, route and hub; `#/anime` redirects to Discover; anime stays as "Anime coming" shelves in Home/Discover + Discover type pill | VERIFIED (nav, redirect, shelves) |
+| Discover type pills | Filtered on `item.kind` | `/api/discover` rows had no `kind`; Movie/Series/Anime pills hid all real results | `handleDiscover` now returns `kind`; stub updated | VERIFIED (stub); backend typecheck only |
+| Discover context | Reset on every visit | Type/mood/text filter lost after opening a title | Saved in `sessionStorage` (`niva.discover`), restored on render | VERIFIED (Back restored Movie + "dune" + 1 row) |
+| Library context | Reset on every visit | Filter and sort lost after title/reload | Saved in `localStorage` (`niva.libfilter`, `niva.libsort`) | VERIFIED (reload kept Movie + name) |
+| Home shelf order | Continue Watching below catalog shelves | Most common action buried | Continue Watching moved directly under hero | VERIFIED |
+| Hero dots | 9 px targets | axe serious `target-size` (WCAG 2.5.8) | 24 px tall hit area around 10 px visual dot, focus ring | VERIFIED (axe 0; 38×24 active at 390 px) |
+| Coming tiles | Nested `role="listitem"` | axe critical `aria-required-parent` on Discover/Home | Removed inner role; shelf wrapper keeps `listitem` | VERIFIED (axe 0) |
+| Watch diary | `role="grid"` on buttons | axe critical `aria-required-children` | `role="group"` with label | VERIFIED (axe 0) |
+| Settings labels | 3 AI selects, cache checkbox, backup passphrase unlabeled | axe critical `label` / `select-name` | `for`/`id` pairs for AI fields; `for` on passphrase; aria-label on cache checkbox | VERIFIED (axe 0 on Settings) |
+| TV mode focus | Focus dropped to `<body>` after render | Remote users lost their place; Android TV guidance requires persistent focus | `tv.js` restores focus after render and prefers the hero action over the menu | VERIFIED with `?tv=1` in Chromium; real remote NOT VERIFIED |
+| Real stream playback, native builds, screen reader | — | — | — | NOT VERIFIED (no stream duration, no cargo/gradle/java, no AT) |
+
+Screenshots: `docs/screenshots/v52-*.png`. Research notes: `docs/RESEARCH.md`.
+
+## v51 — UI/UX transformation round (2026-12-22)
+
+Checked in a real Chromium browser against the deterministic stub API
+(`scripts/preview-server.mjs`). Not checked against the production Worker.
+
+| Item | Previous behavior | Defect | Change | Status |
+| --- | --- | --- | --- | --- |
+| Home / Library boot | Assigned undeclared `titleCache` in strict mode | Home and Library threw `titleCache is not defined` | Declared module-scope `titleCache` | VERIFIED (real browser) |
+| Shell / navigation | 5 primary + 5 manage items, no Anime/Profiles, no collapse | First-class sections missing; no compact desktop nav | Added Anime + Profiles routes; collapsible sidebar persisted in `niva.sidebar`; aria-expanded, titles | VERIFIED |
+| Home hero | One static hero | Catalog pick had a "Play" button that only opened details | 6-slide carousel: continue watching first, then vitrin; arrows, dots, swipe, arrow keys, paused auto-rotate, reduced motion, progress bar; honest CTAs | VERIFIED |
+| Discover | Mood chips + text rows | No media type, no hero, no coming content, no stale guard | Type pills, name filter, quick filters, `/api/coming` hero + shelves, response sequence guard | VERIFIED |
+| Anime | No route; shelf only | Anime not first-class | `#/anime` hub added in v51, then removed in v52 in favor of shelves inside Home/Discover | SUPERSEDED by v52 |
+| Library diary | None | Watch history not used | Month grid from `ListHistory`, active days, per-day list, watched time, month nav | VERIFIED |
+| Search | Submit-only; no debounce, no recents | One request per submit; stale results possible | 400 ms debounce, sequence guard, recents, hint, Ctrl/Cmd+K and `/` focus | VERIFIED |
+| Profiles | Select in Settings | No chooser page; no PIN prompt outside Settings | `#/profiles` cards + PIN dialog using `SwitchProfile` | VERIFIED (UI only; PIN server path not re-run) |
+| Appearance Studio | Pills, 5 themes, color input | Plain list; missing Sunset/Forest | Theme cards with preview strip, Sunset + Forest themes, 6 accent presets, 3:1 contrast check kept | VERIFIED |
+| Player icons | Aspect/Stats buttons | Missing icon paths → empty SVG | Added `grid` and `info` paths; 11 buttons checked | VERIFIED |
+| Player Escape / auto-hide | Escape only removed fullscreen; hide timer ignored focus | Overlay order wrong; controls could vanish while focused | Escape: sheet → fullscreen; help overlay closes on Escape; hide timer waits for focus | VERIFIED |
+| Phone filter tabs | Horizontal scroll hid tabs | "Watched" hidden off-screen on phones | Wrap at ≤767 px in Library/Search | VERIFIED at 360/390/430 |
+| Player real playback | — | — | — | NOT VERIFIED (stub stream has no duration) |
+| TV remote, native builds, axe gate | — | — | — | NOT VERIFIED |
+
+Screenshots: `docs/screenshots/v51-*.png`.
+
+## Feature status matrix (v50)
 
 | Feature | Status | Evidence | Notes |
 | --- | --- | --- | --- |

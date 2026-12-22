@@ -1,3 +1,82 @@
+## v52 — general media platform pass: anime as shelves, accessibility fixes, context memory, TV focus
+
+### Changed
+- **Anime is no longer a separate section.** Removed the Anime navigation
+  item, the `#/anime` route and the anime hub. `#/anime` now redirects to
+  Discover. Anime stays as compact shelves inside Home and Discover ("Anime
+  coming"), and as an "Anime" media-type pill on Discover.
+- **Home order:** Continue Watching now sits directly below the hero, before
+  the IMDb catalog shelves.
+- **Discover keeps context:** chosen media type, mood and text filter survive
+  opening a title and going Back (`sessionStorage`, key `niva.discover`).
+- **Library keeps context:** filter tab and sort order persist across renders
+  and reloads (`niva.libfilter`, `niva.libsort`).
+- **Discover API adds `kind`:** `GET /api/discover` items now include
+  `kind` (movie / series / anime), so the media-type pills filter real rows.
+
+### Fixed
+- **Axe accessibility defects (WCAG 2.0/2.1/2.2 A+AA, 9 routes):**
+  - hero indicator dots were 9 px → 24 px tall hit areas around 10 px visuals
+    (SC 2.5.8 target size);
+  - coming tiles drew a nested `role="listitem"` inside the shelf wrapper
+    (critical `aria-required-parent` on Discover/Home);
+  - the watch diary used `role="grid"` without rows/cells → `role="group"`;
+  - Settings: AI subtitle selects/inputs had no label association; the
+    streaming-cache checkbox and backup passphrase had no accessible name.
+- **TV focus:** forced app re-renders dropped focus to `<body>` on every route
+  change. `tv.js` now restores focus after rendering and prefers the hero
+  primary action over the menu (verified with `?tv=1` in Chromium).
+- **False Play affordance:** catalog hero slides already fixed in v51; the
+  Discover quick-filter "Anime" link (which pointed at the removed route) is
+  now an "Anime coming" button that scrolls to the shelf.
+
+## v51 — UI/UX transformation round: shell, hero carousel, Discover, Diary, Profiles, Appearance Studio, player fixes
+
+### Fixed
+- **Home and Library were broken (`titleCache is not defined`).** After v50
+  removed a dead helper, `loadLibraryData()` still assigned `titleCache` in
+  strict mode. Declared `var titleCache = []` at module scope. Found in a real
+  browser; Home and Library now render.
+- **Player Aspect and Stats buttons had no icon.** `b("grid", …)` and
+  `b("info", …)` used names missing from the player's inline icon map, which
+  produced `<path d="undefined">`. Added both paths.
+- **Escape did not close overlays in order.** Escape now closes the settings
+  sheet, then exits fullscreen, and closes the shortcut help overlay.
+- **Player controls could auto-hide while focused.** `wake()` now keeps the
+  controls visible while a control has keyboard focus or a menu is open;
+  focusin/focusout wake the controls.
+- **Filter tabs were hidden off-screen on phones.** Library and Search filter
+  tabs now wrap at ≤767 px instead of scrolling horizontally.
+
+### Added
+- **App shell:** Profiles in navigation (`#/profiles`; an Anime item was added
+  here and removed again in v52), collapsible desktop sidebar with persisted state (`niva.sidebar`), aria
+  state, title tooltips and smooth width transition.
+- **Home hero carousel:** up to 6 slides (Continue Watching first, then vitrin
+  picks), crossfade, prev/next arrows, indicator dots, swipe, arrow keys, 7 s
+  auto-rotate paused on hover/focus, reduced-motion respected, progress bar for
+  Continue Watching. Catalog slides now say "Details" and "Find releases"
+  (the old "Play" button only opened details).
+- **Discover:** type pills (All/Movies/Series/Anime), text filter over results,
+  mood chips, quick-filter panel, featured upcoming hero from `/api/coming`,
+  anime and worldwide coming shelves with live countdowns, stale-response guard.
+- **Anime hub (superseded in v52 — anime is now shelves inside Home and
+  Discover):** top anime & animation shelf, local anime shelf, AniList hero
+  with countdown, next-48-hours and this-week shelves.
+- **Library watch diary:** month grid from real `ListHistory` rows (active
+  days, per-day list, watched time, prev/next month, empty state).
+- **Search:** 400 ms debounce, request sequence guard for catalog/releases/
+  transcripts, recent searches (`niva.recent`), empty-query hint, Ctrl/Cmd+K
+  and `/` focus shortcut.
+- **Profiles page:** profile cards with type/PIN chips, active indicator and
+  PIN dialog calling server-verified `SwitchProfile`.
+- **Appearance Studio:** theme cards with preview strip, new **Sunset** and
+  **Forest** themes, six accent presets; 3:1 contrast check unchanged.
+- Verification tooling: `scripts/preview-server.mjs` serves the UI against the
+  stub API; the stub now returns `/api/coming`, watch history, Parents Guide,
+  Screenwise and `GetCatalogTitle` fixtures.
+- Real screenshots from a Chromium browser in `docs/screenshots/v51-*.png`.
+
 ## v50 — audit pass: content-gate correctness, RPC contracts, anime fairness, artwork, Appearance Studio and Nova identity
 
 ### Fixed

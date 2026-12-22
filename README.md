@@ -2,6 +2,26 @@
 
 **Your personal IMDb + streaming service — discover titles, grab the best release with AI subtitles, watch anywhere.**
 
+> **2026-12-22 — v52 general platform pass.** Niva is a general media platform:
+> the separate Anime section is removed (`#/anime` redirects to Discover) and
+> anime stays as compact shelves inside Home and Discover plus an "Anime"
+> media-type pill on Discover. Home puts Continue Watching under the hero;
+> Discover and Library remember their filters; `/api/discover` returns `kind`;
+> axe-core WCAG A/AA checks pass with 0 violations on 9 routes; TV mode keeps
+> focus on the hero action after every render. Research notes in
+> `docs/RESEARCH.md`, CHANGELOG v52, VERIFY v52.
+
+> **2026-12-22 — v51 UI round.** Collapsible sidebar with a Profiles route,
+> Home hero carousel, rebuilt Discover (type pills, text filter, quick filters,
+> upcoming hero and shelves; the separate Anime hub from this round was removed
+> in v52), Library watch diary from real
+> watch history, debounced search with recent searches, Profiles picker,
+> Appearance Studio theme cards with Sunset and Forest themes and accent
+> presets, and player fixes (missing icons, Escape order, auto-hide focus).
+> Fixed a blocking `titleCache is not defined` error on Home/Library. Verified
+> in Chromium at 8 viewports against the stub API; screenshots in
+> `docs/screenshots/v51-*.png`. See CHANGELOG v51 and VERIFY v51.
+
 > **2026-12-22 — v50 applied (audit pass).** Content gate rewritten (explicit
 > category rules, fail-closed unknown data, warning mode), 12 missing RPC
 > schemas added to `wire.json` + `.proto`, anime fairness in `/api/coming`,

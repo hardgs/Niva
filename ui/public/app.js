@@ -30,6 +30,8 @@
   var THEME_COLORS = {
     midnight: "#070a18",
     aurora: "#070810",
+    sunset: "#12060f",
+    forest: "#04120e",
     noir: "#0c0f0e",
     daylight: "#f2f5fc",
     matcha: "#0c120e",
@@ -86,6 +88,11 @@
     ["--radius", "--radius-sm", "--radius-xs"].forEach(function (v, i) { root.style.setProperty(v, r[i]); });
     return ok;
   }
+
+  // v51: title cache shared by loadLibraryData / renderTitleDetail (was assigned
+  // without a declaration after v50 removed its dead helper — strict mode threw
+  // "titleCache is not defined" on Home and Library).
+  var titleCache = [];
 
   var state = {
     user: null,
@@ -899,17 +906,18 @@
     ["library", "nav_library", "film"],
     ["downloads", "nav_downloads", "download"],
     ["search", "nav_search", "search"],
-    ["calendar", "nav_calendar", "calendar"],
-    ["playlists", "nav_playlists", "list"],
-    ["jobs", "nav_jobs", "folder"],
-    ["year", "nav_year", "clock"],
+    ["calendar", "nav_calendar", "calendar", "Calendar"],
+    ["playlists", "nav_playlists", "list", "Playlists"],
+    ["jobs", "nav_jobs", "folder", "Jobs"],
+    ["year", "nav_year", "clock", "Year"],
+    ["profiles", "nav_profiles", "users", "Profiles"],
     ["settings", "nav_settings", "settings"],
   ];
   // v48: the THREE PRIMARY sections (Downloads / Library / Discover) sit
   // together in the primary nav and the mobile dock — Downloads was buried
   // in the "Manage" group, which hid a first-class section behind a label.
   var BOTTOM_ITEMS = ["home", "discover", "library", "downloads", "search"];
-  var MORE_ITEMS = ["playlists", "downloads", "jobs", "year", "settings"];
+  var MORE_ITEMS = ["playlists", "jobs", "year", "profiles", "settings"];
   var ADMIN_NAV = ["admin", "nav_admin", "shield"];
   function isAdminUser() { return !!(state.user && (state.user.isAdmin || state.user.is_admin)); }
   function moreItems() { return isAdminUser() ? MORE_ITEMS.concat(["admin"]) : MORE_ITEMS; }
@@ -1100,20 +1108,17 @@
     var skip = h("a", { class: "skip-link", href: "#main" }, "Skip to content");
 
     // ---- sidebar (≥768px; icon rail on tablet, full on desktop) ----
+    function sideLink(item) {
+      var label = t(item[1], item[3] || item[1]);
+      var a = h("a", { class: "side-link", href: "#/" + item[0], title: label }, h("span", null, label));
+      if (window.icon) a.prepend(window.icon(item[2]));
+      if (active === item[0]) a.setAttribute("aria-current", "page");
+      return a;
+    }
     var sideNav = h("nav", { class: "side-links", "aria-label": "Primary" });
-    NAV_ITEMS.slice(0, 5).forEach(function (item) {
-      var a = h("a", { class: "side-link", href: "#/" + item[0] }, h("span", null, t(item[1])));
-      if (window.icon) a.prepend(window.icon(item[2]));
-      if (active === item[0]) a.setAttribute("aria-current", "page");
-      sideNav.append(a);
-    });
+    NAV_ITEMS.slice(0, 5).forEach(function (item) { sideNav.append(sideLink(item)); });
     var sideNav2 = h("nav", { class: "side-links", "aria-label": "Collections" });
-    (isAdminUser() ? NAV_ITEMS.concat([ADMIN_NAV]) : NAV_ITEMS).slice(5).forEach(function (item) {
-      var a = h("a", { class: "side-link", href: "#/" + item[0] }, h("span", null, t(item[1])));
-      if (window.icon) a.prepend(window.icon(item[2]));
-      if (active === item[0]) a.setAttribute("aria-current", "page");
-      sideNav2.append(a);
-    });
+    (isAdminUser() ? NAV_ITEMS.concat([ADMIN_NAV]) : NAV_ITEMS).slice(5).forEach(function (item) { sideNav2.append(sideLink(item)); });
     var sideFoot = h("div", { class: "side-foot" });
     if (state.user) {
       var profBtn = h("button", {
@@ -1138,8 +1143,22 @@
     var brand = h("a", { class: "sidebar-brand", href: "#/home" },
       (function () { var m = h("span", { class: "brand-mark", "aria-hidden": "true" }); if (window.icon) m.append(window.icon("spark")); return m; })(),
       h("span", null, "Niva"));
+    var collapseBtn = h("button", { class: "icon-btn side-collapse", type: "button", "aria-label": "Collapse sidebar", "aria-expanded": "true", title: "Collapse sidebar" });
     var sidebar = h("aside", { class: "sidebar" },
-      h("div", { class: "sidebar-inner" }, brand, sideNav, h("div", { class: "side-label" }, t("manage_label", "Manage")), sideNav2, sideFoot));
+      h("div", { class: "sidebar-inner" }, h("div", { class: "sidebar-top" }, brand, collapseBtn), sideNav, h("div", { class: "side-label" }, t("manage_label", "Manage")), sideNav2, sideFoot));
+    function setSidebarCollapsed(on) {
+      sidebar.classList.toggle("collapsed", on);
+      collapseBtn.setAttribute("aria-expanded", String(!on));
+      collapseBtn.setAttribute("aria-label", on ? "Expand sidebar" : "Collapse sidebar");
+      collapseBtn.title = on ? "Expand sidebar" : "Collapse sidebar";
+      collapseBtn.replaceChildren(window.icon ? window.icon(on ? "chevronRight" : "chevronLeft") : document.createTextNode(on ? "›" : "‹"));
+    }
+    collapseBtn.addEventListener("click", function () {
+      var on = !sidebar.classList.contains("collapsed");
+      setSidebarCollapsed(on);
+      try { localStorage.setItem("niva.sidebar", on ? "collapsed" : "expanded"); } catch (e) { /* private mode */ }
+    });
+    setSidebarCollapsed(localStorage.getItem("niva.sidebar") === "collapsed");
 
     // ---- topbar ----
     var actions = h("div", { class: "topbar-actions" });
@@ -1177,7 +1196,7 @@
       var bnInner = h("div", { class: "bottom-nav-inner" });
       BOTTOM_ITEMS.forEach(function (key) {
         var item = NAV_ITEMS.filter(function (n) { return n[0] === key; })[0];
-        var a = h("a", { href: "#/" + item[0] }, h("span", null, t(item[1]).split(" ")[0]));
+        var a = h("a", { href: "#/" + item[0] }, h("span", null, t(item[1], item[3] || item[1]).split(" ")[0]));
         if (window.icon) a.prepend(window.icon(item[2]));
         if (active === item[0]) a.setAttribute("aria-current", "page");
         bnInner.append(a);
@@ -1347,7 +1366,12 @@
     var model = h("input", { placeholder: "Model name" });
     var key = h("input", { type: "password", autocomplete: "off" });
     var note = h("p", { class: "muted small" });
-    var field = function (label, el) { return h("div", { class: "field" }, h("label", null, label), el); };
+    // v52: real label/for pairs (axe found three unlabeled selects in this card).
+    var fid = 0;
+    var field = function (label, el) {
+      if (!el.id) el.id = "ai-f" + (++fid);
+      return h("div", { class: "field" }, h("label", { for: el.id }, label), el);
+    };
     var custom = h("div", null, field("API host", host), field("Model", model), field("API key", key));
     var sync = function () { custom.hidden = llm.value !== "openai"; };
     llm.addEventListener("change", sync);
@@ -1618,27 +1642,160 @@
     return box;
   }
 
-  /** Vitrin hero for a catalog item: big artwork, chips, Play + Details. */
+  /** Vitrin hero for a catalog item: big artwork, chips, Details + Find releases. */
   function catalogHero(item) {
     var meta = h("div", { class: "fh-meta" });
     if (item.year) meta.append(chip(String(item.year)));
     meta.append(chip(item.kind === "series" ? t("kind_series", "Series") : t("kind_movie", "Movie")));
     if (item.stars) meta.append(chip(item.stars.split(",")[0] || "", ""));
-    meta.append(chip(t("vitrin_badge", "Vitrin"), "accent"));
+    meta.append(chip(t("vitrin_badge", "Featured"), "accent"));
     return h("section", { class: "feature-hero", "aria-label": item.title },
       catalogArt(item, "art-backdrop art-wide"),
       h("div", { class: "hero-overlay" },
         meta,
         h("h2", { class: "fh-title" }, item.title + (item.year ? "  (" + item.year + ")" : "")),
         h("div", { class: "fh-actions" },
-          btn(t("play"), "play", {
+          btn(t("details", "Details"), "info", {
             class: "btn btn-primary btn-large",
             onclick: function () { location.hash = "#/catalog/" + item.imdbId; },
           }),
+          btn(t("find_releases", "Find releases"), "search", {
+            class: "btn btn-ghost",
+            onclick: function () { location.hash = "#/search?q=" + encodeURIComponent(item.title + (item.year ? " " + item.year : "")); },
+          }))));
+  }
+
+  /** One hero slide for a local (playable) title. */
+  function localHeroSlide(featured, featuredCard) {
+    var file = playableFile(featured);
+    var fhMeta = h("div", { class: "fh-meta" });
+    if (featured.year) fhMeta.append(chip(String(featured.year)));
+    fhMeta.append(chip(featured.kind === "series" ? t("kind_series", "Series") : t("kind_movie", "Movie")));
+    if (featured.runtimeMinutes) fhMeta.append(chip(featured.runtimeMinutes + " " + t("min_short", "min")));
+    if (featured.mpaa) fhMeta.append(chip(featured.mpaa));
+    if ((featured.releases || []).some(function (r) { return r.hasSubtitle; })) fhMeta.append(chip(t("subtitles"), "accent", "cc"));
+    var resume = featuredCard && featuredCard.progressFraction > 0.05 && featuredCard.progressFraction < 0.9;
+    var heroMeta = h("div", { class: "fh-meta" });
+    if (featuredCard && featuredCard.season) heroMeta.append(chip("S" + featuredCard.season + (featuredCard.episode ? "E" + featuredCard.episode : ""), "accent"));
+    if (featuredCard && featuredCard.progressFraction > 0.01) {
+      var bar = h("span", { class: "hero-progress-bar", style: "width:" + Math.round(Math.min(1, featuredCard.progressFraction) * 100) + "%" });
+      heroMeta.append(h("span", { class: "hero-progress", role: "progressbar", "aria-label": t("progress", "Progress"), "aria-valuemin": "0", "aria-valuemax": "100", "aria-valuenow": String(Math.round(Math.min(1, featuredCard.progressFraction) * 100)) }, bar));
+    }
+    return h("div", { class: "hero-slide", role: "group", "aria-roledescription": "slide", "aria-label": featured.name, dataset: { heroTitle: featured.name } },
+      artBox(featured, "art-backdrop art-wide"),
+      h("div", { class: "hero-overlay" },
+        heroMeta,
+        h("h2", { class: "fh-title" }, featured.name + (featured.year ? "  (" + featured.year + ")" : "")),
+        fhMeta,
+        h("div", { class: "fh-actions" },
+          btn(resume ? t("resume", "Resume") : t("play"), "play", {
+            class: "btn btn-primary btn-large",
+            disabled: !file,
+            onclick: function () { location.hash = "#/watch/" + featured.id + (file ? "?file=" + encodeURIComponent(file) : ""); },
+          }),
           btn(t("details", "Details"), "info", {
             class: "btn btn-ghost",
-            onclick: function () { location.hash = "#/catalog/" + item.imdbId; },
+            onclick: function () { location.hash = "#/title/" + featured.id; },
           }))));
+  }
+
+  /** One hero slide for an IMDb catalog item (not in the local library yet). */
+  function catalogHeroSlide(item) {
+    var meta = h("div", { class: "fh-meta" });
+    if (item.year) meta.append(chip(String(item.year)));
+    meta.append(chip(item.kind === "series" ? t("kind_series", "Series") : t("kind_movie", "Movie")));
+    if (item.stars) meta.append(chip("★ " + (String(item.stars).split(",")[0] || "")));
+    meta.append(chip(t("vitrin_badge", "Featured"), "accent"));
+    return h("div", { class: "hero-slide", role: "group", "aria-roledescription": "slide", "aria-label": item.title, dataset: { heroTitle: item.title } },
+      catalogArt(item, "art-backdrop art-wide"),
+      h("div", { class: "hero-overlay" },
+        meta,
+        h("h2", { class: "fh-title" }, item.title + (item.year ? "  (" + item.year + ")" : "")),
+        h("div", { class: "fh-meta" }, h("span", { class: "muted small" }, "From the IMDb catalog · not in your library yet")),
+        h("div", { class: "fh-actions" },
+          btn(t("details", "Details"), "info", {
+            class: "btn btn-primary btn-large",
+            onclick: function () { location.hash = "#/catalog/" + item.imdbId; },
+          }),
+          btn(t("find_releases", "Find releases"), "search", {
+            class: "btn btn-ghost",
+            onclick: function () { location.hash = "#/search?q=" + encodeURIComponent(item.title + (item.year ? " " + item.year : "")); },
+          }))));
+  }
+
+  /** Hero carousel: crossfade slides, dots, arrows, swipe, keyboard and paused auto-rotate. */
+  function heroCarousel(slides) {
+    var total = slides.length;
+    var idx = 0, timer = null, paused = false;
+    function reducedMotion() {
+      return document.documentElement.dataset.motion === "reduced" ||
+        !!(window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches);
+    }
+    var track = h("div", { class: "hero-track" });
+    slides.forEach(function (s, i) {
+      s.classList.add("hero-slide");
+      if (i === 0) s.classList.add("on");
+      else { s.setAttribute("aria-hidden", "true"); s.setAttribute("inert", ""); }
+      track.append(s);
+    });
+    var dots = [];
+    var dotWrap = h("div", { class: "hero-dots", role: "tablist", "aria-label": "Featured titles" });
+    slides.forEach(function (s, i) {
+      var name = s.dataset.heroTitle || ("Slide " + (i + 1));
+      var d = h("button", { class: "hero-dot" + (i === 0 ? " on" : ""), type: "button", role: "tab", "aria-label": "Show " + name, "aria-selected": i === 0 ? "true" : "false" });
+      d.addEventListener("click", function () { go(i, true); });
+      dots.push(d);
+      dotWrap.append(d);
+    });
+    var prev = h("button", { class: "hero-arrow prev", type: "button", "aria-label": "Previous featured title" }, window.icon ? window.icon("chevronLeft") : "‹");
+    var next = h("button", { class: "hero-arrow next", type: "button", "aria-label": "Next featured title" }, window.icon ? window.icon("chevronRight") : "›");
+    function go(n, fromUser) {
+      n = ((n % total) + total) % total;
+      if (n === idx || total < 2) return;
+      slides[idx].classList.remove("on");
+      slides[idx].setAttribute("aria-hidden", "true");
+      slides[idx].setAttribute("inert", "");
+      dots[idx].classList.remove("on");
+      dots[idx].setAttribute("aria-selected", "false");
+      idx = n;
+      slides[idx].classList.add("on");
+      slides[idx].removeAttribute("aria-hidden");
+      slides[idx].removeAttribute("inert");
+      dots[idx].classList.add("on");
+      dots[idx].setAttribute("aria-selected", "true");
+      if (fromUser) restart();
+    }
+    function stop() { if (timer) { clearInterval(timer); timer = null; } }
+    function restart() {
+      stop();
+      if (total < 2 || reducedMotion() || paused) return;
+      timer = setInterval(function () { if (!document.hidden && !paused) go(idx + 1, false); }, 7000);
+    }
+    prev.addEventListener("click", function () { go(idx - 1, true); });
+    next.addEventListener("click", function () { go(idx + 1, true); });
+    var host = h("section", { class: "feature-hero hero-carousel", role: "region", "aria-roledescription": "carousel", "aria-label": t("featured", "Featured") },
+      track,
+      total > 1 ? prev : null,
+      total > 1 ? next : null,
+      total > 1 ? dotWrap : null);
+    host.addEventListener("pointerenter", function () { paused = true; stop(); });
+    host.addEventListener("pointerleave", function () { paused = false; restart(); });
+    host.addEventListener("focusin", function () { paused = true; stop(); });
+    host.addEventListener("focusout", function () { paused = false; restart(); });
+    host.addEventListener("keydown", function (ev) {
+      if (ev.key === "ArrowLeft") { ev.preventDefault(); go(idx - 1, true); }
+      else if (ev.key === "ArrowRight") { ev.preventDefault(); go(idx + 1, true); }
+    });
+    var touchX = null;
+    host.addEventListener("touchstart", function (ev) { touchX = ev.touches.length === 1 ? ev.touches[0].clientX : null; }, { passive: true });
+    host.addEventListener("touchend", function (ev) {
+      if (touchX === null) return;
+      var dx = ev.changedTouches[0].clientX - touchX;
+      touchX = null;
+      if (Math.abs(dx) > 45) go(dx < 0 ? idx + 1 : idx - 1, true);
+    }, { passive: true });
+    restart();
+    return host;
   }
 
   /** Horizontal shelf of catalog tiles from a BrowseCatalog row. */
@@ -2244,43 +2401,25 @@
 
     var parts = [];
 
-    // ---- featured hero: what you were watching, else today's vitrin pick ----
-    var featuredCard = (rows.continueWatching || [])[0] || null;
-    var featured = featuredCard ? findTitle(titles, featuredCard.titleId) : null;
-    if (featured) {
-      var file = playableFile(featured);
-      var fhMeta = h("div", { class: "fh-meta" });
-      if (featured.year) fhMeta.append(chip(String(featured.year)));
-      fhMeta.append(chip(featured.kind === "series" ? t("kind_series", "Series") : t("kind_movie", "Movie")));
-      if (featured.runtimeMinutes) fhMeta.append(chip(featured.runtimeMinutes + " " + t("min_short", "min")));
-      if (featured.mpaa) fhMeta.append(chip(featured.mpaa));
-      if ((featured.releases || []).some(function (r) { return r.hasSubtitle; })) fhMeta.append(chip(t("subtitles"), "accent", "cc"));
-      var resume = featuredCard && featuredCard.progressFraction > 0.05 && featuredCard.progressFraction < 0.9;
-      var heroMeta = h("div", { class: "fh-meta" });
-      if (featuredCard && featuredCard.season) heroMeta.append(chip("S" + featuredCard.season + (featuredCard.episode ? "E" + featuredCard.episode : ""), "accent"));
-      parts.push(h("section", { class: "feature-hero", "aria-label": t("featured", "Featured") },
-        artBox(featured, "art-backdrop art-wide"),
-        h("div", { class: "hero-overlay" },
-          heroMeta,
-          h("h2", { class: "fh-title" }, featured.name + (featured.year ? "  (" + featured.year + ")" : "")),
-          fhMeta,
-          h("div", { class: "fh-actions" },
-            btn(resume ? t("resume", "Resume") : t("play"), "play", {
-              class: "btn btn-primary btn-large",
-              disabled: !file,
-              onclick: function () { location.hash = "#/watch/" + featured.id + (file ? "?file=" + encodeURIComponent(file) : ""); },
-            }),
-            btn(t("details", "Details"), "info", {
-              class: "btn btn-ghost",
-              onclick: function () { location.hash = "#/title/" + featured.id; },
-            })))));
-    } else {
-      var pick = (rowsById.vitrin && rowsById.vitrin.items || [])[0] || null;
-      if (pick) parts.push(catalogHero(pick));
+    // ---- cinematic hero carousel: continue watching first, then vitrin picks ----
+    var heroSlides = [];
+    (rows.continueWatching || []).slice(0, 3).forEach(function (card) {
+      var tt = findTitle(titles, card.titleId);
+      if (tt) heroSlides.push(localHeroSlide(tt, card));
+    });
+    ((rowsById.vitrin && rowsById.vitrin.items) || []).slice(0, 4).forEach(function (it) {
+      if (heroSlides.length < 6) heroSlides.push(catalogHeroSlide(it));
+    });
+    if (!heroSlides.length) {
+      ((rowsById.new && rowsById.new.items) || []).slice(0, 3).forEach(function (it) { heroSlides.push(catalogHeroSlide(it)); });
     }
+    if (heroSlides.length) parts.push(heroCarousel(heroSlides));
+
+    // ---- Continue Watching first: the most common reason to open Home ----
+    var s;
+    if ((s = shelf(t("continue_watching"), (rows.continueWatching || []).map(function (c) { return shelfTile(findTitle(titles, c.titleId) || c, c); }), "#/library"))) parts.push(s);
 
     // ---- IMDb catalog shelves (always populated) ----
-    var s;
     var best = rowsById.best_movies;
     if (best && best.items && (s = catalogShelf({ id: "top10", title: "Top 10 movies", items: best.items.slice(0, 10) }))) {
       s.classList.add("top10");
@@ -2293,7 +2432,6 @@
     if ((s = catalogShelf(rowsById.best_animation))) parts.push(s);
 
     // ---- local shelves (downloaded / lists) ----
-    if ((s = shelf(t("continue_watching"), (rows.continueWatching || []).map(function (c) { return shelfTile(findTitle(titles, c.titleId) || c, c); }), "#/library"))) parts.push(s);
     if ((s = shelf(t("watch_next"), (rows.watchNext || []).map(function (c) { return shelfTile(findTitle(titles, c.titleId) || c, c); })))) parts.push(s);
     var wantedItems = Object.keys(state.wanted).map(function (k) { return state.wanted[k]; });
     if ((s = shelf(t("my_list", "My list"), wantedItems.map(function (w) { return wantedTile(w); })))) parts.push(s);
@@ -2467,7 +2605,9 @@
     }
     if (item.network) meta.append(chip(String(item.network) + (item.country ? " · " + item.country : "")));
     var sub = item.airDate ? new Date(item.airStamp).toLocaleString(undefined, { weekday: "short", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }) : "";
-    var tile = h("article", { class: "tile tile-slim", role: "listitem" },
+    // v52: no role here — shelves wrap the tile in role="listitem". A nested
+    // listitem failed axe aria-required-parent on Discover/Home shelves.
+    var tile = h("article", { class: "tile tile-slim" },
       art,
       h("div", { class: "tile-body" },
         h("div", { class: "tile-title" }, name),
@@ -2516,6 +2656,99 @@
 
   // ------------------------------------------------------------------ library (UPDATE 2d rows + 2g progress bars)
 
+  /** Watch diary (v51): a month calendar built from the real watch_history rows. */
+  async function loadDiary(host, seq) {
+    host.append(h("div", { class: "shelf-head" }, h("h2", null, "Watch diary")));
+    var body = h("div", { class: "diary-body" }, h("p", { class: "muted small" }, "Loading watch history…"));
+    host.append(body);
+    var items;
+    try {
+      var res = await rpc("ListHistory", { profileId: state.activeProfile, limit: 200 });
+      items = (res && res.items) || [];
+    } catch (err) {
+      if (seq === state.routeSeq) body.replaceChildren(errorBox(err));
+      return;
+    }
+    if (seq !== state.routeSeq) return;
+    if (!items.length) {
+      body.replaceChildren(h("div", { class: "empty" }, "No watch activity yet. Start a title and your diary fills in here."));
+      return;
+    }
+    var now = new Date();
+    var viewY = now.getFullYear(), viewM = now.getMonth();
+    var monthLabel = h("strong", { "aria-live": "polite" });
+    // v52: role="group" — these are buttons, not a grid with rows and cells.
+    var grid = h("div", { class: "diary-grid", role: "group", "aria-label": "Watch days" });
+    var summary = h("p", { class: "muted small" });
+    var itemsHost = h("div", { class: "diary-items" });
+    function watchedAt(it) {
+      var ts = Number(it.completedAt || it.updatedAt || 0);
+      if (!ts) return 0;
+      // Seconds vs milliseconds: history rows may come from older clients.
+      return ts < 1e11 ? ts * 1000 : ts;
+    }
+    function shownMonth() {
+      grid.replaceChildren();
+      var first = new Date(viewY, viewM, 1);
+      var days = new Date(viewY, viewM + 1, 0).getDate();
+      monthLabel.textContent = first.toLocaleDateString(undefined, { month: "long", year: "numeric" });
+      ["S", "M", "T", "W", "T", "F", "S"].forEach(function (d) { grid.append(h("span", { class: "diary-dow", "aria-hidden": "true" }, d)); });
+      for (var i = 0; i < first.getDay(); i++) grid.append(h("span", { class: "diary-blank", "aria-hidden": "true" }));
+      var byDay = {};
+      items.forEach(function (it) {
+        var ts = watchedAt(it);
+        if (!ts) return;
+        var d = new Date(ts);
+        if (d.getFullYear() === viewY && d.getMonth() === viewM) (byDay[d.getDate()] = byDay[d.getDate()] || []).push(it);
+      });
+      var monthSeconds = 0;
+      Object.keys(byDay).forEach(function (k) {
+        byDay[k].forEach(function (it) { monthSeconds += Number(it.positionSeconds || 0); });
+      });
+      summary.textContent = monthSeconds > 0
+        ? fmtTime(monthSeconds) + " watched this month · " + Object.keys(byDay).length + " active day" + (Object.keys(byDay).length === 1 ? "" : "s")
+        : "No watch time recorded this month.";
+      for (var d = 1; d <= days; d++) {
+        (function (day) {
+          var list = byDay[day] || [];
+          var isToday = viewY === now.getFullYear() && viewM === now.getMonth() && day === now.getDate();
+          var cell = h("button", {
+            class: "diary-day" + (list.length ? " has" : "") + (isToday ? " today" : ""),
+            type: "button",
+            "aria-label": day + (list.length ? ", " + list.length + " title" + (list.length === 1 ? "" : "s") + " watched" : ", no activity"),
+            onclick: function () { showDay(day, list); },
+          }, String(day));
+          grid.append(cell);
+        })(d);
+      }
+      var latest = Object.keys(byDay).map(Number).sort(function (a, b) { return b - a; })[0];
+      if (latest) showDay(latest, byDay[latest]);
+      else itemsHost.replaceChildren(h("p", { class: "muted small" }, "No activity in this month."));
+    }
+    function showDay(day, list) {
+      Array.prototype.forEach.call(grid.querySelectorAll(".diary-day"), function (b) { b.classList.toggle("sel", b.textContent === String(day)); });
+      itemsHost.replaceChildren();
+      if (!list.length) { itemsHost.append(h("p", { class: "muted small" }, "Nothing watched on " + viewM + "/" + day + ".")); return; }
+      itemsHost.append(h("div", { class: "muted small", style: "margin:.4rem 0" }, new Date(viewY, viewM, day).toLocaleDateString(undefined, { weekday: "long", month: "short", day: "numeric" })));
+      list.forEach(function (it) {
+        var done = it.completedAt || Number(it.progressFraction || 0) >= 0.9;
+        var meta = h("div", { class: "tile-meta" }, chip(done ? "Completed" : fmtTime(Number(it.positionSeconds || 0)) + " watched", done ? "ok" : ""));
+        if (it.season) meta.append(chip("S" + it.season + (it.episode ? "E" + it.episode : "")));
+        itemsHost.append(h("a", { class: "row-item diary-row", href: "#/watch/" + encodeURIComponent(it.titleId) },
+          h("div", { class: "row-main" },
+            h("div", { class: "row-title" }, (it.name || "Unknown title") + (it.year ? " (" + it.year + ")" : "")),
+            meta)));
+      });
+    }
+    var prev = h("button", { class: "icon-btn", type: "button", "aria-label": "Previous month", onclick: function () { viewM--; if (viewM < 0) { viewM = 11; viewY--; } shownMonth(); } }, window.icon ? window.icon("chevronLeft") : "‹");
+    var next = h("button", { class: "icon-btn", type: "button", "aria-label": "Next month", onclick: function () { viewM++; if (viewM > 11) { viewM = 0; viewY++; } shownMonth(); } }, window.icon ? window.icon("chevronRight") : "›");
+    body.replaceChildren(
+      h("div", { class: "diary-nav" }, prev, monthLabel, next),
+      h("div", { class: "diary-layout" }, grid, itemsHost),
+      summary);
+    shownMonth();
+  }
+
   async function renderLibrary(seq) {
     var content = loadingView("library", "nav_library");
     var data;
@@ -2530,8 +2763,11 @@
     var titles = data.titles;
     var rows = data.rows;
 
-    var filterTab = "all"; // all | movies | series | favorites | watchlist | watched
-    var sortBy = "recent"; // recent | name | year
+    // v52: keep the chosen filter and sort when the user opens a title or leaves.
+    var filterTab = localStorage.getItem("niva.libfilter") || "all";
+    if (["all", "movies", "series", "favorites", "watchlist", "watched"].indexOf(filterTab) < 0) filterTab = "all";
+    var sortBy = localStorage.getItem("niva.libsort") || "recent";
+    if (["recent", "name", "year"].indexOf(sortBy) < 0) sortBy = "recent";
     var viewMode = localStorage.getItem("niva.libview") || "grid";
 
     var parts = [h("h1", null, t("nav_library"))];
@@ -2558,16 +2794,21 @@
         "aria-selected": String(filterTab === pair[0]),
         onclick: function (ev) {
           filterTab = pair[0];
+          try { localStorage.setItem("niva.libfilter", filterTab); } catch (e) { /* private mode */ }
           Array.prototype.forEach.call(tabsEl.children, function (el) { el.setAttribute("aria-selected", String(el.dataset.f === filterTab)); });
           drawGrid();
         },
       }, pair[1]));
     });
     var sortSel = h("select", { "aria-label": t("sort", "Sort"), style: "width:auto" },
-      h("option", { value: "recent" }, t("sort_recent", "Recently added")),
-      h("option", { value: "name" }, t("sort_name", "Name")),
-      h("option", { value: "year" }, t("sort_year", "Year")));
-    sortSel.addEventListener("change", function () { sortBy = sortSel.value; drawGrid(); });
+      h("option", { value: "recent", selected: sortBy === "recent" }, t("sort_recent", "Recently added")),
+      h("option", { value: "name", selected: sortBy === "name" }, t("sort_name", "Name")),
+      h("option", { value: "year", selected: sortBy === "year" }, t("sort_year", "Year")));
+    sortSel.addEventListener("change", function () {
+      sortBy = sortSel.value;
+      try { localStorage.setItem("niva.libsort", sortBy); } catch (e) { /* private mode */ }
+      drawGrid();
+    });
     var gridBtn = h("button", {
       class: "icon-btn" + (viewMode === "grid" ? " on" : ""), "aria-label": t("view_grid", "Poster grid"), title: t("view_grid", "Poster grid"),
       onclick: function () { viewMode = "grid"; localStorage.setItem("niva.libview", "grid"); syncViewBtns(); drawGrid(); },
@@ -2583,8 +2824,10 @@
     parts.push(h("div", { class: "filters" }, tabsEl, sortSel, gridBtn, listBtn));
 
     var gridHost = h("div");
-    parts.push(gridHost);
+    var diaryHost = h("section", { class: "diary card", "aria-label": "Watch diary" });
+    parts.push(gridHost, diaryHost);
     content.replaceChildren.apply(content, parts);
+    loadDiary(diaryHost, seq);
 
     function filtered() {
       var list = titles.slice();
@@ -3006,6 +3249,22 @@
 
   // ------------------------------------------------------------------ search (UPDATE 1d + 10)
 
+  function loadRecentSearches() {
+    try {
+      var a = JSON.parse(localStorage.getItem("niva.recent") || "[]");
+      return Array.isArray(a) ? a.filter(function (x) { return typeof x === "string" && x; }).slice(0, 8) : [];
+    } catch (e) { return []; }
+  }
+  function rememberSearch(q) {
+    q = String(q || "").trim();
+    if (!q) return;
+    try {
+      var a = loadRecentSearches().filter(function (x) { return x.toLowerCase() !== q.toLowerCase(); });
+      a.unshift(q);
+      localStorage.setItem("niva.recent", JSON.stringify(a.slice(0, 8)));
+    } catch (e) { /* private mode */ }
+  }
+
   function renderSearch(query) {
     var q0 = (query && query.get("q")) || "";
     var input = h("input", {
@@ -3017,10 +3276,12 @@
     var tabs = h("div", { class: "tabs", role: "tablist", "aria-label": t("nav_search") });
     var results = h("div", { class: "row-list", style: "margin-top:1.25rem" });
     var mode = "catalog"; // catalog | releases | inside
+    var searchSeq = 0;
 
     function run() {
       var q = input.value.trim();
       if (!q) return;
+      rememberSearch(q);
       if (mode === "catalog") searchCatalog(q);
       else if (mode === "releases") searchReleases(q);
       else searchInside(q);
@@ -3047,9 +3308,11 @@
     // "breaking bad", see the show, hit "Find torrents", get the best
     // release, and the GitHub Actions pipeline does the rest.
     async function searchCatalog(q) {
+      var my = ++searchSeq;
       results.replaceChildren(h("p", { class: "muted" }, t("searching_catalog", "Searching IMDb…")));
       try {
         var data = await rpc("SuggestTitles", { query: q });
+        if (my !== searchSeq) return;
         results.replaceChildren();
         var local = data.local || [];
         var suggestions = data.suggestions || [];
@@ -3108,9 +3371,11 @@
     }
 
     async function searchReleases(q) {
+      var my = ++searchSeq;
       results.replaceChildren(h("p", { class: "muted" }, "Searching indexers…"));
       try {
         var data = await rpc("SearchTitles", { query: q });
+        if (my !== searchSeq) return;
         var releases = data.releases || [];
         results.replaceChildren();
         if (!releases.length) {
@@ -3125,9 +3390,11 @@
 
     async function searchInside(q) {
       // Transcript search (UPDATE 10): the client appends "*" for prefix match.
+      var my = ++searchSeq;
       results.replaceChildren(h("p", { class: "muted" }, "Searching transcripts…"));
       try {
         var data = await restJson("/api/transcript-search?q=" + encodeURIComponent(q.replace(/(\S+)$/, "$1*")) + "&profile_id=" + encodeURIComponent(state.activeProfile));
+        if (my !== searchSeq) return;
         results.replaceChildren();
         if (!(data.hits || []).length) results.append(h("div", { class: "empty" }, "No transcript matches."));
         (data.hits || []).forEach(function (hit) {
@@ -3146,18 +3413,44 @@
       }
     }
 
+    var inputTimer = null;
+    var recentHost = h("div", { class: "recent-searches", "aria-live": "polite" });
+    function drawRecent() {
+      recentHost.replaceChildren();
+      var list = loadRecentSearches();
+      if (!list.length || input.value.trim()) return;
+      recentHost.append(h("span", { class: "muted small" }, "Recent searches"));
+      list.forEach(function (term) {
+        recentHost.append(h("button", { class: "pill", type: "button", onclick: function () { input.value = term; run(); input.focus(); } }, term));
+      });
+      recentHost.append(h("button", { class: "pill pill-clear", type: "button", onclick: function () {
+        try { localStorage.removeItem("niva.recent"); } catch (e) { /* private mode */ }
+        drawRecent();
+      } }, t("clear", "Clear")));
+    }
+    input.addEventListener("input", function () {
+      clearTimeout(inputTimer);
+      if (!input.value.trim()) { searchSeq++; results.replaceChildren(); drawRecent(); return; }
+      if (mode !== "catalog") return;
+      // Debounce: never send one request per keystroke.
+      inputTimer = setTimeout(function () { if (document.body.contains(input)) run(); }, 400);
+    });
+    input.addEventListener("focus", drawRecent);
+
     var form = h("form", {
       class: "search-hero-form",
-      onsubmit: function (ev) { ev.preventDefault(); run(); },
+      onsubmit: function (ev) { ev.preventDefault(); clearTimeout(inputTimer); run(); },
     }, input, btn(t("nav_search"), "search", { class: "btn btn-primary", type: "submit" }));
 
     shell(h("div", null,
       h("div", { class: "search-hero" },
         h("h1", null, t("nav_search")),
         form,
+        h("p", { class: "muted small", style: "margin:.6rem 0 0" }, "Type a title to search the IMDb catalog, find releases, or search inside your subtitle transcripts."),
+        recentHost,
         h("div", { class: "filters" }, tabs)),
       results), "search");
-    if (q0) run();
+    if (q0) run(); else drawRecent();
   }
 
   function fmtTime(sec) {
@@ -3255,6 +3548,18 @@
   // ------------------------------------------------------------------ discover (UPDATE 5e)
 
   var MOODS = [];
+  // v52: Discover filters survive a trip to a title and back (per tab session).
+  var DISCOVER_CTX_KEY = "niva.discover";
+  function loadDiscoverCtx() {
+    var d = { mood: "", type: "all", query: "" };
+    try {
+      var v = JSON.parse(sessionStorage.getItem(DISCOVER_CTX_KEY) || "{}") || {};
+      if (typeof v.mood === "string") d.mood = v.mood;
+      if (["all", "movie", "series", "anime"].indexOf(v.type) >= 0) d.type = v.type;
+      if (typeof v.query === "string") d.query = v.query;
+    } catch (e) { /* private mode */ }
+    return d;
+  }
   async function renderDiscover(seq) {
     var content = h("div", null, h("h1", null, t("nav_discover")), h("p", { class: "muted" }, "Loading moods…"));
     shell(content, "discover");
@@ -3269,41 +3574,155 @@
       }
     } catch (e) { /* defaults */ }
 
-    var chipsEl = h("div", { class: "tile-meta" });
+    var ctx = loadDiscoverCtx();
+    var mood = ctx.mood;
+    var type = ctx.type;
+    var query = ctx.query;
+    var discoverSeq = 0;
+    function saveCtx() {
+      try { sessionStorage.setItem(DISCOVER_CTX_KEY, JSON.stringify({ mood: mood, type: type, query: query })); } catch (e) { /* private mode */ }
+    }
+    var lastItems = [];
+
+    function kindLabel(kind) {
+      return kind === "anime" ? t("anime_chip", "Anime") : kind === "series" ? t("kind_series", "Series") : t("kind_movie", "Movie");
+    }
+
+    var chipsEl = h("div", { class: "pill-row", role: "group", "aria-label": "Mood" });
+    var typeTabs = h("div", { class: "pill-row", role: "tablist", "aria-label": "Media type" });
     var runtime = h("select", { "aria-label": t("minutes") });
     [["0", t("any_length")], ["45", "45 " + t("minutes")], ["90", "90 " + t("minutes")], ["120", "120 " + t("minutes")]].forEach(function (pair) {
       runtime.append(h("option", { value: pair[0] }, pair[1]));
     });
-    var out = h("div", { class: "grid grid-cards", style: "margin-top:1rem" });
+    var resultStatus = h("p", { class: "muted small", role: "status", "aria-live": "polite" });
+    var out = h("div", { class: "grid grid-cards discover-grid" });
+    var searchInput = h("input", { type: "search", placeholder: "Filter library results by name…", "aria-label": "Filter results by name", value: query });
+    var heroHost = h("div");
+    var comingHost = h("div");
 
-    function load(mood) {
-      out.replaceChildren(h("p", { class: "muted" }, "…"));
-      restJson("/api/discover?mood=" + encodeURIComponent(mood || "") + "&max_minutes=" + runtime.value + "&profile_id=" + encodeURIComponent(state.activeProfile))
-        .then(function (data) {
-          if (seq !== state.routeSeq) return;
-          out.replaceChildren();
-          if (!(data.items || []).length) out.append(h("div", { class: "empty" }, "Nothing matches that mood yet — acquire more titles first."));
-          (data.items || []).forEach(function (item) {
-            out.append(h("div", { class: "row-item" },
-              h("div", { class: "row-main" },
-                h("div", { class: "row-title" }, item.name + (item.year ? " (" + item.year + ")" : ""))),
-              btn(t("play"), "play", { class: "btn btn-primary", onclick: function () { location.hash = "#/watch/" + item.titleId; } })));
-          });
-        })
-        .catch(function (err) { out.replaceChildren(errorBox(err)); });
+    function draw() {
+      out.replaceChildren();
+      var q = query.trim().toLowerCase();
+      var list = lastItems.filter(function (item) {
+        if (type === "movie" && item.kind !== "movie") return false;
+        if (type === "series" && item.kind !== "series") return false;
+        if (type === "anime" && item.kind !== "anime") return false;
+        if (q && String(item.name || "").toLowerCase().indexOf(q) < 0) return false;
+        return true;
+      });
+      resultStatus.textContent = list.length
+        ? list.length + " title" + (list.length === 1 ? "" : "s") + " in your library"
+        : "";
+      if (!list.length) {
+        out.append(h("div", { class: "empty" }, lastItems.length
+          ? "Nothing matches these filters. Clear a filter and try again."
+          : "Your library has no titles for this mood yet. Find a title in search, then acquire it first."));
+        return;
+      }
+      list.forEach(function (item) {
+        var meta = h("div", { class: "tile-meta" }, chip(kindLabel(item.kind), item.kind === "anime" ? "accent" : ""));
+        if (item.year) meta.append(chip(String(item.year)));
+        out.append(h("div", { class: "row-item" },
+          h("div", { class: "row-main" },
+            h("div", { class: "row-title" }, item.name),
+            meta),
+          btn(t("play"), "play", { class: "btn btn-primary", onclick: function () { location.hash = "#/watch/" + item.titleId; } })));
+      });
     }
 
-    MOODS.forEach(function (mood) {
-      chipsEl.append(h("button", {
-        class: "btn btn-ghost btn-small",
-        onclick: function (ev) {
-          Array.prototype.forEach.call(chipsEl.children, function (c) { c.classList.remove("on"); });
-          ev.currentTarget.classList.add("on");
-          load(mood.id);
-        },
-      }, mood.name));
+    function load() {
+      var my = ++discoverSeq;
+      resultStatus.textContent = "Loading…";
+      out.replaceChildren(h("p", { class: "muted" }, "…"));
+      restJson("/api/discover?mood=" + encodeURIComponent(mood) + "&max_minutes=" + runtime.value + "&profile_id=" + encodeURIComponent(state.activeProfile))
+        .then(function (data) {
+          if (my !== discoverSeq || seq !== state.routeSeq) return;
+          lastItems = data.items || [];
+          draw();
+        })
+        .catch(function (err) {
+          if (my !== discoverSeq) return;
+          lastItems = [];
+          resultStatus.textContent = "";
+          out.replaceChildren(errorBox(err));
+        });
+    }
+
+    MOODS.forEach(function (m) {
+      var on0 = mood === m.id;
+      var b = h("button", { class: "pill" + (on0 ? " on" : ""), type: "button", "aria-pressed": String(on0) }, m.name);
+      b.addEventListener("click", function () {
+        mood = mood === m.id ? "" : m.id;
+        Array.prototype.forEach.call(chipsEl.children, function (c) {
+          var on = c === b && mood === m.id;
+          c.classList.toggle("on", on);
+          c.setAttribute("aria-pressed", String(on));
+        });
+        saveCtx();
+        load();
+      });
+      chipsEl.append(b);
     });
-    runtime.addEventListener("change", function () { load(""); });
+    runtime.addEventListener("change", load);
+    searchInput.addEventListener("input", function () { query = searchInput.value; saveCtx(); draw(); });
+    [["all", t("filter_all", "All")], ["movie", t("kind_movie", "Movies")], ["series", t("kind_series", "Series")], ["anime", "Anime"]].forEach(function (pair) {
+      var b = h("button", { class: "pill" + (type === pair[0] ? " on" : ""), type: "button", role: "tab", "aria-selected": String(type === pair[0]) }, pair[1]);
+      b.addEventListener("click", function () {
+        type = pair[0];
+        Array.prototype.forEach.call(typeTabs.children, function (c) {
+          var on = c === b;
+          c.classList.toggle("on", on);
+          c.setAttribute("aria-selected", String(on));
+        });
+        saveCtx();
+        draw();
+      });
+      typeTabs.append(b);
+    });
+
+    async function loadComing() {
+      var data;
+      try { data = await restJson("/api/coming?days=7"); }
+      catch (e) { return; }
+      if (seq !== state.routeSeq) return;
+      var now = Date.now();
+      var items = ((data && data.items) || []).filter(function (it) { return (it.airStamp || 0) > now; });
+      if (!items.length) return;
+      var featured = items.filter(function (it) { return it.posterUrl; })[0] || items[0];
+      var meta = h("div", { class: "fh-meta" });
+      meta.append(chip(kindLabel(featured.kind), "accent"));
+      if (featured.network) meta.append(chip(String(featured.network) + (featured.country ? " · " + featured.country : "")));
+      if (featured.season) meta.append(chip("S" + featured.season + "E" + featured.episode));
+      else if (featured.episode) meta.append(chip("EP " + featured.episode));
+      var countRow = h("div", { class: "fh-meta" },
+        h("span", { class: "row-sub countdown", style: "font-variant-numeric:tabular-nums;font-weight:600;color:var(--accent)", dataset: { countdownTo: String(featured.airStamp || 0) } }, fmtCountdown((featured.airStamp || 0) - now)));
+      if (featured.airDate) countRow.append(h("span", { class: "muted small" }, new Date(featured.airStamp).toLocaleString(undefined, { weekday: "short", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" })));
+      heroHost.replaceChildren(h("section", { class: "feature-hero discover-hero", "aria-label": "Upcoming: " + featured.title },
+        artBox({ name: featured.title, posterUrl: featured.posterUrl || "" }, "art-backdrop art-wide"),
+        h("div", { class: "hero-overlay" },
+          meta,
+          h("h2", { class: "fh-title" }, featured.title),
+          countRow,
+          h("div", { class: "fh-actions" },
+            btn(t("find_releases", "Find releases"), "search", { class: "btn btn-primary btn-large", onclick: function () { location.hash = "#/search?q=" + encodeURIComponent(featured.title); } }),
+            btn(t("nav_calendar", "Calendar"), "calendar", { class: "btn btn-ghost", onclick: function () { location.hash = "#/calendar"; } })))));
+      var animeRow = h("div", { class: "row-scroll", role: "list", tabindex: "0" });
+      items.filter(function (it) { return it.kind === "anime"; }).slice(0, 16).forEach(function (it) { animeRow.append(h("div", { role: "listitem" }, comingTile(it))); });
+      var seriesRow = h("div", { class: "row-scroll", role: "list", tabindex: "0" });
+      items.filter(function (it) { return it.kind !== "anime"; }).slice(0, 16).forEach(function (it) { seriesRow.append(h("div", { role: "listitem" }, comingTile(it))); });
+      var frag = document.createDocumentFragment();
+      if (animeRow.children.length) {
+        // Anime is a regular shelf here, not a separate section.
+        frag.append(h("section", { class: "shelf", id: "discover-anime", "aria-label": t("anime_coming", "Anime coming") },
+          h("div", { class: "shelf-head" }, h("h2", null, t("anime_coming", "Anime coming")), h("span", { class: "muted small" }, t("anime_coming_sub", "Simulcast countdowns, straight from AniList"))), animeRow));
+      }
+      if (seriesRow.children.length) {
+        frag.append(h("section", { class: "shelf", "aria-label": t("coming_worldwide", "Coming worldwide") },
+          h("div", { class: "shelf-head" }, h("h2", null, t("coming_worldwide", "Coming worldwide")), h("a", { class: "see-all", href: "#/calendar" }, t("see_all", "See all"))), seriesRow));
+      }
+      comingHost.replaceChildren(frag);
+      startComingTicker(seq);
+    }
 
     var decideBtn = btn(t("decide"), "bolt", {
       class: "btn btn-primary",
@@ -3326,15 +3745,34 @@
       },
     });
 
+    var animeJump = h("button", { class: "quick-link", type: "button", onclick: function () {
+      var el = document.getElementById("discover-anime") || heroHost;
+      if (el && el.scrollIntoView) el.scrollIntoView({ behavior: "smooth", block: "start" });
+    } }, window.icon ? window.icon("tv") : null, h("span", null, "Anime coming"));
+    var quick = h("aside", { class: "quick-filters card", "aria-label": "Quick filters" },
+      h("h3", null, "Quick filters"),
+      animeJump,
+      h("a", { class: "quick-link", href: "#/library" }, window.icon ? window.icon("film") : null, h("span", null, "My library")),
+      h("a", { class: "quick-link", href: "#/calendar" }, window.icon ? window.icon("calendar") : null, h("span", null, "Upcoming calendar")),
+      h("a", { class: "quick-link", href: "#/downloads" }, window.icon ? window.icon("download") : null, h("span", null, "Local downloads")));
+
     content.replaceChildren(
-      h("h1", null, t("nav_discover")),
-      h("p", { class: "muted" }, t("discover_mood")),
+      h("div", { class: "page-head" },
+        h("div", null,
+          h("h1", null, t("nav_discover")),
+          h("p", { class: "muted" }, t("discover_mood"))),
+        h("div", { class: "discover-actions" }, decideBtn)),
+      heroHost,
+      h("div", { class: "discover-controls" },
+        typeTabs,
+        h("label", { class: "field-inline" }, h("span", { class: "muted small" }, t("minutes")), runtime),
+        h("div", { class: "field-inline", style: "flex:1;min-width:200px" }, searchInput)),
       chipsEl,
-      h("div", { class: "field", style: "max-width:220px;margin-top:1rem" }, h("label", null, t("minutes")), runtime),
-      h("div", { style: "margin:1rem 0" }, decideBtn),
-      out,
+      h("div", { class: "discover-layout" }, h("div", null, resultStatus, out), quick),
+      comingHost,
     );
-    load("");
+    load();
+    loadComing();
   }
 
   // ------------------------------------------------------------------ calendar (UPDATE 3i)
@@ -5243,14 +5681,16 @@
     var THEMES = [
       ["midnight", "Midnight", "Deep navy · indigo & violet"],
       ["aurora", "Aurora", "Violet night · cyan & lavender"],
+      ["sunset", "Sunset", "Warm plum · coral & amber"],
+      ["forest", "Forest", "Deep pine · emerald & mint"],
       ["noir", "Noir", "Charcoal · teal & coral"],
       ["daylight", "Daylight", "Light · blue & orange"],
       ["matcha", "Matcha", "Deep green · lime & rose"],
     ];
-    var appearanceCard = h("div", { class: "card", style: "margin-bottom:1rem" },
-      h("h2", null, t("appearance", "Appearance")),
+    var appearanceCard = h("div", { class: "card appearance-card", style: "margin-bottom:1rem" },
+      h("h2", null, "Appearance Studio"),
       h("p", { class: "muted small" }, "Theme, accent, density, poster size, shape, text size and motion. Every control applies to all screens and persists on this device."));
-    var swatches = h("div", { class: "swatch-row", role: "radiogroup", "aria-label": t("appearance", "Appearance") });
+    var swatches = h("div", { class: "swatch-row theme-cards", role: "radiogroup", "aria-label": t("appearance", "Appearance") });
     THEMES.forEach(function (th) {
       var on = (localStorage.getItem("niva.theme") || "midnight") === th[0];
       var b = h("button", {
@@ -5260,7 +5700,7 @@
         "aria-checked": on ? "true" : "false",
         title: th[2],
         dataset: { theme: th[0] },
-      }, h("span", { class: "swatch-dot theme-dot-" + th[0] }), h("span", null, th[1]));
+      }, h("span", { class: "theme-preview theme-dot-" + th[0] }, h("span", { class: "theme-preview-bar" })), h("span", { class: "theme-name" }, th[1]), h("span", { class: "muted small" }, th[2]));
       b.addEventListener("click", function () {
         applyTheme(th[0]);
         swatches.querySelectorAll(".swatch").forEach(function (s) {
@@ -5280,10 +5720,15 @@
       try { localStorage.setItem(APPEARANCE_KEY, JSON.stringify(ok ? prefs : Object.assign({}, prefs, { accent: "" }))); } catch (e) {}
       accentMsg.textContent = ok ? "" : "That accent needs 3:1 contrast with the background — the theme accent is used instead.";
     }
-    var accentInput = h("input", { type: "color", class: "accent-pick", "aria-label": "Custom accent color", value: validHexColor(prefs.accent) ? prefs.accent : "#f5b13d" });
+    var accentInput = h("input", { type: "color", class: "accent-pick", "aria-label": "Custom accent color", value: validHexColor(prefs.accent) ? prefs.accent : "#8b8cff" });
     accentInput.addEventListener("input", function () { commit({ accent: accentInput.value }); });
-    var accentRow = h("div", { class: "accent-row" }, accentInput,
-      btn("Use theme accent", "spark", { class: "btn btn-ghost btn-small", onclick: function () { accentInput.value = "#f5b13d"; commit({ accent: "" }); } }), accentMsg);
+    var presetRow = h("div", { class: "accent-presets", role: "group", "aria-label": "Accent presets" });
+    [["#8b8cff", "Violet"], ["#22d3ee", "Cyan"], ["#c084fc", "Orchid"], ["#fb7185", "Rose"], ["#f5b13d", "Amber"], ["#34d399", "Emerald"]].forEach(function (pair) {
+      var pb = h("button", { class: "accent-preset", type: "button", title: pair[1], "aria-label": pair[1] + " accent", style: "background:" + pair[0], onclick: function () { accentInput.value = pair[0]; commit({ accent: pair[0] }); } });
+      presetRow.append(pb);
+    });
+    var accentRow = h("div", { class: "accent-row" }, accentInput, h("div", null, h("div", { class: "muted small", style: "margin-bottom:.35rem" }, "Presets"), presetRow),
+      btn("Use theme accent", "spark", { class: "btn btn-ghost btn-small", onclick: function () { commit({ accent: "" }); } }), accentMsg);
     function selectField(label, value, options, key) {
       var sel = h("select");
       options.forEach(function (o) { sel.append(h("option", { value: o[0], selected: value === o[0] }, o[1])); });
@@ -5431,7 +5876,7 @@
       h("h2", null, t("encrypted_backup")),
       h("p", { class: "muted small" },
         "Client-side encryption: the passphrase never leaves this device. The web client derives the key with PBKDF2-SHA256 (600k iterations) via WebCrypto; native apps use Argon2id."),
-      h("div", { class: "field" }, h("label", null, "Passphrase (min 12 chars)"), h("input", { type: "password", id: "bk-pass", minlength: "12" })),
+      h("div", { class: "field" }, h("label", { for: "bk-pass" }, "Passphrase (min 12 chars)"), h("input", { type: "password", id: "bk-pass", minlength: "12" })),
       h("div", { style: "display:flex;gap:.5rem;flex-wrap:wrap" },
         btn(t("backup_now"), "cloud", {
           class: "btn btn-primary btn-small",
@@ -5671,7 +6116,7 @@
       }).catch(function () { toast("Could not clear " + label, "error"); });
     }
     var streamcacheOn = localStorage.getItem("niva.streamcache") !== "0";
-    var scToggle = h("input", { type: "checkbox", checked: streamcacheOn, id: "sc-toggle" });
+    var scToggle = h("input", { type: "checkbox", checked: streamcacheOn, id: "sc-toggle", "aria-label": "Cache while streaming" });
     scToggle.addEventListener("change", function () {
       var on = scToggle.checked;
       localStorage.setItem("niva.streamcache", on ? "1" : "0");
@@ -5857,6 +6302,74 @@
     return { parts: path.split("/").filter(Boolean), query: query };
   }
 
+  // ------------------------------------------------------------------ profiles (v51)
+
+  function switchProfileFromList(p) {
+    function finish() {
+      setActiveProfile(p.id || "");
+      toast("Active profile: " + (p.name || "Main"), "ok");
+      route();
+    }
+    if (!p.pinLocked) { finish(); return; }
+    var input = h("input", { type: "password", inputmode: "numeric", placeholder: "PIN", "aria-label": "Profile PIN", autocomplete: "off" });
+    var dlg = h("div", { class: "pin-dialog", role: "dialog", "aria-modal": "true", "aria-label": "Enter profile PIN" },
+      h("div", { class: "card" },
+        h("h3", null, "Enter PIN for " + (p.name || "profile")),
+        h("div", { class: "field" }, h("label", null, "PIN"), input),
+        h("div", { class: "row-actions" },
+          btn("Cancel", "close", { class: "btn btn-ghost", onclick: function () { dlg.remove(); } }),
+          btn("Unlock", "shield", {
+            class: "btn btn-primary",
+            onclick: function () {
+              rpc("SwitchProfile", { id: p.id || "", pin: input.value })
+                .then(function () { dlg.remove(); finish(); })
+                .catch(function (e) { toast(e.message || "Could not switch profile", "error"); input.select(); });
+            },
+          }))));
+    input.addEventListener("keydown", function (ev) {
+      if (ev.key === "Escape") { ev.preventDefault(); dlg.remove(); }
+      else if (ev.key === "Enter") { ev.preventDefault(); dlg.querySelector(".btn-primary").click(); }
+    });
+    document.body.append(dlg);
+    input.focus();
+  }
+
+  async function renderProfiles(seq) {
+    var content = loadingView("profiles", "nav_profiles");
+    try {
+      await loadSession(); // refreshes state.profiles
+    } catch (e) { /* keep cached list */ }
+    if (seq !== state.routeSeq) return;
+    var list = state.profiles || [];
+    var grid = h("div", { class: "profile-grid", role: "list" });
+    function labelFor(p) {
+      var label = (p.id || "") ? (p.name || "Profile") : "Main";
+      return label;
+    }
+    list.forEach(function (p) {
+      var isActive = (p.id || "") === (state.activeProfile || "");
+      var metaRow = h("div", { class: "tile-meta" });
+      metaRow.append(p.kind === "kids" ? chip("Kids", "accent", "kid") : p.kind === "moral" ? chip("Moral mode", "accent") : chip("Profile"));
+      if (p.pinLocked) metaRow.append(chip("PIN", "warn"));
+      var actions = h("div", { class: "profile-actions" });
+      if (isActive) actions.append(chip("Active", "ok", "check"));
+      else actions.append(btn("Switch", "user", { class: "btn btn-primary btn-small", onclick: function () { switchProfileFromList(p); } }));
+      grid.append(h("article", { class: "profile-card" + (isActive ? " on" : ""), role: "listitem", "aria-current": isActive ? "true" : null },
+        h("span", { class: "avatar avatar-lg", "aria-hidden": "true" }, initials(labelFor(p))),
+        h("h3", null, labelFor(p)),
+        metaRow,
+        actions));
+    });
+    if (!list.length) grid.append(h("div", { class: "empty" }, "No profiles found. Create one in Settings."));
+    content.replaceChildren(
+      h("div", { class: "page-head" },
+        h("div", null,
+          h("h1", null, t("nav_profiles", "Profiles")),
+          h("p", { class: "muted" }, "Each profile keeps its own progress, lists, recommendations and parental limits.")),
+        h("a", { class: "btn btn-ghost btn-small", href: "#/settings" }, window.icon ? window.icon("settings") : null, "Manage in Settings")),
+      grid);
+  }
+
   function route() {
     var seq = ++state.routeSeq;
     closeJobsWs();
@@ -5882,6 +6395,9 @@
       case "title": renderTitleDetail(r.parts[1], seq); break;
       case "search": renderSearch(r.query); break;
       case "discover": renderDiscover(seq); break;
+      // v52: anime is a shelf inside Home and Discover, not its own section.
+      case "anime": location.replace("#/discover"); break;
+      case "profiles": renderProfiles(seq); break;
       case "calendar": renderCalendar(seq); break;
       case "playlists": renderPlaylists(seq); break;
       case "downloads": renderDownloads(seq); break;
@@ -5903,6 +6419,20 @@
       return;
     }
     if (state.booted) route();
+  });
+
+  // v51: Ctrl/Cmd+K (or "/" outside a text field) focuses the topbar search.
+  document.addEventListener("keydown", function (ev) {
+    var el = ev.target;
+    var tag = (el && el.tagName || "").toLowerCase();
+    var typing = tag === "input" || tag === "textarea" || tag === "select" || !!(el && el.isContentEditable);
+    if ((ev.ctrlKey || ev.metaKey) && !ev.altKey && (ev.key === "k" || ev.key === "K")) {
+      var s = document.querySelector(".nav-search");
+      if (s) { ev.preventDefault(); s.focus(); s.select(); }
+    } else if (ev.key === "/" && !typing && !ev.ctrlKey && !ev.metaKey && state.user && !document.querySelector(".pin-dialog")) {
+      var s2 = document.querySelector(".nav-search");
+      if (s2) { ev.preventDefault(); s2.focus(); }
+    }
   });
 
   // ----------------------------------------------------------- service connect
