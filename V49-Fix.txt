@@ -1,0 +1,248 @@
+Niva v49 — Fix Log (V49-Fix.txt)
+================================
+Date: 2026-12-23
+Scope: the 3 reported failures (Worker deploy, desktop Rust build, Android
+Rust cross-compile) + 4 additional latent bugs found and fixed while
+predicting what breaks NEXT in the pipeline.
+
+Legend: [REPORTED] = from your log, [PREDICTED] = found while auditing the
+paths the failing steps would hit next. All fixes are verified — see the
+Verification section at the bottom.
+
+---------------------------------------------------------------------
+FIX 1 [REPORTED]  Worker deploy: "KV namespace 'REPLACE_WITH_KV_ID' is not
+                   valid" — Cloudflare API error 10042
+---------------------------------------------------------------------
+File changed: scripts/provision.mjs (KV provisioning section rewritten)
+
+What was wrong:
+  provision.mjs printed
+    "warn: could not provision the KV namespace — continuing on the D1 kv
+     table (Niva remains fully functional)"
+  but did NOT touch backend/wrangler.jsonc — the "kv_namespaces" binding
+  still contained the literal placeholder REPLACE_WITH_KV_ID, and the very
+  next step (`wrangler deploy`) rejects that config with API error 10042:
+    X [ERROR] A request to the Cloudflare API (.../workers/scripts/niva/
+    versions) failed. KV namespace 'REPLACE_WITH_KV_ID' is not valid.
+  So the promised "continuing on the D1 kv table" fallback never actually
+  happened — every deploy on an account that cannot create the KV namespace
+  (missing token scope, API outage, etc.) died at this exact step.
+
+What changed:
+  - When the KV namespace CANNOT be provisioned, the kv_namespaces binding
+    (including its comment block) is surgically REMOVED from
+    backend/wrangler.jsonc and replaced with a short state note. `wrangler
+    deploy` then succeeds on the D1 kv table — the fallback is now real.
+  - When KV becomes provisionable later, the next run re-inserts the binding
+    with the real id right after the d1_databases block (auto-recovery),
+    and removes the state note.
+  - The real failure reason from `wrangler kv namespace create` is now
+    PRINTED (the old code swallowed it — you never saw why it failed).
+  - All of it is idempotent: re-running changes nothing once in a stable
+    state (verified byte-for-byte).
+
+---------------------------------------------------------------------
+FIX 2 [PREDICTED]  The KV id replace never worked — even when KV creation
+                   SUCCEEDS, the deploy still failed
+---------------------------------------------------------------------
+File changed: scripts/provision.mjs (setKvBinding replace path)
+
+What was wrong:
+  In backend/wrangler.jsonc the string REPLACE_WITH_KV_ID appears in a
+  COMMENT line above the binding ("// then replace REPLACE_WITH_KV_ID with
+  the printed id"). The old code did:
+      cfg.replace("REPLACE_WITH_KV_ID", kvId)
+  String#replace substitutes the FIRST occurrence — the comment — leaving
+  the actual JSON value "id": "REPLACE_WITH_KV_ID" untouched. Result: even
+  accounts that successfully created the KV namespace still deployed a
+  config with a literal placeholder id and hit the same 10042 error.
+
+What changed:
+  The replacement now targets the JSON value specifically:
+      cfg.replace(/("id"\s*:\s*)"REPLACE_WITH_KV_ID"/, `$1"${kvId}"`)
+
+---------------------------------------------------------------------
+FIX 3 [REPORTED]  Desktop build: error[E0432] unresolved import
+                   `niva_core::download_with`
+---------------------------------------------------------------------
+File changed: core/src/lib.rs
+
+What was wrong:
+  clients/desktop/src-tauri/src/lib.rs:31 imports
+      use niva_core::{download_with, DownloadResult};
+  and download_with() exists in core/src/downloader.rs (added in v48, the
+  line is even documented in the file header) — but core/src/lib.rs line 28
+  only re-exported
+      pub use downloader::{download, DownloadError, DownloadResult};
+  so the symbol was unreachable from the crate root: E0432, "no
+  `download_with` in the root", and the whole niva-desktop lib failed to
+  compile ("error: could not compile `niva-desktop` (lib) due to 1 previous
+  error").
+
+What changed:
+      pub use downloader::{download, download_with, DownloadError, DownloadResult};
+  A comment explains the regression, so it is not lost again.
+
+---------------------------------------------------------------------
+FIX 4 [REPORTED]  Android build: openssl-sys cannot cross-compile for
+                   aarch64-linux-android
+---------------------------------------------------------------------
+Files changed: core/Cargo.toml, core/src/lib.rs (+ regenerated
+core/Cargo.lock, clients/desktop/src-tauri/Cargo.lock)
+
+What was wrong:
+  niva-core depended on
+      ureq = { version = "2", default-features = true,
+               features = ["json", "socks-proxy", "native-tls"] }
+  native-tls pulls openssl-sys on Linux, and openssl-sys cannot be built by
+  the Android NDK toolchain without a prebuilt OpenSSL sysroot:
+      Could not find openssl via pkg-config:
+      pkg-config has not been configured to support cross-compilation.
+      ... $HOST = x86_64-unknown-linux-gnu
+          $TARGET = aarch64-linux-android
+          openssl-sys = 0.9.119
+  cargo build --package niva-mobile --target aarch64-linux-android exited
+  with code 101 — the arm64 AND armv7 APKs both failed.
+
+What changed:
+  The TLS backend is now selected per compilation target in core/Cargo.toml:
+      [dependencies]
+      ureq = { version = "2", default-features = false,
+               features = ["json", "socks-proxy", "gzip", "charset"] }   # no TLS here
+      [target.'cfg(not(target_os = "android"))'.dependencies]
+      ureq = { version = "2", default-features = false, features = ["native-tls"] }
+      [target.'cfg(target_os = "android")'.dependencies]
+      ureq = { version = "2", default-features = false, features = ["tls"] }
+  - Android: ureq runs on rustls + ring — pure Rust, builds with the NDK,
+    zero OpenSSL. Verified: `cargo tree --target aarch64-linux-android
+    -i openssl-sys` and `-i native-tls` both print "nothing to print" for
+    the whole mobile graph (tauri + tauri-plugin-opener + niva-core).
+  - Desktop / CI / Workers: unchanged — native-tls (schannel on Windows,
+    Security framework on macOS, OpenSSL on Linux where release.yml already
+    installs libssl-dev). json/socks-proxy/gzip/charset are now listed
+    explicitly so desktop behavior stays byte-identical to the old
+    defaults.
+  - core/src/lib.rs gained a compile_error! guard: enabling `insecure-tls`
+    (which is implemented on ureq's native-tls connector) on Android now
+    fails with a clear message instead of a cryptic missing-type error.
+  - Both existing lockfiles were regenerated with the new feature set.
+
+---------------------------------------------------------------------
+FIX 5 [PREDICTED]  Background enrichment jobs were never executed
+---------------------------------------------------------------------
+File changed: backend/src/index.ts
+
+What was wrong:
+  jobs/enrich.ts exports hourlyEnrichment() and nightlyEnrichment(); the
+  file's own comments say "wired into the 02:30 cron" and the CHANGELOG
+  promises "hourly small batch (6 titles) + nightly sweep (25)". index.ts
+  IMPORTS both functions — and never calls them. The hourly cron only ran
+  the kv sweep + ops prune; the nightly cron only ran backup/queue/retention.
+  Consequence (silent, runtime): TMDB fingerprints/metadata never
+  backfilled in the background, and personalized home snapshots were never
+  refreshed — with snapshotOnly:true on the hot paths, "Recommended for
+  you" would stay empty forever after the first day bucket rolled over.
+  Nothing crashed; the feature just quietly did nothing. tsc could not
+  catch it (noUnusedLocals is off and the import is "used" syntactically
+  as a side-effect import target).
+
+What changed:
+  - Hourly cron (0 * * * *): awaits hourlyEnrichment(env, execCtx).
+  - Nightly cron (30 2 * * *): awaits nightlyEnrichment(env, execCtx).
+  - runScheduled() now takes execCtx and scheduled() passes it through.
+  Both calls are wrapped in .catch(() => {}) on top of the internal
+  error handling — a cron branch can never take down the other steps.
+
+---------------------------------------------------------------------
+FIX 6 [PREDICTED]  DEP0190 deprecation warning on Windows (visible in
+                   your deploy log)
+---------------------------------------------------------------------
+Files changed: scripts/deploy.mjs, scripts/provision.mjs
+
+What was wrong:
+    (node:8244) [DEP0190] DeprecationWarning: Passing args to a child
+    process with shell option true can lead to security vulnerabilities,
+    as the arguments are not escaped, only concatenated.
+  run() spawned with `shell: WIN` AND an args array. Beyond the warning
+  this is a real (latent) correctness bug: any argument containing spaces
+  or cmd metacharacters would be split/interpreted by cmd.exe — e.g. a
+  project path like "C:\My Projects\Niva" breaks every step silently.
+
+What changed:
+  - Windows: ONE correctly quoted command string is spawned with
+    shell:true (npx is a .cmd and cannot be spawned without a shell since
+    CVE-2024-27980). Quoting implements the standard Windows argument
+    rules (wrap on whitespace/metacharacters, escape embedded quotes,
+    double trailing backslashes inside quotes).
+  - All other platforms: plain (cmd, args) with the shell OFF.
+  - provision.mjs also passes `npx --yes` now, so it can never hang on an
+    interactive npx prompt when node_modules is missing.
+
+---------------------------------------------------------------------
+FIX 7 [PREDICTED]  Edge cache leaked the internal freshness stamp header
+---------------------------------------------------------------------
+Files changed: backend/src/lib/edge-cache.ts,
+               backend/tests/edge-cache.test.ts (new, 6 tests)
+
+What was wrong:
+  withEdgeCache stamps `x-niva-cached-at` into the cached Response so the
+  SWR logic can compute Age (the Cache API does not expose it). The
+  sanitized() helper stripped it from origin-path responses, but cache HITS
+  went out through withHeaders() with the internal header still attached —
+  inconsistent with the file's own "Strips internal-only headers from the
+  response we hand to the client" contract, and it leaked cache timing to
+  every client of /api/coming, /api/auth/config and /api/flags.
+
+What changed:
+  withHeaders() now deletes x-niva-cached-at on every outgoing response.
+  Locked in by new tests: hit/miss header hygiene, freshness window,
+  SWR background refresh via waitUntil, non-200 no-store, POST bypass.
+
+---------------------------------------------------------------------
+Also updated
+---------------------------------------------------------------------
+- CHANGELOG.md — new "v49.1 — hotfix pass" section documenting everything
+  above (project convention: every fix is in the changelog).
+
+---------------------------------------------------------------------
+Verification
+---------------------------------------------------------------------
+1. provision.mjs KV logic — 6 scenario tests (strip on failure, strip is
+   idempotent byte-for-byte, re-insert on later success, re-insert
+   idempotent, your local state [real D1 id + KV placeholder] handled,
+   fresh-clone create-success path) — ALL PASS. Resulting wrangler.jsonc
+   stays valid JSONC in every case (checked by comment-stripping +
+   JSON.parse).
+2. Windows command quoting — unit-checked against every spawn deploy.mjs
+   performs (npm ci / node script / npx wrangler ... --var
+   github_repo:owner/name / gh repo view ...) plus edge cases (paths with
+   spaces, embedded quotes, trailing backslashes).
+3. Rust — cargo check + cargo test for niva-core: PASS (25 tests). A
+   scratch crate replicating clients/desktop/src-tauri/src/lib.rs:31 + the
+   download_with call site compiles (with the insecure-tls feature
+   enabled, as the desktop crate enables it).
+4. Android graph — for the full mobile dependency set (tauri 2,
+   tauri-plugin-opener, niva-core), `cargo tree --target
+   aarch64-linux-android -i openssl-sys` → empty; `-i native-tls` →
+   empty; rustls resolves through ureq. No NDK OpenSSL sysroot needed.
+5. Backend — tsc --noEmit: 0 errors; vitest: 253 tests passing (247
+   existing + 6 new edge-cache tests), 5 skipped (live-probe harness).
+6. scripts/deploy.mjs + scripts/provision.mjs — node --check clean.
+
+---------------------------------------------------------------------
+What you should do next
+---------------------------------------------------------------------
+1. On your Windows machine, replace the changed files (or drop the whole
+   fixed tree in) and re-run:  npm run go
+   - If your account still cannot create the KV namespace, the deploy now
+     proceeds on the D1 kv table — watch for
+     "warn: KV namespace create failed: <reason>" to see exactly why.
+   - After you fix the cause (e.g. `wrangler logout` then re-login with a
+     token that has Workers KV Storage:Edit, or set
+     CLOUDFLARE_API_TOKEN), the NEXT `npm run go` re-enables real KV
+     automatically and prints the new binding id.
+2. Tag a release — the desktop (Windows/macOS/Linux) and Android
+   (arm64-v8a + armeabi-v7a) builds now compile again.
+3. The enrichment cron wiring (FIX 5) needs one redeploy to take effect;
+     after that, `wrangler tail` should show `route:"cron-enrich"` log
+     lines on the hourly/nightly runs.

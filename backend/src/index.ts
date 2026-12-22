@@ -361,12 +361,16 @@ async function handleTranscriptSync(req: Request, env: Env): Promise<Response> {
 
 // ------------------------------------------------------------------ scheduled (UPDATE 0/7/3h)
 
-async function runScheduled(env: Env, cron: string): Promise<void> {
+async function runScheduled(env: Env, cron: string, execCtx?: ExecutionContext): Promise<void> {
   if (cron === "0 * * * *") {
     // Hourly: kv TTL sweep + ops table prune (24 h retention, ~50k cap).
     const swept = await sweepExpiredKv(env);
     const pruned = await pruneOpsTables(env);
     console.log(JSON.stringify({ level: "info", cron, swept, pruned }));
+    // v49 FIX: the hourly enrichment batch (jobs/enrich.ts) was imported but
+    // never invoked — fingerprints/TMDB metadata never backfilled in the
+    // background, so request-path scoring stayed on stale/missing data.
+    await hourlyEnrichment(env, execCtx).catch(() => {});
     return;
   }
   if (cron === "*/15 * * * *") {
@@ -405,6 +409,11 @@ async function runScheduled(env: Env, cron: string): Promise<void> {
     // survived their job).
     const retention = await runRetentionSweep(env).catch(() => null);
     console.log(JSON.stringify({ level: "info", cron, backup: backup?.name ?? "skipped", rows: backup?.rows ?? 0, queued, requeued, handoffsSwept, retention }));
+    // v49 FIX: the nightly enrichment entry (enrich batch + snapshot prune +
+    // snapshot refresh for active profiles, jobs/enrich.ts) was imported
+    // but never invoked — “wired into the 02:30 cron” was the comment, the
+    // call was missing. Personalized shelves now actually refresh nightly.
+    await nightlyEnrichment(env, execCtx).catch(() => {});
   }
 }
 
@@ -594,7 +603,7 @@ export default {
       (async () => {
         // First run seeds the mood buckets (UPDATE 5e) — idempotent.
         await seedMoodsIfAbsent(env).catch(() => {});
-        await runScheduled(env, event.cron).catch((err) => {
+        await runScheduled(env, event.cron, execCtx).catch((err) => {
           console.log(JSON.stringify({ level: "error", cron: event.cron, error: String(err).slice(0, 300) }));
         });
       })(),

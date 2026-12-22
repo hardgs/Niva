@@ -3,6 +3,48 @@
 All notable changes to Niva are documented here. Format follows
 [Keep a Changelog](https://keepachangelog.com); versioning is SemVer.
 
+## v49.1 — hotfix pass (deploy, desktop build, Android cross-compile)
+
+### Fixed
+- **Deploy died on `KV namespace 'REPLACE_WITH_KV_ID' is not valid` (code 10042).**
+  `scripts/provision.mjs` warned "continuing on the D1 kv table" but left the
+  `REPLACE_WITH_KV_ID` placeholder in `backend/wrangler.jsonc`, so `wrangler
+  deploy` rejected the config. The fallback is now real: when the KV namespace
+  cannot be provisioned the `kv_namespaces` binding is REMOVED from the
+  config (idempotently, comments included) and the deploy proceeds on D1;
+  the next run that CAN provision re-inserts the binding with the real id.
+  The failure reason from `wrangler kv namespace create` is now printed
+  instead of being swallowed.
+- **The KV id replace never worked, even on success.** `REPLACE_WITH_KV_ID`
+  appears in a comment ABOVE the binding first — the old
+  `cfg.replace("REPLACE_WITH_KV_ID", id)` rewrote the comment and left the
+  JSON value as the literal placeholder. The value is now replaced by pattern.
+- **Desktop build: `unresolved import niva_core::download_with` (E0432).**
+  `download_with` was added to `downloader.rs` in v48 but never re-exported
+  from the crate root; `core/src/lib.rs` now re-exports it.
+- **Android build: `openssl-sys` could not cross-compile for
+  `aarch64-linux-android`** ("pkg-config has not been configured to support
+  cross-compilation"). niva-core now selects ureq's TLS backend per target:
+  rustls (ring) on Android, native-tls everywhere else — desktop behavior is
+  unchanged, and the Android dependency graph contains no openssl-sys at all.
+  A `compile_error!` guard documents that `insecure-tls` (native-tls only)
+  cannot be enabled on Android.
+- **Background enrichment never ran.** `hourlyEnrichment` /
+  `nightlyEnrichment` were imported in `backend/src/index.ts` but never
+  invoked by the scheduled handler — fingerprints/TMDB metadata never
+  backfilled and personalized snapshots never refreshed. They are now wired
+  into the hourly (`0 * * * *`) and nightly (`30 2 * * *`) crons.
+- **DEP0190 deprecation on Windows** (`shell: true` + args array in
+  `scripts/deploy.mjs` / `scripts/provision.mjs`): Windows now spawns one
+  correctly quoted command string (standard Windows argument quoting);
+  non-Windows passes args with the shell off. `npx --yes` is also passed by
+  provision.mjs so it can never prompt.
+- **Cache hits leaked the internal `x-niva-cached-at` stamp** —
+  `withHeaders` in `lib/edge-cache.ts` only stripped it on the origin path;
+  it is now stripped from every outgoing response. New
+  `backend/tests/edge-cache.test.ts` covers freshness windows, SWR
+  background refresh, non-200 no-store and header hygiene.
+
 ## v49 — recommendation intelligence, TMDB as the primary metadata provider, first-time personalization, and the real-Cloudflare storage architecture
 
 ### Recommendation engine (recs/engine.ts, recs/taste.ts, recs/fingerprint.ts)

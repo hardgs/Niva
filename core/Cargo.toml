@@ -12,14 +12,35 @@ hmac = "0.12"
 sha2 = "0.10"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
-ureq = { version = "2", default-features = true, features = ["json", "socks-proxy", "native-tls"] }
+# v49 FIX (Android cross-compile): the TLS backend is chosen PER TARGET below.
+# This base entry enables NO TLS backend so feature unification cannot drag
+# native-tls (openssl-sys) into the Android build — `openssl-sys` cannot
+# cross-compile for aarch64-linux-android without an NDK OpenSSL sysroot
+# (the release workflow's "Could not find openssl via pkg-config /
+# pkg-config has not been configured to support cross-compilation" failure).
+# Everything else the desktop build previously got from ureq's defaults is
+# listed explicitly so behavior is unchanged.
+ureq = { version = "2", default-features = false, features = ["json", "socks-proxy", "gzip", "charset"] }
 rusqlite = { version = "0.31", features = ["bundled"] }
+
+# Desktop / server targets: native-tls (schannel on Windows, Security
+# framework on macOS, OpenSSL on Linux — libssl-dev is installed by the
+# release workflow). This is the backend the `insecure-tls` feature's
+# TlsConnector is built on (see core/src/connect.rs).
+[target.'cfg(not(target_os = "android"))'.dependencies]
+ureq = { version = "2", default-features = false, features = ["native-tls"] }
+
+# Android: ureq on rustls (ring) — pure Rust, builds with the NDK toolchain,
+# no OpenSSL required. The mobile shell does not enable `insecure-tls`.
+[target.'cfg(target_os = "android")'.dependencies]
+ureq = { version = "2", default-features = false, features = ["tls"] }
 
 [features]
 # Compiles in the insecure-TLS code path (BuildAgent honors
 # allow_insecure_tls). Default OFF — the branch only activates when the user
 # explicitly approves it at runtime, and the feature is only enabled by the
 # desktop shell that ships the Settings → Network toggle.
+# NOT available on Android (see the compile_error! in core/src/lib.rs).
 insecure-tls = []
 
 [lib]

@@ -118,5 +118,9 @@ function sanitized(headers: Headers): Headers {
 function withHeaders(res: Response, cacheControlValue: string): Response {
   const out = new Response(res.body, res);
   out.headers.set("Cache-Control", cacheControlValue);
+  // v49 FIX: `x-niva-cached-at` is the freshness stamp the SWR logic above
+  // reads back from the cache — it was only stripped on the origin path, so
+  // cache HITS leaked it to clients. Strip it on every outgoing response.
+  out.headers.delete("x-niva-cached-at");
   return out;
 }

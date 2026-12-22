@@ -62,16 +62,42 @@ if (!process.env.OMDB_API_KEY && existsSync(devVars)) {
   if (m) process.env.OMDB_API_KEY = m[1].replace(/^["']|["']$/g, "");
 }
 
+// v49 FIX (DEP0190): spawning with `shell: true` AND an args array is
+// deprecated (Node warns "arguments are not escaped, only concatenated") and
+// breaks on any argument containing spaces. On Windows (where npx is a
+// .cmd and cannot be spawned without a shell since CVE-2024-27980) we now
+// build ONE correctly quoted command string; everywhere else the args are
+// passed as an array with the shell OFF.
+function winQuote(arg) {
+  if (arg === "") return '""';
+  if (!/[\s"&|<>^%!,;]/.test(arg)) return arg;
+  // Standard Windows argument quoting: double internal backslashes before
+  // quotes, escape the quotes, double a trailing backslash run.
+  return `"${arg.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\*)$/, '$1$1')}"`;
+}
+function winCommandLine(cmd, args) {
+  return [cmd, ...args].map(winQuote).join(" ");
+}
+
 function run(cmd, args, { cwd = ROOT, input, inherit = false, env } = {}) {
-  const r = spawnSync(cmd, args, {
-    cwd,
-    input,
-    encoding: "utf8",
-    shell: WIN,
-    env: { ...process.env, ...env },
-    stdio: inherit ? "inherit" : ["pipe", "pipe", "pipe"],
-    maxBuffer: 32 * 1024 * 1024,
-  });
+  const r = WIN
+    ? spawnSync(winCommandLine(cmd, args), {
+        cwd,
+        input,
+        encoding: "utf8",
+        shell: true,
+        env: { ...process.env, ...env },
+        stdio: inherit ? "inherit" : ["pipe", "pipe", "pipe"],
+        maxBuffer: 32 * 1024 * 1024,
+      })
+    : spawnSync(cmd, args, {
+        cwd,
+        input,
+        encoding: "utf8",
+        env: { ...process.env, ...env },
+        stdio: inherit ? "inherit" : ["pipe", "pipe", "pipe"],
+        maxBuffer: 32 * 1024 * 1024,
+      });
   return { ok: r.status === 0, out: `${r.stdout ?? ""}${r.stderr ?? ""}`, status: r.status };
 }
 const wr = (args, opts) => run("npx", ["--yes", "wrangler", ...args], { cwd: BACKEND, ...opts });

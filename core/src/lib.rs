@@ -25,10 +25,25 @@ pub mod tokens;
 pub mod vocab;
 
 pub use connect::{ConnectError, NivaClient};
-pub use downloader::{download, DownloadError, DownloadResult};
+pub use downloader::{download, download_with, DownloadError, DownloadResult};
 pub use offline::{DownloadSidecar, SkipSegment, WatchEvent, WatchEventQueue};
 pub use scoring::{score_release, MAX_SIZE_BYTES};
 pub use subtitle::{parse_srt, Cue};
 pub use sync::{merge_favorites, merge_history, Favorites, History, HistoryRecord};
 pub use tokens::{sign_stream_token, verify_stream_token};
 pub use vocab::{porter_stem, vocab_csv, VocabState};
+
+// v49 FIX (compilation): `download_with` was added to downloader.rs in v48
+// (the desktop shell passes its network-settings agent through it), but it
+// was never re-exported from the crate root — `use niva_core::download_with`
+// in clients/desktop/src-tauri/src/lib.rs failed with E0432 ("no
+// `download_with` in the root") and the desktop build broke.
+//
+// The `insecure-tls` feature is implemented on ureq's native-tls backend
+// (Windows schannel / macOS Security.framework / Linux OpenSSL). Android
+// builds use the rustls backend instead (openssl-sys cannot cross-compile
+// without an NDK OpenSSL sysroot), where that connector type does not exist.
+#[cfg(all(feature = "insecure-tls", target_os = "android"))]
+compile_error!(
+    "the `insecure-tls` feature requires ureq's native-tls backend, which is not built for Android (rustls is used there)"
+);
