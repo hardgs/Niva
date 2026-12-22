@@ -1291,3 +1291,5 @@ h1 { letter-spacing: -.025em; } h2 { font-size: 1.05rem; font-weight: 650; lette
 .topbar { padding-top:env(safe-area-inset-top,0px); }
 @media (prefers-reduced-motion:reduce) { .row-scroll .tile { transition:none; } }
 @media (max-width:1023.98px){.main-col{padding-bottom:14px}}
+html.mpv-on, html.mpv-on body { background:transparent !important; }
+html.mpv-on #app { display:none; }

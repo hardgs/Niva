@@ -1,3 +1,5 @@
+import { syncLibrary } from "./drive/sync";
+import { requireUser } from "./auth/session";
 // Niva Worker entry — routing for auth, RPC, WebSocket, streaming, internal,
 // the UPDATE 1–13 API surface, and the scheduled handler (kv sweep, ops prune,
 // Trakt sync, nightly Drive backup, leaving-soon auto-download).
@@ -156,6 +158,7 @@ async function route(req: Request, env: Env, url: URL, execCtx: ExecutionContext
     return withCors(await handlePasswordAuth(req, env, url, path.endsWith("signup")));
   }
   if (path === "/api/cleanup" && (method === "GET" || method === "POST")) return withCors(await handleCleanup(req, env));
+  if (path === "/api/library/sync") return json({ ids: await syncLibrary(env, (await requireUser(env, req)).user.id) });
   if (path === "/api/ai") return handleAiSettings(req, env);
   if (path === "/api/keys" && (method === "GET" || method === "POST")) return withCors(await handleKeys(req, env));
   if (path === "/internal/ai" && method === "POST") return handleRunnerAi(req, env);

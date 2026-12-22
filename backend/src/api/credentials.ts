@@ -140,7 +140,9 @@ export async function handleAiSettings(req: Request, env: Env): Promise<Response
     if (llm === "openai" && (!/^https:\/\/\S+$/.test(host) || !model)) return bad("Enter an https host and a model name");
     // A saved key is only reused for the same host.
     const key = String(b.key ?? "").trim() || (host === cfg.host ? cfg.key : "");
-    cfg = { llm, asr, host, model, key };
+    const langs = ["English", "Arabic", "Persian", "Turkish", "Kurdish", "Urdu", "Hindi", "Spanish", "French", "German", "Russian", "Chinese", "Japanese"];
+    const target = langs.includes(String(b.target)) ? String(b.target) : "English";
+    cfg = { llm, asr, host, model, key, target };
     await seal(env, user.id, "ai", JSON.stringify(cfg));
   }
   const { key, ...shown } = cfg;

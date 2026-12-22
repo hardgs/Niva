@@ -87,6 +87,12 @@ class PlayerActivity : Activity() {
                         exo.prepare()
                         return
                     }
+                    // 4xxx = decoder errors (e.g. 10-bit HEVC): hand over to libmpv.
+                    if (error.errorCode in 4000..4999) {
+                        startActivity(android.content.Intent(this@PlayerActivity, MpvActivity::class.java).putExtras(intent))
+                        finish()
+                        return
+                    }
                     val http = (error.cause as? androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException)?.responseCode
                     val why = if (http != null) "server answered HTTP $http" else error.errorCodeName
                     Toast.makeText(this@PlayerActivity, "Playback error: $why", Toast.LENGTH_LONG).show()

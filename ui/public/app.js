@@ -1264,6 +1264,7 @@
     var pick = function (opts) { return h("select", null, opts.map(function (o) { return h("option", { value: o[0] }, o[1]); })); };
     var llm = pick([["groq", "Groq"], ["cloudflare", "Built-in Cloudflare"], ["openai", "OpenAI-compatible (your host)"]]);
     var asr = pick([["groq", "Groq"], ["cloudflare", "Built-in Cloudflare"]]);
+    var target = pick("English Arabic Persian Turkish Kurdish Urdu Hindi Spanish French German Russian Chinese Japanese".split(" ").map(function (l) { return [l, l]; }));
     var host = h("input", { type: "url", placeholder: "https://api.example.com/v1" });
     var model = h("input", { placeholder: "Model name" });
     var key = h("input", { type: "password", autocomplete: "off" });
@@ -1273,18 +1274,18 @@
     var sync = function () { custom.hidden = llm.value !== "openai"; };
     llm.addEventListener("change", sync);
     function show(d) {
-      llm.value = d.llm; asr.value = d.asr; host.value = d.host || ""; model.value = d.model || "";
+      target.value = d.target || "English"; llm.value = d.llm; asr.value = d.asr; host.value = d.host || ""; model.value = d.model || "";
       key.value = ""; key.placeholder = d.hasKey ? "saved" : "not set"; sync();
     }
     function fail(e) { note.textContent = "Could not save or load: " + e.message; }
     sync();
     restJson("/api/ai").then(show).catch(fail);
     return h("div", { class: "card", style: "margin-bottom:1rem" }, h("h2", null, "AI subtitles"),
-      field("Translation (LLM API)", llm), custom, field("Speech to text (Whisper API)", asr),
+      field("Translate subtitles to", target), field("Translation (LLM API)", llm), custom, field("Speech to text (Whisper API)", asr),
       h("p", { class: "muted small" }, "Cloudflare needs no key and uses your Workers AI allowance. The Groq key is set under My API keys."),
       btn("Save", "check", { class: "btn btn-small", onclick: function () {
         restJson("/api/ai", { method: "POST", headers: { "content-type": "application/json" },
-          body: JSON.stringify({ llm: llm.value, asr: asr.value, host: host.value, model: model.value, key: key.value }) })
+          body: JSON.stringify({ llm: llm.value, asr: asr.value, host: host.value, model: model.value, key: key.value, target: target.value }) })
           .then(function (d) { show(d); note.textContent = "Saved."; }).catch(fail);
       } }), note);
   }
@@ -1430,7 +1431,7 @@
       rpc("ListWatchlist", { profileId: state.activeProfile }),
       rpc("ListWanted", {}),
       rpc("ListHomeRows", { profileId: state.activeProfile }),
-      rpc("SyncLibrary", {}).catch(function (e) { toast("Could not check Google Drive: " + e.message); return null; }),
+      restJson("/api/library/sync").catch(function (e) { toast("Could not check Google Drive: " + e.message); return null; }),
     ]);
     state.catalog = ((results[0].rows || [])).reduce(function (acc, r) { return acc.concat(r.items || []); }, []);
     state.wanted = {};

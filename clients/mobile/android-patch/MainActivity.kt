@@ -34,5 +34,6 @@ class MainActivity : TauriActivity() {
     override fun onWebViewCreate(webView: WebView) {
         super.onWebViewCreate(webView)
         webView.addJavascriptInterface(NivaBridge(this), "NivaAndroid")
+        webView.addJavascriptInterface(MpvEngine(this, webView), "NivaMpv")
     }
 }

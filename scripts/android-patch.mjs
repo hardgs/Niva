@@ -81,6 +81,10 @@ if (!existsSync(genApp)) {
 mkdirSync(pkgDir, { recursive: true });
 cpSync(new URL("NivaBridge.kt", patchDir), new URL("NivaBridge.kt", pkgDir));
 cpSync(new URL("PlayerActivity.kt", patchDir), new URL("PlayerActivity.kt", pkgDir));
+cpSync(new URL("MpvEngine.kt", patchDir), new URL("MpvEngine.kt", pkgDir));
+cpSync(new URL("MpvActivity.kt", patchDir), new URL("MpvActivity.kt", pkgDir));
+// libmpv needs Android 8+, and its JNI callbacks must survive R8.
+writeFileSync(new URL("niva-mpv.pro", genApp), "-keep class dev.jdtech.mpv.** { *; }\n");
 cpSync(new URL("MainActivity.kt", patchDir), new URL("MainActivity.kt", pkgDir));
 console.log(
   "kotlin: MainActivity (same-package codegen TauriActivity — official template shape) + NivaBridge + PlayerActivity",
@@ -91,7 +95,8 @@ const gradlePath = new URL("build.gradle.kts", genApp);
 let gradle = readFileSync(gradlePath, "utf8");
 const media3 = `    // Niva native playback (ExoPlayer — NOT libmpv on Android).
     implementation("androidx.media3:media3-exoplayer:1.4.1")
-    implementation("androidx.media3:media3-ui:1.4.1")\n`;
+    implementation("androidx.media3:media3-ui:1.4.1")
+    implementation("dev.jdtech.mpv:libmpv:1.0.0")\n`;
 if (!gradle.includes("androidx.media3")) {
   const marker = "dependencies {";
   if (!gradle.includes(marker)) {
@@ -103,10 +108,17 @@ if (!gradle.includes("androidx.media3")) {
 }
 
 // 5. Manifest: register PlayerActivity right before </application>.
+const gradleFile = new URL("build.gradle.kts", genApp);
+writeFileSync(gradleFile, readFileSync(gradleFile, "utf8").replace(/minSdk\s*=\s*\d+/, "minSdk = 26"));
 const manifestPath = new URL("src/main/AndroidManifest.xml", genApp);
 let manifest = readFileSync(manifestPath, "utf8");
 if (!manifest.includes("PlayerActivity")) {
   const activity = `        <activity
+            android:name=".MpvActivity"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|uiMode"
+            android:exported="false"
+            android:theme="@android:style/Theme.Black.NoTitleBar.Fullscreen" />
+        <activity
             android:name=".PlayerActivity"
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|uiMode"
             android:exported="false"

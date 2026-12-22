@@ -18,6 +18,8 @@
 //! ureq calls must never run on the main thread or they freeze the whole app
 //! (a 1 h `watch_job` poll used to hang the window for its entire duration).
 
+mod engine;
+
 use niva_core::connect::NivaClient;
 use niva_core::offline::DownloadSidecar;
 use niva_core::{download, DownloadResult};
@@ -81,6 +83,7 @@ fn token_payload(client: &NivaClient, fallback_refresh: Option<&str>) -> Value {
 
 /// Unary niva.v1.Api RPC — binary protobuf over HTTPS via niva-core.
 /// Returns the decoded response object.
+
 #[tauri::command]
 async fn niva_call(
     server: String,
@@ -478,6 +481,10 @@ pub fn run() {
             niva_rest,
             get_stream_url,
             watch_job,
+            engine::mpv_open,
+            engine::mpv_cmd,
+            engine::mpv_state,
+            engine::mpv_stop,
             play_with_mpv,
             play_with_options,
             download_release,

@@ -307,6 +307,7 @@ def main() -> int:
                     help="also write {time_ms, text} JSONL per ASR chunk (transcript search)")
     args = ap.parse_args()
     args.groq_key = load_ai(args.groq_key)
+    args.target = AI.get("target") or args.target
 
     workdir = os.path.dirname(os.path.abspath(args.out))
     os.makedirs(workdir, exist_ok=True)
