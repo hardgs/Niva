@@ -16,6 +16,7 @@
 
 import type { Env } from "../env";
 import { kvDel, kvPut, KvPayloadTooLarge } from "./kv";
+import { kvEligible, kvGet as twoTierGet } from "./kv";
 import { sleep } from "../util";
 
 export const MAX_STALE_MS = 7 * 24 * 3600 * 1000; // serve stale up to 7 days
@@ -171,6 +172,14 @@ export async function getOrFetch<T>(
   const p = (async () => {
     const ns = opts.namespace ?? key.split(":").slice(0, 2).join(":");
     const staleWindow = opts.maxStaleMs ?? MAX_STALE_MS;
+
+    // 0. v49 — real-KV tier first for eligible keys: KV auto-expires rows at
+    //    their TTL, so any hit is fresh by construction and costs zero D1
+    //    reads. Only on a KV miss do we consult the D1 envelope below.
+    if (kvEligible(key)) {
+      const fast = await twoTierGet<T>(env, key);
+      if (fast !== null && fast !== undefined) return fast;
+    }
 
     // 1. Fresh value.
     const fresh = await readCache<T>(env, key, 0);

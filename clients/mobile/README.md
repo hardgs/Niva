@@ -9,20 +9,29 @@ from `ui/public` by `backend/scripts/sync-ui.mjs`), so the catalog experience
 (home rows, IMDb details, seasons + episodes, torrent picker) is identical to
 the PWA.
 
-## Playback — ExoPlayer, not libmpv
+## Playback — libmpv (v15+)
 
-Android does NOT use libmpv (that is the desktop's player). Playback goes
-through **Media3 / ExoPlayer**:
+Playback goes through **libmpv** (the Media3/ExoPlayer design was replaced in
+v15). The Kotlin bridge (`NivaMpv`) is installed by
+`android-patch/MainActivity.kt`:
 
 ```
-webview UI  ──window.NivaAndroid.play(url, title, subUrl)──▶  NivaBridge
-NivaBridge ──Intent──▶  PlayerActivity (Media3 ExoPlayer, full-screen)
-PlayerActivity ──▶ signed stream URL (/stream/<titleId>/<file>?t=<token>)
+webview UI ──window.NivaMpv.open(url, sub, start)──▶  MpvEngine (dev.jdtech.mpv)
+MpvEngine ── libmpv draws on a Surface behind the transparent webview,
+             the shared player UI (player.js) drives it via .cmd()/.state()
 ```
 
-`MainActivity` extends the Tauri-generated `TauriActivity` and installs the
-bridge on `onWebViewCreate`. `PlayerActivity` is full-screen sensor-landscape
-with an optional external VTT subtitle sidecar (also a signed /stream URL).
+| Layer | What it does |
+| --- | --- |
+| `get_stream_url(server, titleId, file, access)` | Signed `/stream/...?t=` URL for mpv |
+| `window.NivaMpv.open/cmd/state/stop` | JS bridge: playback, remote control, position polling |
+| `window.NivaMpv.download/openFile/removeFile` | v47: offline downloads into the app-private dir (Range resume, progress via `window.__nivaDlProgress`) |
+
+v47 fixes: the player is released on `onDestroy` (no background audio /
+Activity leak), surface callbacks guard against stale players, malformed
+bridge input no longer crashes the app, real immersive fullscreen while
+playing, and the CA store is exported once per install instead of on every
+playback.
 
 ## Build (GitHub Actions or locally)
 

@@ -146,7 +146,7 @@ Responses are proto-JSON (camelCase, enum value names such as
 
 with the standard Connect HTTP status mapping (401/403/404/409/429/501...).
 
-### The 52 unary RPCs
+### The 63 unary RPCs (56 through v48 + 11 v49 recommendation/onboarding methods)
 
 **Core (17)** — registered in `backend/src/rpc/api.ts`:
 
@@ -355,6 +355,50 @@ Errors follow `{code, message, error_id?}`; rate-limited routes return 429 +
 - `GET /api/report` is **not** public: `POST /api/report` (auth) +
   `GET /api/admin/reports` / `POST /api/admin/reports/{id}/resolve`
   (admin token).
+
+### Recommendations + onboarding (v49)
+
+Transport note: all v49 methods are registered on the same Connect-JSON
+dispatcher and are consumed as **Connect-JSON** (`content-type:
+application/json`) by the web PWA. They have no binary wire schema yet —
+native clients that need them call the same `POST /niva.v1.Api/<Method>`
+endpoint with JSON (native JSON transport is already supported) or wait for
+the wire.json schema additions.
+
+- `ListRecommended {profileId, limit?, refresh?}` → `{items:[{titleId,name,
+  year,kind,imdbId,poster,score,reason}], personalized}`. Snapshot-served by
+  default (hot path, no compute); `refresh:true` may compute synchronously
+  from cached fingerprints. Reasons are data-derived ("Because you enjoy
+  horror titles") — never invented.
+- `GetTasteProfile {profileId}` → vector summary: topGenres/topPeople,
+  confidence, preferredGenres, dislikedGenres, onboarding state.
+- `UpdateTastePreferences {profileId, preferredGenres?, dislikedGenres?,
+  preferredLangs?, era?, runtimePref?, typePref?}` → explicit preferences
+  (strong weight), invalidates snapshots.
+- `RecordTasteFeedback {profileId, titleId, action}` with
+  `action ∈ like|dislike|save|skip|not_interested`. Real titles become
+  ratings/suppressions; `tmdb:` discovery cards are stored in the onboarding
+  answers. All signals bump the taste version.
+- `GetOnboardingState {profileId}` → `{step, completed, started, answers}`
+  (per profile; resumable).
+- `SaveOnboardingStep {profileId, step, answers}` → merges the top-level
+  answers keys and persists; idempotent, safe to re-send.
+- `CompleteOnboarding {profileId, answers?}` → marks complete, builds the
+  cold-start taste vector, seeds the first home snapshot and returns the
+  initial recommendation set.
+- `ResetOnboarding {profileId, keepAnswers?}` → re-runs the wizard; ratings
+  and history untouched.
+- `ListGenres {}` → `{movie:[{id,name}], tv:…}` — TMDB lists (7 d cache),
+  static fallback without a token.
+- `ListOnboardingTitles {profileId, genres?}` → up to 18 poster cards spread
+  across the chosen genres (TMDB discover round-robin; catalog-seed fallback
+  without a token; 6 h per-profile cache).
+- `ListInitialRecommendations {profileId}` → cold-start shelf from the saved
+  onboarding answers.
+- `GET /api/ops/diagnostics` — **admin only** (`x-niva-admin`): cache hit
+  ratio 24 h, TMDB call/error counters (sampled), recommendation compute
+  volume, snapshot freshness, KV binding status, EXPLAIN QUERY PLAN audit +
+  table sizes.
 
 ## Deep links (UPDATE 6c/6d/6q)
 

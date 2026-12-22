@@ -15,7 +15,8 @@
 //   GITHUB_CLIENT_ID / GITHUB_CLIENT_SECRET       GitHub click-auth
 //   ADMIN_EMAIL                                   library owner (may connect Google Drive)
 //   GHA_TOKEN                                     dispatch jobs to GitHub Actions
-//   OMDB_API_KEY                                  plots, MPAA ratings, cast
+//   OMDB_API_KEY                                  optional OMDb fallback (MPAA, legacy fingerprints)
+//   TMDB_API_READ_ACCESS_TOKEN                    v49 PRIMARY metadata (details, genres, keywords, credits)
 // Flags: --rotate-internal   regenerate INTERNAL_HMAC_SECRET (Worker + GitHub)
 
 import { spawnSync } from "node:child_process";

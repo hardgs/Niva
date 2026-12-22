@@ -1,4 +1,4 @@
-// GET /api/coming — WORLDWIDE "what's coming" (v16).
+// GET /api/coming — WORLDWIDE "what's coming" (v16, widened v48).
 //
 // The old "Coming Soon" shelves (GET /api/incoming) only ever listed episodes
 // of series THIS profile follows, and only when SIMKL_CLIENT_ID was set — for
@@ -8,18 +8,23 @@
 //
 // Sources (all fail-soft, cache-friendly to the Workers Free plan):
 //   - TVMaze per-day schedule (KEYLESS): GET /api.tvmaze.com/schedule?date=…
-//     queried for a couple of markets (US + GB) in parallel. ~100 KB/day,
-//     compacted server-side to the top shows by weight, cached 6 h per date.
-//     TV episodes air at a specific TIME — perfect for dd:hh:mm:ss countdowns.
+//     queried for four markets (US + GB + JP + KR — v48 adds Japan for anime
+//     broadcasts and Korea for K-drama) in parallel. ~100 KB/day, compacted
+//     server-side to the top shows by weight, cached 6 h per date.
+//   - AniList airing schedule (KEYLESS, v48): Page.airingSchedules over the
+//     coming window — every simulcast episode with an EXACT second-level air
+//     time, romaji+english titles, cover art, adult filter. This is what
+//     finally puts ANIME on the worldwide coming shelf for every deployment,
+//     key or no key. Cached 6 h per date slice.
 //   - Trakt all-movies calendar (OPTIONAL, needs TRAKT_CLIENT_ID):
 //     /calendars/all/movies/<start>/<days> — theatrical/digital premieres.
 //     Missing key ⇒ movies are simply not in the response; TV still works.
 //
 // Response shape:
-//   { sources: ["tvmaze", "trakt"?], items: ComingItem[] }
+//   { sources: ["tvmaze", "anilist", "trakt"?], items: ComingItem[] }
 //   ComingItem = {
-//     id: "tv:<tvmazeEpisodeId>" | "movie:<imdb>",
-//     title, kind: "series" | "movie", season, episode, episodeName,
+//     id: "tv:<tvmazeEpisodeId>" | "movie:<imdb>" | "anime:<anilistId>:<ep>",
+//     title, kind: "series" | "movie" | "anime", season, episode, episodeName,
 //     network, country, imdbId, posterUrl, weight,
 //     airStamp: <epoch ms UTC — the exact instant, 0 for date-only movies>,
 //     airDate: <YYYY-MM-DD>,
@@ -33,17 +38,22 @@ import { requireUser } from "../auth/session";
 import { getOrFetch } from "../lib/cache";
 
 const TVMAZE = "https://api.tvmaze.com";
+const ANILIST = "https://graphql.anilist.co";
 const TRAKT = "https://api.trakt.tv";
-/** Markets queried per day. Country schedules include network + web shows. */
-const DEFAULT_COUNTRIES = ["US", "GB"];
+/** Markets queried per day. Country schedules include network + web shows.
+ *  v48: JP (anime broadcasts land here) + KR (K-drama) widen the shelf way
+ *  beyond the US/GB duo, still keyless. */
+const DEFAULT_COUNTRIES = ["US", "GB", "JP", "KR"];
 const PER_DAY_TTL = 6 * 3600; // seconds — D1 kv cache per date slice
-const PER_DAY_ITEMS = 20; // compacted server-side before caching
+const PER_DAY_ITEMS = 24; // compacted server-side before caching
 const MAX_DAYS = 7;
+const ANIME_MAX = 40; // anime rows kept per day slice
+const MAX_ITEMS = 220; // response cap (was 160; the anime shelf needs room)
 
 export interface ComingItem {
   id: string;
   title: string;
-  kind: "series" | "movie";
+  kind: "series" | "movie" | "anime";
   season: number;
   episode: number;
   episodeName: string;
@@ -116,6 +126,90 @@ function tvmazeToItem(ep: TvmazeEpisode): ComingItem | null {
     airStamp: episodeAirMs(ep),
     airDate: ep.airdate ?? "",
   };
+}
+
+// ---------------------------------------------------------------- anilist (v48)
+
+interface AniListScheduleNode {
+  episode?: number | null;
+  airingAt?: number; // epoch SECONDS
+  media?: {
+    id?: number;
+    idMal?: number | null;
+    format?: string;
+    isAdult?: boolean;
+    siteUrl?: string;
+    countryOfOrigin?: string;
+    title?: { romaji?: string | null; english?: string | null };
+    coverImage?: { large?: string | null };
+  } | null;
+}
+
+/** One day's anime simulcasts (exact epoch air times), cached per date. */
+async function comingAnimeDay(env: Env, date: string): Promise<ComingItem[]> {
+  const key = `v1:coming:anime:${date}`;
+  return getOrFetch(env, key, PER_DAY_TTL, async () => {
+    const dayStart = Date.parse(`${date}T00:00:00Z`) / 1000;
+    const dayEnd = dayStart + 86_400;
+    try {
+      const res = await fetch(ANILIST, {
+        method: "POST",
+        headers: { "content-type": "application/json", accept: "application/json" },
+        body: JSON.stringify({
+          query: `query ($start: Int, $end: Int) {
+            Page(page: 1, perPage: 50) {
+              airingSchedules(airingAt_greater: $start, airingAt_lesser: $end, sort: TIME) {
+                episode
+                airingAt
+                media {
+                  id
+                  format
+                  isAdult
+                  countryOfOrigin
+                  title { romaji english }
+                  coverImage { large }
+                }
+              }
+            }
+          }`,
+          variables: { start: Math.floor(dayStart), end: Math.floor(dayEnd) },
+        }),
+        signal: AbortSignal.timeout(9000),
+      });
+      if (!res.ok) return [];
+      const payload = (await res.json().catch(() => null)) as { data?: { Page?: { airingSchedules?: AniListScheduleNode[] } } } | null;
+      const nodes = payload?.data?.Page?.airingSchedules ?? [];
+      const now = Date.now();
+      const out: ComingItem[] = [];
+      for (const n of nodes) {
+        const m = n.media;
+        if (!m?.id || !n.airingAt || !m.title) continue;
+        if (m.isAdult) continue; // hard filter — the shelf is a family surface
+        if (m.format && !/(TV|TV_SHORT|OVA|ONA|MOVIE)/i.test(m.format)) continue;
+        const airStamp = n.airingAt * 1000;
+        if (airStamp <= now) continue;
+        out.push({
+          id: `anime:${m.id}:${n.episode ?? 0}`,
+          title: m.title.english || m.title.romaji || "",
+          kind: "anime",
+          season: 0, // AniList simulcast numbering is flat — the UI shows "EP n"
+          episode: Number(n.episode ?? 0),
+          episodeName: "",
+          network: "Simulcast",
+          country: m.countryOfOrigin ?? "JP",
+          imdbId: "",
+          posterUrl: m.coverImage?.large ?? "",
+          weight: 0,
+          airStamp,
+          airDate: new Date(airStamp).toISOString().slice(0, 10),
+        });
+        if (out.length >= ANIME_MAX) break;
+      }
+      return out;
+    } catch {
+      return [];
+    }
+  }, { namespace: "v1:coming" });
 }
 
 /** One date slice across markets, compacted and cached in D1. */
@@ -219,7 +313,7 @@ export async function handleComing(req: Request, env: Env, url: URL): Promise<Re
     Array.from({ length: days }, (_, i) => {
       const d = new Date(start);
       d.setUTCDate(d.getUTCDate() + i);
-      return comingDay(env, isoDate(d));
+      return Promise.all([comingDay(env, isoDate(d)), comingAnimeDay(env, isoDate(d))]).then(([tv, anime]) => [...tv, ...anime]);
     }),
   );
   const items: ComingItem[] = [];
@@ -229,8 +323,8 @@ export async function handleComing(req: Request, env: Env, url: URL): Promise<Re
   // Dedupe (US + GB can both list a show) and sort by air time.
   const byId = new Map<string, ComingItem>();
   for (const it of items) if (!byId.has(it.id)) byId.set(it.id, it);
-  const merged = [...byId.values()].sort((a, b) => a.airStamp - b.airStamp).slice(0, 160);
+  const merged = [...byId.values()].sort((a, b) => a.airStamp - b.airStamp).slice(0, MAX_ITEMS);
 
-  const sources = ["tvmaze", ...(env.TRAKT_CLIENT_ID ? ["trakt"] : [])];
+  const sources = ["tvmaze", "anilist", ...(env.TRAKT_CLIENT_ID ? ["trakt"] : [])];
   return json({ sources, items: merged }, 200, { "cache-control": "public, max-age=300" });
 }

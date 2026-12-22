@@ -58,7 +58,11 @@ export class JobHub implements DurableObject {
   private async pushSnapshot(force = false): Promise<void> {
     if (this.sockets.size === 0) return;
     const jobs = await this.snapshotJobs();
-    const snapshot = JSON.stringify({ type: "jobs", jobs, t: Date.now() });
+    // v47 fix: the timestamp moved OUT of the compared string — embedding
+    // `t: Date.now()` made every snapshot differ, so the change-suppression
+    // guard never suppressed anything and every /notify re-sent identical
+    // payloads to every socket (the exact bug ws/hub.ts fixed long ago).
+    const snapshot = JSON.stringify({ type: "jobs", jobs });
     if (!force && snapshot === this.lastSnapshot) return;
     this.lastSnapshot = snapshot;
     for (const ws of this.sockets) {
@@ -74,7 +78,7 @@ export class JobHub implements DurableObject {
   private hydrate(): Promise<void> {
     if (!this.hydrating) {
       this.hydrating = this.snapshotJobs().then((jobs) => {
-        this.lastSnapshot = JSON.stringify({ type: "jobs", jobs, t: Date.now() });
+        this.lastSnapshot = JSON.stringify({ type: "jobs", jobs });
       });
     }
     return this.hydrating;

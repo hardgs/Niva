@@ -8,9 +8,11 @@
 //! (`window.__TAURI__.core.invoke`), so the webview itself never opens an
 //! external connection: the Rust core owns every HTTPS request and speaks
 //! **binary protobuf** for niva.v1.Api (`content-type: application/proto`,
-//! see core/src/connect.rs). Playback on Android goes through ExoPlayer
-//! (Media3) — NOT libmpv — via the `NivaAndroid` JS bridge installed by
-//! android-patch/MainActivity.kt.
+//! see core/src/connect.rs). Playback on Android goes through **libmpv**
+//! (the v47 reality — the old Media3/ExoPlayer design was replaced in v15):
+//! the `NivaMpv` JS bridge installed by android-patch/MainActivity.kt drives
+//! dev.jdtech.mpv on a surface behind the transparent webview, and (since
+//! v47) also streams offline downloads to the app-private dir.
 
 use niva_core::connect::NivaClient;
 use serde_json::Value;

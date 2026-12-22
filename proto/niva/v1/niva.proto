@@ -540,6 +540,15 @@ service Api {
   rpc GetJob(GetJobRequest) returns (Job);
   rpc ListJobs(ListJobsRequest) returns (JobList);
   rpc CancelJob(CancelJobRequest) returns (Job);
+  // v47: job management RPCs — the desktop/mobile Jobs page buttons (Retry /
+  // Delete / Logs) called these over Connect-JSON only before, which the
+  // binary protobuf core refused (`unimplemented`) — every button failed on
+  // the native clients. Wire schemas live in wire.json (single source).
+  rpc RetryJob(RetryJobRequest) returns (Job);
+  rpc DeleteJob(RetryJobRequest) returns (Empty);
+  rpc GetJobLogs(RetryJobRequest) returns (JobLogList);
+  // v47: Drive mirror refresh (REST /api/library/sync) — callable natively.
+  rpc SyncLibrary(Empty) returns (SyncLibraryResult);
   // Server-streaming on paper; delivered over WebSocket /ws/jobs as
   // {"type":"jobs","jobs":[<Job>...]} snapshots (see the header comment).
   rpc WatchJob(WatchJobRequest) returns (stream JobProgress);
@@ -698,4 +707,23 @@ message WantedItem {
 
 message WantedList {
   repeated WantedItem items = 1;
+}
+
+// v47 — job management payloads (RetryJob / DeleteJob / GetJobLogs share the
+// same single-id request; SyncLibrary answers with the mirrored Drive ids).
+message RetryJobRequest {
+  string id = 1;
+}
+
+message JobLogEntry {
+  int64 ts = 1;
+  string message = 2;
+}
+
+message JobLogList {
+  repeated JobLogEntry logs = 1;
+}
+
+message SyncLibraryResult {
+  repeated string ids = 1;
 }

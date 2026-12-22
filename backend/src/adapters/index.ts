@@ -18,7 +18,8 @@
 //   blackholebay (theblackholebay.lol public JSON aggregator — live-verified 2026-12-22)
 // Dedup: by info_hash first, then by (imdb_id, season, episode, quality,
 // codec). Seeders/leechers take the max across sources; all sources are kept
-// on the merged entry for health. 18 sources, one response, ~10s ceiling.
+// on the merged entry for health. 18 sources, one response, ~10s ceiling,
+// 60 merged rows pre-filter (v48) so episode mode sees past season batches.
 //
 // Scoring extends the existing Niva formula (0.40 HEVC + 0.25 1080p +
 // 0.20 seeders + 0.15 size) with +0.05 per additional confirming source
@@ -99,12 +100,18 @@ export function scoreMerged(r: MergedResult): MergedResult {
   return r;
 }
 
-/** Knaben wrapped as an adapter so the merge treats it like any source. */
-function knabenAsAdapter(): SourceAdapter {
+/** Knaben wrapped as an adapter so the merge treats it like any source.
+ *  v48: exported so the live adapter harness (tests/indexers.live.test.ts)
+ *  probes the exact same code path production uses. Prefers the CLEAN title
+ *  (opts.title) over the raw query — raw queries often carry "S01E02"/
+ *  "2024" tokens that Knaben's all-words title search treats as poison
+ *  (live-verified: "Dune Part Two 2024" → 0 hits, "Dune Part Two" → 107). */
+export function knabenAsAdapter(): SourceAdapter {
   return {
     name: "knaben",
     async search(query, opts: SearchOpts = {}): Promise<NormalizedResult[]> {
-      const candidates = await searchReleases(query);
+      const effective = opts.title?.trim() || query;
+      const candidates = await searchReleases(effective);
       return candidates.map((c) => {
         const se = parseSeasonEpisode(c.releaseName);
         return {
@@ -208,15 +215,11 @@ function wave2Adapters(): SourceAdapter[] {
   ];
 }
 
-export async function searchAllSources(
-  env: Env,
-  query: string,
-  opts: SearchOpts = {},
-  execCtx?: ExecutionContext,
-): Promise<MergedResult[]> {
-  // Hash the query (b64u().slice(0,40) collided for long titles). The season/
-  // episode/year/imdb/airDate/absolute opts change the per-source fan-out, so
-  // every present option joins the key; absent ones stay "0" for stability.
+/** Hash the query (b64u().slice(0,40) collided for long titles). The season/
+ *  episode/year/imdb/airDate/absolute opts change the per-source fan-out, so
+ *  every present option joins the key; absent ones stay "0" for stability.
+ *  v48: exported so tests can reproduce the exact production cache key. */
+export async function searchCacheKey(query: string, opts: SearchOpts): Promise<string> {
   const queryKey = (await sha256Hex(query)).slice(0, 32);
   const optsKey = [
     opts.season ?? 0,
@@ -227,36 +230,61 @@ export async function searchAllSources(
     opts.airDate || 0,
     opts.absolute ?? 0,
   ].join(":");
+  return `v1:search:${queryKey}:${optsKey}`;
+}
+
+/** The uncached search pipeline — waves, merge, score, enrichment. v48:
+ *  extracted from searchAllSources so the live harness exercises the REAL
+ *  pipeline (not a reimplementation) without needing D1/KV. */
+export async function runSearchPipeline(
+  env: Env,
+  query: string,
+  opts: SearchOpts = {},
+  execCtx?: ExecutionContext,
+): Promise<MergedResult[]> {
+  const collect = async (adapters: SourceAdapter[]): Promise<NormalizedResult[]> => {
+    const settled = await Promise.allSettled(
+      adapters.map((a) => withDeadline(a.search(query, opts), SEARCH_DEADLINE_MS, [] as NormalizedResult[])),
+    );
+    const all: NormalizedResult[] = [];
+    for (const r of settled) {
+      if (r.status === "fulfilled") all.push(...r.value);
+    }
+    return all;
+  };
+  // v16: wave 1 first; the heavy scrapers only fill thin results.
+  let all = await collect(wave1Adapters(env));
+  let merged = mergeResults(all).map(scoreMerged);
+  merged.sort((a, b) => b.score - a.score || b.seeders - a.seeders);
+  if (merged.length < MIN_WAVE1_RESULTS) {
+    all = all.concat(await collect(wave2Adapters()));
+    merged = mergeResults(all).map(scoreMerged);
+    merged.sort((a, b) => b.score - a.score || b.seeders - a.seeders);
+  }
+  // Best-effort enrichment, in PARALLEL and capped — used to be up to 10
+  // SEQUENTIAL lookups (8 s each) which alone could exceed the Workers
+  // free-plan subrequest ceiling and stretch the response by a minute.
+  await resolveImdbIds(env, merged, execCtx).catch(() => { /* optional */ });
+  // v48: 30 rows was too shallow for episode mode — single-episode anime
+  // releases (nyaa absolutes) often rank BELOW big season batches and got
+  // sliced away before filterEpisodeResults ever saw them (live-repro:
+  // Frieren S01E05 kept 12 nyaa rows but surfaced 0 exact matches). 60 rows
+  // pre-filter; the RPC still caps the RESPONSE at 25/8.
+  return merged.slice(0, 60);
+}
+
+/** Cached wrapper around runSearchPipeline (1 h D1 cache + stale-while-revalidate). */
+export async function searchAllSources(
+  env: Env,
+  query: string,
+  opts: SearchOpts = {},
+  execCtx?: ExecutionContext,
+): Promise<MergedResult[]> {
   return getOrFetch(
     env,
-    `v1:search:${queryKey}:${optsKey}`,
+    await searchCacheKey(query, opts),
     3600,
-    async () => {
-      const collect = async (adapters: SourceAdapter[]): Promise<NormalizedResult[]> => {
-        const settled = await Promise.allSettled(
-          adapters.map((a) => withDeadline(a.search(query, opts), SEARCH_DEADLINE_MS, [] as NormalizedResult[])),
-        );
-        const all: NormalizedResult[] = [];
-        for (const r of settled) {
-          if (r.status === "fulfilled") all.push(...r.value);
-        }
-        return all;
-      };
-      // v16: wave 1 first; the heavy scrapers only fill thin results.
-      let all = await collect(wave1Adapters(env));
-      let merged = mergeResults(all).map(scoreMerged);
-      merged.sort((a, b) => b.score - a.score || b.seeders - a.seeders);
-      if (merged.length < MIN_WAVE1_RESULTS) {
-        all = all.concat(await collect(wave2Adapters()));
-        merged = mergeResults(all).map(scoreMerged);
-        merged.sort((a, b) => b.score - a.score || b.seeders - a.seeders);
-      }
-      // Best-effort enrichment, in PARALLEL and capped — used to be up to 10
-      // SEQUENTIAL lookups (8 s each) which alone could exceed the Workers
-      // free-plan subrequest ceiling and stretch the response by a minute.
-      await resolveImdbIds(env, merged, execCtx).catch(() => { /* optional */ });
-      return merged.slice(0, 30);
-    },
+    () => runSearchPipeline(env, query, opts, execCtx),
     { swr: true, waitUntil: execCtx ? (p) => execCtx.waitUntil(p) : undefined, namespace: "v1:search" },
   );
 }

@@ -1,6 +1,10 @@
 // Injects the Niva Android native layer into the Tauri-generated Android
-// project (clients/mobile/src-tauri/gen/android):
-//   1. MainActivity.kt (extends TauriActivity, installs the NivaAndroid JS
+// project (clients/mobile/src-tauri/gen/android). REALITY (v47 — the old
+// header listed NivaBridge.kt / PlayerActivity.kt / manifest edits that
+// were removed in v15 and never came back): only TWO Kotlin files ship,
+// MainActivity.kt + MpvEngine.kt, and NO AndroidManifest change is needed
+// (INTERNET comes from the Tauri template):
+//   1. MainActivity.kt (extends TauriActivity, installs the NivaMpv JS
 //      bridge) — OFFICIAL TEMPLATE SHAPE (v18, facts re-verified against the
 //      actual crates): `TauriActivity` has NEVER been in the `app.tauri`
 //      Gradle library in ANY tauri 2.x release (diffed 2.0.0 → 2.13.0). It
@@ -14,12 +18,10 @@
 //      import — `import app.tauri.TauriActivity` is an Unresolved reference
 //      and was the v17 CI failure. No version detection, no legacy variant:
 //      the shape is identical for every tauri 2.x.
-//   2. NivaBridge.kt   (window.NivaAndroid.play / .toast)
-//   3. PlayerActivity.kt (Media3/ExoPlayer full-screen playback)
-//   4. app/build.gradle.kts += androidx.media3 dependencies
-//   5. AndroidManifest.xml += PlayerActivity (black fullscreen, sensor landscape)
-//   6. gradle.properties — AGP 9 deprecation hygiene (see below)
-//   7. app/build.gradle.kts — migrate the deprecated `android { }` accessor to
+//   2. MpvEngine.kt     (libmpv engine + v47 offline-download bridge)
+//   3. app/build.gradle.kts += dev.jdtech.mpv:libmpv
+//   4. gradle.properties — AGP 9 deprecation hygiene (see below)
+//   5. app/build.gradle.kts — migrate the deprecated `android { }` accessor to
 //      `configure<ApplicationExtension> { }` (AGP 9 new DSL). This kills the
 //      `'fun Project.android(configure: Action<BaseAppModuleExtension>)' is
 //      deprecated` warning in OUR app module (the one the CI log points at,
@@ -84,7 +86,7 @@ cpSync(new URL("MpvEngine.kt", patchDir), new URL("MpvEngine.kt", pkgDir));
 writeFileSync(new URL("niva-mpv.pro", genApp), "-keep class dev.jdtech.mpv.** { *; }\n");
 cpSync(new URL("MainActivity.kt", patchDir), new URL("MainActivity.kt", pkgDir));
 console.log(
-  "kotlin: MainActivity (same-package codegen TauriActivity — official template shape) + MpvEngine (libmpv)",
+  "kotlin: MainActivity (same-package codegen TauriActivity — official template shape) + MpvEngine (libmpv + v47 offline downloads)",
 );
 
 // 4. libmpv dependency. Its Kotlin metadata is 2.2, so raise Tauri's compiler.
@@ -213,5 +215,5 @@ if (!tauriModuleOk) {
 }
 
 console.log(
-  "android patch applied: NivaAndroid JS bridge + libmpv engine + AGP 9 hygiene + app-module DSL migration",
+  "android patch applied: NivaMpv JS bridge + libmpv engine + AGP 9 hygiene + app-module DSL migration",
 );

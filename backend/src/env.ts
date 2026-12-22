@@ -6,6 +6,10 @@ export interface Env {
   DB: D1Database;
   ASSETS: Fetcher;
   JOB_HUB: DurableObjectNamespace; // JobHub (UPDATE 8) — SQLite-backed DO
+  // v49 — real Cloudflare Workers KV (globally distributed read cache).
+  // OPTIONAL: deployments without the binding keep working — kvGet/kvPut
+  // fall back to the D1 kv table (lib/kv.ts two-tier storage).
+  KV?: KVNamespace;
 
   // Secrets (required)
   KEYS_SECRET?: string;        // encrypts per-account API keys
@@ -29,8 +33,16 @@ export interface Env {
   // "Connect to GitHub" in Settings and dispatch uses that per-account token.
   GHA_TOKEN?: string;
 
-  // Optional (UPDATE 1/3/5) — metadata: MPAA + fingerprints via OMDb
+  // Optional (UPDATE 1/3/5) — legacy metadata fallback: MPAA + fingerprints
+  // via OMDb. v49: TMDB is the PRIMARY provider; OMDb is only a fallback for
+  // deployments that never set the TMDB token. Never mandatory.
   OMDB_API_KEY?: string;
+  // v49 (recommended) — TMDB API v3 Read Access Token (Bearer).
+  // Primary metadata provider for movies/TV: details, genres, real keywords,
+  // credits, discover, trending, images. Set with
+  //   npx wrangler secret put TMDB_API_READ_ACCESS_TOKEN
+  // NEVER exposed to frontend code, never committed.
+  TMDB_API_READ_ACCESS_TOKEN?: string;
   // Optional (UPDATE 3e) — simkl.org incoming calendar
   SIMKL_CLIENT_ID?: string;
   // Optional (UPDATE 5f) — Trakt bidirectional sync (device flow)

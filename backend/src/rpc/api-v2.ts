@@ -15,6 +15,7 @@ import { imdbSuggest } from "../lib/meta";
 import { searchLocalTitles } from "../search/local";
 import { similarTitles } from "../recs/fingerprint";
 import { decideForProfile } from "../api/recs";
+import { bumpTasteVersion } from "../recs/taste"; // v49 — taste cache invalidation
 
 // ------------------------------------------------------------------ helpers
 
@@ -56,30 +57,45 @@ async function earnBadge(env: import("../env").Env, profileId: string, badgeId: 
 
 unary("UpdateWatchPosition", async (c) => {
   // Native clients may flush a batch of queued offline events at once.
+  // v47 fix: a single malformed element used to throw and fail the WHOLE
+  // batch — the client only acks on success, so one bad event (e.g. a stale
+  // negative position) blocked the offline queue forever. Each element now
+  // applies independently; failures land in that element's `error` field and
+  // the valid ones still persist.
   const batch = Array.isArray(c.body.batch)
     ? (c.body.batch as Record<string, unknown>[]).slice(0, 100)
     : [c.body];
   const results: unknown[] = [];
   for (const evt of batch) {
-    const result = await applyWatchProgress(c.env, c.user, {
-      profileId: getStr(evt, "profileId", "profile_id") ?? "",
-      titleId: getStr(evt, "titleId", "title_id"),
-      season: getNum(evt, "season", 0) || null,
-      episode: getNum(evt, "episode", 0) || null,
-      positionSeconds: getNum(evt, "positionSeconds", 0),
-      durationSeconds: getNum(evt, "durationSeconds", 0),
-      eventAt: getNum(evt, "eventAt", 0) || getNum(evt, "event_at", 0),
-      eventId: getStr(evt, "eventId", "event_id"),
-      deviceId: getStr(evt, "deviceId", "device_id"),
-      sinceEventAt: getNum(evt, "sinceEventAt", 0),
-    });
-    // v12 fix: return the canonical proto shape (camelCase WatchRow /
-    // WatchEvent) instead of raw snake_case D1 rows.
-    results.push({
-      row: toWatchRowJSON(result.row as Record<string, unknown> | null),
-      missedEvents: (result.missedEvents as Record<string, unknown>[]).map(toWatchEventJSON),
-      deduplicated: result.deduplicated,
-    });
+    try {
+      const result = await applyWatchProgress(c.env, c.user, {
+        profileId: getStr(evt, "profileId", "profile_id") ?? "",
+        titleId: getStr(evt, "titleId", "title_id"),
+        season: getNum(evt, "season", 0) || null,
+        episode: getNum(evt, "episode", 0) || null,
+        positionSeconds: getNum(evt, "positionSeconds", 0),
+        durationSeconds: getNum(evt, "durationSeconds", 0),
+        eventAt: getNum(evt, "eventAt", 0) || getNum(evt, "event_at", 0),
+        eventId: getStr(evt, "eventId", "event_id"),
+        deviceId: getStr(evt, "deviceId", "device_id"),
+        sinceEventAt: getNum(evt, "sinceEventAt", 0),
+      });
+      // v12 fix: return the canonical proto shape (camelCase WatchRow /
+      // WatchEvent) instead of raw snake_case D1 rows.
+      results.push({
+        row: toWatchRowJSON(result.row as Record<string, unknown> | null),
+        missedEvents: (result.missedEvents as Record<string, unknown>[]).map(toWatchEventJSON),
+        deduplicated: result.deduplicated,
+      });
+      // v49: watch behavior feeds the taste vector — bump the version so
+      // cached vectors/snapshots rotate (cheap, fire-and-forget).
+      const touchedProfile = getStr(evt, "profileId", "profile_id") ?? "";
+      if (touchedProfile) c.execCtx.waitUntil(bumpTasteVersion(c.env, touchedProfile));
+    } catch (err) {
+      const code = err instanceof ConnectError ? err.code : "internal";
+      const message = err instanceof Error ? err.message : String(err);
+      results.push({ row: null, missedEvents: [], deduplicated: false, error: code, errorMessage: message });
+    }
   }
   return batch.length === 1 ? results[0] : { batch: results };
 });
@@ -101,6 +117,8 @@ unary("SetWatchlist", async (c) => {
       .bind(c.user.id, profileId, titleId)
       .run();
   }
+  // v49: watchlist is a taste signal — invalidate.
+  c.execCtx.waitUntil(bumpTasteVersion(c.env, profileId, true));
   return { on };
 });
 
@@ -132,10 +150,13 @@ unary("SwitchProfile", async (c) => {
   const pin = getStr(c.body, "pin");
   const row = await c.env.DB.prepare("SELECT * FROM profiles WHERE id = ? AND user_id = ?").bind(id, c.user.id).first<Record<string, unknown>>();
   if (!row) throw new ConnectError("not_found", "profile not found");
-  // PIN is checked SERVER-SIDE — never trust a client flag.
+  // PIN is checked SERVER-SIDE — never trust a client flag. v47: failed PIN
+  // attempts are throttled (4-digit PINs are brute-forceable); successful
+  // switches stay unlimited so a household can hop profiles freely.
   if (row.pin_hash) {
     if (!pin) throw new ConnectError("unauthenticated", "PIN required for this profile");
     if (!(await verifyPin(pin, String(row.pin_hash)))) {
+      await enforceRateLimit(c.env, "SwitchProfile", `${c.user.id}:${id}`);
       throw new ConnectError("unauthenticated", "wrong PIN");
     }
   }
@@ -387,6 +408,8 @@ unary("SetTitleRating", async (c) => {
     .bind(c.user.id, profileId, titleId, rating, Date.now(), source)
     .run();
   await earnBadge(c.env, profileId, "first_rating");
+  // v49: ratings are the strongest taste signal — invalidate immediately.
+  c.execCtx.waitUntil(bumpTasteVersion(c.env, profileId, true));
   const count = await c.env.DB.prepare("SELECT COUNT(*) AS n FROM title_ratings WHERE profile_id = ?").bind(profileId).first<{ n: number }>();
   if ((count?.n ?? 0) >= 50) await earnBadge(c.env, profileId, "critic");
   return { rating };
@@ -417,6 +440,8 @@ unary("NeverShowAgain", async (c) => {
   await c.env.DB.prepare("INSERT INTO profile_suppressions (profile_id, title_id, created_at) VALUES (?, ?, ?) ON CONFLICT(profile_id, title_id) DO NOTHING")
     .bind(profileId, titleId, Date.now())
     .run();
+  // v49: exclusions feed the taste vector — invalidate.
+  c.execCtx.waitUntil(bumpTasteVersion(c.env, profileId, true));
   return {};
 });
 
@@ -516,18 +541,45 @@ unary("MarkWatched", async (c) => {
   const watched = getBool(c.body, "watched");
   const clear = getBool(c.body, "clear");
   const profileId = await ownProfile(c.env, c.user, getStr(c.body, "profileId", "profile_id"));
+  // v47 fix: season/episode were documented ("with season/episode: mark a
+  // single episode") but only read in the clear branch — marking watched
+  // flipped EVERY row of the title, and marking an episode with no history
+  // row yet was a silent no-op. Presence (not value) decides the scope.
+  const hasSeason = c.body.season !== undefined && c.body.season !== null;
+  const hasEpisode = c.body.episode !== undefined && c.body.episode !== null;
+  const season = Math.trunc(getNum(c.body, "season", 0));
+  const episode = Math.trunc(getNum(c.body, "episode", 0));
   if (clear) {
-    await c.env.DB.prepare("DELETE FROM watch_history WHERE profile_id = ? AND title_id = ? AND season_key = ? AND episode_key = ?")
-      .bind(profileId, titleId, getNum(c.body, "season", 0), getNum(c.body, "episode", 0))
-      .run();
+    if (hasSeason && hasEpisode) {
+      await c.env.DB.prepare("DELETE FROM watch_history WHERE profile_id = ? AND title_id = ? AND season_key = ? AND episode_key = ?")
+        .bind(profileId, titleId, season, episode)
+        .run();
+    } else {
+      await c.env.DB.prepare("DELETE FROM watch_history WHERE profile_id = ? AND title_id = ?")
+        .bind(profileId, titleId)
+        .run();
+    }
     return {};
   }
   if (watched) {
-    await c.env.DB.prepare(
-      "UPDATE watch_history SET manual_mark_watched = 1, progress_fraction = 1, completed_at = COALESCE(completed_at, ?), last_watched_at = ? WHERE profile_id = ? AND title_id = ?",
-    )
-      .bind(Date.now(), Date.now(), profileId, titleId)
-      .run();
+    if (hasSeason && hasEpisode) {
+      // Insert the row when the episode was never played, then mark it.
+      await c.env.DB.prepare(
+        `INSERT INTO watch_history (id, user_id, profile_id, title_id, season_key, episode_key, season, episode, manual_mark_watched, progress_fraction, last_watched_at, completed_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, 1, ?, ?, ?)
+         ON CONFLICT(profile_id, title_id, season_key, episode_key) DO UPDATE SET
+           manual_mark_watched = 1, progress_fraction = 1,
+           completed_at = COALESCE(completed_at, excluded.completed_at), last_watched_at = excluded.last_watched_at, updated_at = excluded.updated_at`,
+      )
+        .bind(uuid(), c.user.id, profileId, titleId, season, episode, season, episode, Date.now(), Date.now(), Date.now())
+        .run();
+    } else {
+      await c.env.DB.prepare(
+        "UPDATE watch_history SET manual_mark_watched = 1, progress_fraction = 1, completed_at = COALESCE(completed_at, ?), last_watched_at = ? WHERE profile_id = ? AND title_id = ?",
+      )
+        .bind(Date.now(), Date.now(), profileId, titleId)
+        .run();
+    }
   } else {
     await c.env.DB.prepare("UPDATE watch_history SET manual_mark_watched = 0, completed_at = NULL WHERE profile_id = ? AND title_id = ?")
       .bind(profileId, titleId)

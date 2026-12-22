@@ -240,7 +240,19 @@ export async function handleVocabExport(req: Request, env: Env, url: URL): Promi
   )
     .bind(profileId, language)
     .all();
-  const csv = ["lemma,state,seen_count,first_seen_at,last_seen_at", ...(rows.results ?? []).map((r) => `${r.lemma},${r.state},${r.seen_count},${r.first_seen_at},${r.last_seen_at}`)].join("\n");
+  // v47: lemmas are user-authored text — a value like `=HYPERLINK(...)` used
+  // to become a live spreadsheet formula on import. Quote every field and
+  // neutralize formula-leading characters (= + - @ per OWASP CSV guidance).
+  const cell = (v: unknown): string => {
+    const s = String(v ?? "");
+    return '"' + (/^[=+\-@\t\r]/.test(s) ? "'" + s : s).replace(/"/g, '""') + '"';
+  };
+  const csv = [
+    "lemma,state,seen_count,first_seen_at,last_seen_at",
+    ...(rows.results ?? []).map((r) =>
+      [cell(r.lemma), cell(r.state), cell(r.seen_count), cell(r.first_seen_at), cell(r.last_seen_at)].join(","),
+    ),
+  ].join("\n");
   return new Response(csv, {
     headers: { "content-type": "text/csv", "content-disposition": `attachment; filename="niva-vocab-${language}.csv"`, "cache-control": "no-store" },
   });

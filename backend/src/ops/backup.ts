@@ -49,9 +49,26 @@ function monthlyName(now: Date): string {
   return `monthly-${now.getUTCFullYear()}-${pad(now.getUTCMonth() + 1)}.jsonl`;
 }
 
-async function dumpTable(env: Env, table: string, limit = 5000): Promise<string[]> {
-  const rows = await env.DB.prepare(`SELECT * FROM ${table} LIMIT ?`).bind(limit).all<Record<string, unknown>>();
-  return (rows.results ?? []).map((row) => JSON.stringify({ table, row }));
+/** v47: keyset pagination — the old `LIMIT 5000` silently truncated any
+ *  table past 5000 rows (watch_history gets there first), so every nightly
+ *  backup lost rows without anyone noticing. Walks by rowid in chunks. */
+async function dumpTable(env: Env, table: string, chunk = 500): Promise<string[]> {
+  const out: string[] = [];
+  let lastRowid = 0;
+  for (;;) {
+    const rows = await env.DB
+      .prepare(`SELECT rowid AS _rowid, * FROM ${table} WHERE rowid > ? ORDER BY rowid LIMIT ?`)
+      .bind(lastRowid, chunk)
+      .all<Record<string, unknown>>();
+    const batch = rows.results ?? [];
+    if (!batch.length) break;
+    for (const { _rowid, ...row } of batch) {
+      lastRowid = Math.max(lastRowid, Number(_rowid) || 0);
+      out.push(JSON.stringify({ table, row }));
+    }
+    if (batch.length < chunk) break;
+  }
+  return out;
 }
 
 /** Runs the nightly backup. Returns the written file name + row count. */

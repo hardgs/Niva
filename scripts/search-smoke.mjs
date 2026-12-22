@@ -33,7 +33,7 @@ async function main() {
   let text = await textOf(page);
   check(text.includes("Vitrin"), "Vitrin shelf rendered");
   check(text.includes("New movies & shows"), "new shelf rendered");
-  check(text.includes("Best movies"), "best movies shelf rendered");
+  check(text.includes("Top 10 movies"), "best-movies shelf rendered (Top 10 style)");
   check(text.includes("Best series"), "best series shelf rendered");
   check(text.includes("Best animation"), "best animation shelf rendered");
   check(text.includes("Breaking Bad"), "seed title visible");
@@ -54,18 +54,19 @@ async function main() {
   await page.getByRole("tab", { name: "S2", exact: true }).click();
   await page.waitForTimeout(400);
   text = await textOf(page);
-  check(text.includes("2008-02-11"), "S2 episode airdate rendered");
+  check(text.includes("Feb 3, 2008"), "S2 episode airdate rendered (localized)");
 
-  // ---- 3. My list toggle fires SetWanted.
-  await page.getByRole("button", { name: "+ My list" }).click();
+  // ---- 3. My list toggle fires SetWanted. (v47: the "+" moved into the
+  // icon — the accessible label is now plain "My list".)
+  await page.getByRole("button", { name: "My list", exact: true }).click();
   await page.waitForTimeout(700);
   text = await textOf(page);
   check(text.includes("✓ My list"), "My list toggled on");
 
-  // ---- 4. Play-time torrent picker on an episode.
+  // ---- 4. Play-time torrent picker on an episode (v47 label: "Find").
   await page.getByRole("tab", { name: "S1", exact: true }).click();
   await page.waitForTimeout(300);
-  const playButtons = page.locator(".ep-row button", { hasText: "Play" });
+  const playButtons = page.locator(".ep-row button", { hasText: "Find" });
   await playButtons.first().click();
   await page.waitForTimeout(900);
   text = await textOf(page);
@@ -80,7 +81,7 @@ async function main() {
   check(payload.titleName === "Breaking Bad", "StartJob carries canonical titleName");
   check(payload.year === 2008, "StartJob carries canonical year");
   check(payload.magnet === "magnet:?xt=urn:btih:aaaabbbbccccdddd0000", "StartJob carries the best release magnet");
-  check(payload.makeSubtitle === true, "StartJob defaults AI subtitles on");
+  check(payload.makeSubtitle === false, "AI subtitles default OFF (explicit opt-in)");
 
   // ---- 5. Search: IMDb suggestions with poster art → details page.
   await page.goto(`${url}/?r=3#/search?q=breaking%20bad`);

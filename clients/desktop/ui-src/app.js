@@ -125,6 +125,7 @@
   }
 
   function fmtBytes(n) {
+    if (n === 0) return "0 B"; // a real zero is a real number ("? of 10 GB" used to say "?")
     if (!n || n <= 0) return "?";
     var units = ["B", "KB", "MB", "GB", "TB"];
     var i = 0;
@@ -391,6 +392,24 @@
   async function restRaw(path, opts) {
     var res = await rest(path, opts);
     return res.status === 204 ? {} : res.json();
+  }
+
+  /** v47: fire-and-forget watch-position save that survives page unload.
+   *  The regular rpc fetch is cancelled by the browser when the tab closes —
+   *  the last position was lost on EVERY tab close. keepalive:true is the
+   *  only reliable way to land that request (native clients go through the
+   *  core, whose blocking call completes before the window tears down). */
+  function savePositionKeepalive(evt) {
+    try {
+      var headers = { "content-type": "application/json", "connect-protocol-version": "1" };
+      if (state.token) headers.authorization = "Bearer " + state.token;
+      fetch("/niva.v1.Api/UpdateWatchPosition", {
+        method: "POST",
+        headers: headers,
+        body: JSON.stringify(evt || {}),
+        keepalive: true,
+      }).catch(function () { /* best effort */ });
+    } catch (e) { /* keepalive unsupported — the 60 s interval save still ran */ }
   }
 
   function tryRefresh() {
@@ -714,7 +733,7 @@
     if (!tiles || !tiles.length) return null;
     var head = h("div", { class: "shelf-head" }, h("h2", null, titleText));
     if (seeAllHash) head.append(h("a", { class: "see-all", href: seeAllHash }, t("see_all", "See all")));
-    var row = h("div", { class: "row-scroll", role: "list" });
+    var row = h("div", { class: "row-scroll", role: "list", tabindex: "0" });
     tiles.forEach(function (c) {
       var wrap = h("div", { role: "listitem" });
       wrap.append(c);
@@ -778,6 +797,16 @@
     if (!art) return tile;
     art.style.cursor = "pointer";
     art.addEventListener("click", function () { location.hash = "#/title/" + tt.id; });
+    // v47 a11y: the Save button is FOCUSABLE, so it must not sit inside the
+    // aria-hidden poster container (axe aria-hidden-focus, serious). The
+    // decorative layers (img, initials, chips) are hidden individually —
+    // the container stays exposed and the button stays reachable.
+    if (art.getAttribute("aria-hidden") === "true") {
+      art.removeAttribute("aria-hidden");
+      Array.prototype.forEach.call(art.children, function (kid) {
+        kid.setAttribute("aria-hidden", "true");
+      });
+    }
     art.append(h("button", { class: "save-btn", type: "button", "aria-label": "Save " + tt.name,
       onclick: function (e) { e.stopPropagation(); saveMenu(tt.id, tt.name); } }, "＋"));
     return tile;
@@ -821,16 +850,19 @@
   var NAV_ITEMS = [
     ["home", "nav_home", "home"],
     ["discover", "nav_discover", "bolt"],
+    ["library", "nav_library", "film"],
+    ["downloads", "nav_downloads", "download"],
     ["search", "nav_search", "search"],
     ["calendar", "nav_calendar", "calendar"],
-    ["library", "nav_library", "film"],
     ["playlists", "nav_playlists", "list"],
-    ["downloads", "nav_downloads", "download"],
     ["jobs", "nav_jobs", "folder"],
     ["year", "nav_year", "clock"],
     ["settings", "nav_settings", "settings"],
   ];
-  var BOTTOM_ITEMS = ["home", "discover", "search", "calendar", "library"];
+  // v48: the THREE PRIMARY sections (Downloads / Library / Discover) sit
+  // together in the primary nav and the mobile dock — Downloads was buried
+  // in the "Manage" group, which hid a first-class section behind a label.
+  var BOTTOM_ITEMS = ["home", "discover", "library", "downloads", "search"];
   var MORE_ITEMS = ["playlists", "downloads", "jobs", "year", "settings"];
   var ADMIN_NAV = ["admin", "nav_admin", "shield"];
   function isAdminUser() { return !!(state.user && (state.user.isAdmin || state.user.is_admin)); }
@@ -1274,7 +1306,15 @@
     var sync = function () { custom.hidden = llm.value !== "openai"; };
     llm.addEventListener("change", sync);
     function show(d) {
-      target.value = d.target || "English"; llm.value = d.llm; asr.value = d.asr; host.value = d.host || ""; model.value = d.model || "";
+      // v47: sparse /api/ai responses used to BLANK the selects (setting
+      // select.value to an unknown option deselects everything) — the user
+      // saw three empty dropdowns. Default to the first choice instead.
+      target.value = d.target || "English";
+      llm.value = d.llm || "groq";
+      if (llm.selectedIndex < 0) llm.selectedIndex = 0;
+      asr.value = d.asr || "groq";
+      if (asr.selectedIndex < 0) asr.selectedIndex = 0;
+      host.value = d.host || ""; model.value = d.model || "";
       key.value = ""; key.placeholder = d.hasKey ? "saved" : "not set"; sync();
     }
     function fail(e) { note.textContent = "Could not save or load: " + e.message; }
@@ -1438,14 +1478,19 @@
     (results[4].items || []).forEach(function (w) { if (w.imdbId) state.wanted[w.imdbId] = w; });
     var titles = results[1].titles || [];
     var have = results[6] && results[6].ids;
-    titles = titles.filter(function (x) { return !!have && have.indexOf(x.id) >= 0; });
+    // v47: when the Drive mirror check FAILS (offline, 5xx) `have` is null —
+    // the old filter then reduced the library to ZERO titles: the home page
+    // and every shelf went empty from one dropped request. No ids ⇒ no
+    // filter (the library view is fine; only the mirror badges are missing).
+    if (have) titles = titles.filter(function (x) { return have.indexOf(x.id) >= 0; });
     state.favorites = {};
     (results[2].favorites || []).forEach(function (f) { state.favorites[f.titleId] = true; });
     state.watchlist = {};
     (results[3].items || []).forEach(function (w) { state.watchlist[w.titleId] = true; });
     var rows = results[5] || {};
     ["continueWatching", "watchNext", "recentlyWatched"].forEach(function (k) {
-      rows[k] = (rows[k] || []).filter(function (c) { return !!have && have.indexOf(c.titleId) >= 0; });
+      if (!have) return; // mirror check failed — keep the rows, don't empty them
+      rows[k] = (rows[k] || []).filter(function (c) { return have.indexOf(c.titleId) >= 0; });
     });
     (rows.continueWatching || []).concat(rows.watchNext || []).concat(rows.recentlyWatched || []).forEach(function (c) {
       state.progress[c.titleId] = { progressFraction: c.progressFraction, manual: false, positionSeconds: c.positionSeconds, durationSeconds: c.durationSeconds, season: c.season, episode: c.episode, watchCount: c.watchCount };
@@ -1556,7 +1601,7 @@
     var head = h("div", { class: "shelf-head" },
       h("h2", null, row.id === "vitrin" ? t("vitrin", "Vitrin") : row.title),
       h("span", { class: "muted small" }, "IMDb"));
-    var tiles = h("div", { class: "row-scroll", role: "list" });
+    var tiles = h("div", { class: "row-scroll", role: "list", tabindex: "0" });
     row.items.forEach(function (item) {
       var wrap = h("div", { role: "listitem" });
       wrap.append(catalogTile(item));
@@ -2008,7 +2053,7 @@
               season: ep.season, episode: ep.episode, airDate: ep.airdate || "", absolute: absolute,
             });
           }
-          var art = h("div", { class: "art art-thumb", dataset: { initials: "E" + ep.episode }, style: "cursor:pointer", role: "button", tabindex: "0", "aria-label": t("play") + " S" + ep.season + "E" + ep.episode });
+          var art = h("div", { class: "art art-thumb", dataset: { initials: "E" + ep.episode }, style: "cursor:pointer", role: "button", tabindex: "0", "aria-label": "E" + ep.episode + " — " + t("play") + " S" + ep.season + "E" + ep.episode });
           art.addEventListener("click", openPicker);
           art.addEventListener("keydown", function (ev) { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); openPicker(); } });
           if (ep.image) {
@@ -2021,7 +2066,7 @@
             }
             art.append(still);
           } else {
-            art.append(h("span", { class: "art-initial" }, "E" + ep.episode));
+            art.append(h("span", { class: "art-initial", "aria-hidden": "true" }, "E" + ep.episode));
           }
           var meta = h("div", { class: "tile-meta" });
           if (ep.airdate) {
@@ -2188,6 +2233,33 @@
     content.replaceChildren.apply(content, [h("h1", { class: "visually-hidden" }, t("nav_home"))].concat(parts));
     content.append(finishTonight(titles));
     addIncomingShelves(content, titles, seq);
+    addPersonalizeBanner(content, seq);
+  }
+
+  /** v49 — a SLIM, dismissible personalization invite. Never blocks Home,
+   *  never pretends anything is personalized: it only invites the user to
+   *  run the optional taste wizard for the ACTIVE profile. */
+  function addPersonalizeBanner(content, seq) {
+    var dismissedKey = "niva.onboard.dismiss." + (state.activeProfile || "main");
+    if (localStorage.getItem(dismissedKey) === "1") return;
+    rpc("GetOnboardingState", { profileId: state.activeProfile })
+      .then(function (st) {
+        if (seq !== state.routeSeq) return;
+        if (st && (st.completed || st.started)) return; // started = no nag
+        var bar = h("div", { class: "card onb-invite", role: "region", "aria-label": t("personalize", "Recommendations") },
+          h("span", null, window.icon ? window.icon("spark") : null, " ", t("onboard_invite", "Teach Niva what you love — get recommendations that are actually yours.")),
+          btn(t("personalize_open", "Personalize my recommendations"), "spark", {
+            class: "btn btn-primary btn-small",
+            onclick: function () { location.hash = "#/onboarding"; },
+          }),
+          btn(t("dismiss", "Dismiss"), "close", {
+            class: "icon-btn",
+            "aria-label": t("dismiss", "Dismiss"),
+            onclick: function () { localStorage.setItem(dismissedKey, "1"); bar.remove(); },
+          }));
+        content.append(bar);
+      })
+      .catch(function () { /* optional */ });
   }
 
   /** Pick a bedtime; list what can be finished before it. */
@@ -2308,7 +2380,11 @@
     var name = item.title || "";
     var art = artBox({ name: name, posterUrl: item.posterUrl || "" }, "art-poster");
     var meta = h("div", { class: "tile-meta" });
-    if (item.kind === "movie") {
+    if (item.kind === "anime") {
+      // v48: anime rows badge distinctly — simulcast episode, not S/E.
+      meta.append(chip(t("anime_chip", "Anime"), "accent"));
+      if (item.episode) meta.append(chip("EP " + item.episode));
+    } else if (item.kind === "movie") {
       meta.append(chip(t("premiere", "Premiere"), "accent"));
     } else {
       meta.append(chip(item.season ? "S" + item.season + "E" + item.episode : "Special", item.episode ? "accent" : "warn"));
@@ -2335,15 +2411,31 @@
     var items = (data && data.items) || [];
     // Only things actually still in the future, capped for one shelf.
     var now = Date.now();
-    items = items.filter(function (it) { return (it.airStamp || 0) > now; }).slice(0, 20);
-    if (!items.length) return null;
+    items = items.filter(function (it) { return (it.airStamp || 0) > now; });
+    // v48: anime gets its OWN shelf (users look for it by name), the rest of
+    // the world keeps the mixed TV + premieres shelf.
+    var animeItems = items.filter(function (it) { return it.kind === "anime"; }).slice(0, 20);
+    items = items.filter(function (it) { return it.kind !== "anime"; }).slice(0, 20);
+    if (!items.length && !animeItems.length) return null;
     var head = h("div", { class: "shelf-head" },
       h("h2", null, t("coming_worldwide", "Coming worldwide")),
-      h("span", { class: "muted small" }, t("coming_worldwide_sub", "TV + premieres · countdown to the second")));
-    var row = h("div", { class: "row-scroll", role: "list" });
-    items.forEach(function (it) { row.append(h("div", { role: "listitem" }, comingTile(it))); });
+      h("span", { class: "muted small" }, t("coming_worldwide_sub", "TV + anime + premieres · countdown to the second")));
+    var frag = document.createDocumentFragment();
+    if (items.length) {
+      var row = h("div", { class: "row-scroll", role: "list", tabindex: "0" });
+      items.forEach(function (it) { row.append(h("div", { role: "listitem" }, comingTile(it))); });
+      frag.append(h("section", { class: "shelf", "aria-label": t("coming_worldwide", "Coming worldwide") }, head, row));
+    }
+    if (animeItems.length) {
+      var aHead = h("div", { class: "shelf-head" },
+        h("h2", null, t("anime_coming", "Anime coming")),
+        h("span", { class: "muted small" }, t("anime_coming_sub", "Simulcast countdowns, straight from AniList")));
+      var aRow = h("div", { class: "row-scroll", role: "list", tabindex: "0" });
+      animeItems.forEach(function (it) { aRow.append(h("div", { role: "listitem" }, comingTile(it))); });
+      frag.append(h("section", { class: "shelf", "aria-label": t("anime_coming", "Anime coming") }, aHead, aRow));
+    }
     startComingTicker(seq); // live dd hh:mm:ss ticking
-    return h("section", { class: "shelf", "aria-label": t("coming_worldwide", "Coming worldwide") }, head, row);
+    return frag;
   }
 
   // ------------------------------------------------------------------ library (UPDATE 2d rows + 2g progress bars)
@@ -2698,7 +2790,7 @@
   }
 
   function rowScroller(children) {
-    var row = h("div", { class: "row-scroll", role: "list" });
+    var row = h("div", { class: "row-scroll", role: "list", tabindex: "0" });
     children.forEach(function (c) {
       var wrap = h("div", { role: "listitem" });
       wrap.append(c);
@@ -3010,9 +3102,9 @@
 
   function fmtTime(sec) {
     sec = Math.max(0, Math.floor(sec));
-    var m = Math.floor(sec / 60);
-    var s = sec % 60;
-    return m + ":" + (s < 10 ? "0" : "") + s;
+    // v47: h:mm:ss — transcript hits and resume chips on long movies showed "90:23".
+    var hh = Math.floor(sec / 3600), mm = Math.floor((sec % 3600) / 60), s = sec % 60;
+    return (hh ? hh + ":" + String(mm).padStart(2, "0") : String(mm)) + ":" + (s < 10 ? "0" : "") + s;
   }
 
   function releaseRow(r) {
@@ -3437,26 +3529,46 @@
     function downloadCard(d) {
       var bar = null;
       if (d.status === "downloading") {
-        bar = h("span", { class: "progress", "aria-hidden": "true" });
-        bar.append(h("span", { style: "width:" + Math.round((d.progress || 0) * 100) + "%" }));
+        // Desktop native downloads are indeterminate (the core command is one
+        // blocking call) — show a state line instead of a fake percent.
+        if (d.progress !== null && d.progress !== undefined) {
+          bar = h("span", { class: "progress", "aria-hidden": "true" });
+          bar.append(h("span", { style: "width:" + Math.round((d.progress || 0) * 100) + "%" }));
+        }
       }
+      var isNative = !!(d.path && (HAS_TAURI || window.NivaMpv));
       var actions = h("span", { class: "tile-meta" });
       if (d.status === "done" && !d.expired) {
         actions.append(btn(t("play"), "play", {
           class: "btn btn-primary btn-small",
           onclick: function () { location.hash = "#/watch/" + d.titleId + "?file=" + encodeURIComponent(d.file) + "&offline=1"; },
         }));
-        actions.append(btn(t("extract"), "download", {
-          class: "btn btn-ghost btn-small",
-          title: "Save a copy to your device",
-          onclick: function () { extractDownload(d); },
-        }));
+        if (!isNative) {
+          actions.append(btn(t("extract"), "download", {
+            class: "btn btn-ghost btn-small",
+            title: "Save a copy to your device",
+            onclick: function () { extractDownload(d); },
+          }));
+        }
+        if (d.path && HAS_TAURI && !window.NivaMpv) {
+          actions.append(btn("Show in folder", "folder", {
+            class: "btn btn-ghost btn-small",
+            onclick: function () {
+              TAURI.invoke("reveal_offline", { path: d.path }).catch(function (e) { toast(String(e.message || e), "error"); });
+            },
+          }));
+        }
       }
       if (d.status !== "cancelled") {
         actions.append(btn("Remove", "close", {
           class: "btn btn-danger btn-small",
           onclick: async function () {
-            if (d.cacheUrl && "caches" in window) {
+            if (isNative && window.NivaMpv) {
+              try { window.NivaMpv.removeFile(d.path); } catch (e) { /* already gone */ }
+            } else if (isNative && HAS_TAURI) {
+              try { await TAURI.invoke("delete_offline", { outDir: d.path.slice(0, d.path.lastIndexOf("/")), path: d.path }); }
+              catch (e) { /* file may be gone */ }
+            } else if (d.cacheUrl && "caches" in window) {
               try {
                 var cache = await caches.open("niva-media-v1");
                 await cache.delete(d.cacheUrl);
@@ -3471,7 +3583,7 @@
         h("div", { class: "row-main" },
           h("div", { class: "row-title" }, d.name || d.titleId),
           h("div", { class: "row-sub" },
-            (d.status === "downloading" ? "Downloading " + Math.round((d.progress || 0) * 100) + "%" :
+            (d.status === "downloading" ? (d.progress === null || d.progress === undefined ? "Downloading…" : "Downloading " + Math.round((d.progress || 0) * 100) + "%") :
               d.status === "queued" ? t("queued") :
               d.expired ? t("expired") + " — " + fmtDate(d.expiresAt) : t("completed")) +
             (d.sizeBytes ? " · " + fmtBytes(d.sizeBytes) : "")),
@@ -3501,12 +3613,20 @@
 
   /** PWA downloads run through the service worker: a full 200 read of the
    *  signed /stream/ URL with ?dl=1 gets cache-first treatment, so airplane
-   *  mode plays it back from the Cache API. */
+   *  mode plays it back from the Cache API.
+   *  v47 — native downloads finally work (the commands existed since v6 but
+   *  nothing ever called them):
+   *    · Android  → NivaMpv.download(url, name, id): Java streams to the
+   *      app-private dir with Range resume; progress rides the
+   *      window.__nivaDlProgress bridge.
+   *    · Desktop  → download_title (niva-core multi-connection downloader,
+   *      resumable .part files) into the per-user offline dir.
+   *    · Browser  → the SW Cache API flow below. */
   async function startPwaDownload(title, file, release, existing) {
-    // Native webview (Tauri/ExoPlayer) has no service worker: PWA offline
-    // downloads cannot work there — playback streams through ExoPlayer.
-    if (window.__TAURI__) {
-      toast("Playback streams through ExoPlayer; PWA offline downloads need the browser app", "error");
+    var isAndroidNative = !!window.NivaMpv;
+    var isDesktopNative = !isAndroidNative && HAS_TAURI;
+    if (isAndroidNative || isDesktopNative) {
+      await startNativeDownload(title, file, release, existing);
       return;
     }
     var entry;
@@ -3647,6 +3767,183 @@
       entry.error = err.message;
       persistEntry();
       toast("Download failed: " + err.message, "error");
+    }
+  }
+
+  /** v47: the native offline-download pipeline (Android + desktop). One
+   *  download at a time, queued rows kick off when the current one finishes. */
+  async function startNativeDownload(title, file, release, existing) {
+    var isAndroidNative = !!window.NivaMpv;
+    var TAURI_CORE = isAndroidNative ? null : window.__TAURI__.core;
+
+    // One entry per title+file: replace a stale row instead of stacking.
+    var list = downloadsStore().filter(function (d) {
+      return !(d.titleId === title.id && d.file === file && (d.status === "done" || d.status === "failed"));
+    });
+    var entry = null;
+    for (var i = 0; i < list.length; i++) {
+      if (list[i].titleId === title.id && list[i].file === file && list[i].status !== "done") { entry = list[i]; break; }
+    }
+    var wasQueued = entry && entry.status === "queued";
+    if (!entry) {
+      entry = {
+        id: "dl-" + Date.now() + "-" + Math.random().toString(36).slice(2, 6),
+        titleId: title.id,
+        file: file,
+        name: title.name + (title.year ? " (" + title.year + ")" : ""),
+        sizeBytes: (release && release.sizeBytes) || 0,
+        status: "downloading",
+        progress: 0,
+        createdAt: Date.now(),
+        expiresAt: Date.now() + 90 * 86400_000,
+        cacheUrl: "",
+        path: "",
+        segments: [],
+        watchedAtDownload: { progressFraction: (state.progress[title.id] || {}).progressFraction || 0 },
+      };
+      list.push(entry);
+    }
+    saveDownloadsStore(list);
+
+    // Serialize: another ACTIVE download ⇒ park this one as queued.
+    for (var j = 0; j < list.length; j++) {
+      if (list[j].status === "downloading" && list[j].id !== entry.id) {
+        if (!wasQueued) toast("Download queued — one file downloads at a time", "ok");
+        entry.status = "queued";
+        saveDownloadsStore(list);
+        return;
+      }
+    }
+
+    entry.status = "downloading";
+    entry.progress = isAndroidNative ? 0 : null; // desktop: indeterminate
+    entry.error = "";
+    saveDownloadsStore(list);
+    if (!wasQueued) toast("Download started — see Downloads", "ok");
+
+    var segmentsJson = "[]";
+    if (title.imdbId) {
+      try {
+        var skip = await restJson("/api/skip/" + title.imdbId + "?duration=5400" + (title.parsedSeason ? "&s=" + title.parsedSeason : "") + (title.parsedEpisode ? "&e=" + title.parsedEpisode : ""));
+        entry.segments = (skip.segments || []).concat((skip.scenes || []) || []);
+        saveDownloadsStore(downloadsStore());
+        segmentsJson = JSON.stringify(entry.segments);
+      } catch (e) { /* segments optional */ }
+    }
+
+    function persist() {
+      var fresh = downloadsStore();
+      for (var k = 0; k < fresh.length; k++) {
+        if (fresh[k].id === entry.id) {
+          Object.keys(entry).forEach(function (key) { fresh[k][key] = entry[key]; });
+          saveDownloadsStore(fresh);
+          return;
+        }
+      }
+    }
+
+    function kickNext() {
+      var fresh = downloadsStore();
+      for (var q = 0; q < fresh.length; q++) {
+        if (fresh[q].status === "queued") {
+          rpc("GetTitle", { id: fresh[q].titleId }).then(function (nextTitle) {
+            startPwaDownload(nextTitle, fresh[q].file, null, fresh[q]);
+          }).catch(function () {
+            fresh[q].status = "failed";
+            fresh[q].error = "Title not found for queued download";
+            saveDownloadsStore(downloadsStore());
+          });
+          return;
+        }
+      }
+    }
+
+    try {
+      var tok = await rpc("GetStreamToken", { titleId: title.id, file: file });
+      var url = tok.url + "?t=" + encodeURIComponent(tok.token) + "&dl=1";
+      entry.cacheUrl = new URL(url, location.origin).pathname + "?dl=1";
+      persist();
+
+      var fileName = decodeURIComponent(String(file).split("/").pop() || "media.bin");
+      if (isAndroidNative) {
+        // The Java side streams to its private dir and reports progress via
+        // window.__nivaDlProgress(id, fraction, bytes, error?) — that callback
+        // flips the row to done/failed and calls kickNext().
+        entry.path = window.NivaMpv.downloadsDir() + "/" + fileName;
+        persist();
+        window.NivaMpv.download(url, fileName, entry.id);
+        return;
+      }
+
+      var outDir = await TAURI_CORE.invoke("offline_dir");
+      var out = await TAURI_CORE.invoke("download_title", {
+        url: url,
+        outDir: outDir,
+        title: entry.name,
+        imdbId: title.imdbId || "",
+        durationSeconds: title.runtimeMinutes ? title.runtimeMinutes * 60 : 0,
+        segmentsJson: segmentsJson,
+        watchedAtDownload: entry.watchedAtDownload ? entry.watchedAtDownload.progressFraction || 0 : 0,
+        season: title.parsedSeason || null,
+        episode: title.parsedEpisode || null,
+        connections: 6,
+      });
+      entry.status = "done";
+      entry.progress = 1;
+      entry.path = out.path;
+      if (out.bytes) entry.sizeBytes = out.bytes;
+      persist();
+      toast("Downloaded: " + entry.name, "ok");
+      kickNext();
+    } catch (err) {
+      entry.status = "failed";
+      entry.error = String((err && err.message) || err);
+      persist();
+      toast("Download failed: " + entry.error, "error");
+      kickNext();
+    }
+  }
+
+  /** v47: Android download progress bridge — installed once at boot, alive
+   *  even when the Downloads screen is closed. Flips the row to done/failed
+   *  and starts the next queued download. */
+  window.__nivaDlProgress = function (id, fraction, bytes, error) {
+    var fresh = downloadsStore();
+    for (var i = 0; i < fresh.length; i++) {
+      if (fresh[i].id !== id) continue;
+      if (error) {
+        fresh[i].status = "failed";
+        fresh[i].error = String(error);
+      } else if (fraction >= 1) {
+        fresh[i].status = "done";
+        fresh[i].progress = 1;
+        if (bytes) fresh[i].sizeBytes = bytes;
+        toast("Downloaded: " + (fresh[i].name || fresh[i].file), "ok");
+        kickNextQueuedNative();
+      } else {
+        fresh[i].status = "downloading";
+        fresh[i].progress = Math.max(0, Math.min(0.99, fraction));
+        if (bytes) fresh[i].sizeBytes = bytes;
+      }
+      saveDownloadsStore(fresh);
+      break;
+    }
+    // Live re-render only when the Downloads screen is open.
+    var grid = document.querySelector("#main .row-list");
+    if (state.view === "downloads" && grid) route();
+    return true;
+  };
+  function kickNextQueuedNative() {
+    var fresh = downloadsStore();
+    for (var q = 0; q < fresh.length; q++) {
+      if (fresh[q].status === "queued") {
+        var qid = fresh[q].id;
+        rpc("GetTitle", { id: fresh[q].titleId }).then(function (nextTitle) {
+          var row = downloadsStore().filter(function (d) { return d.id === qid; })[0];
+          if (row) startPwaDownload(nextTitle, row.file, null, row);
+        }).catch(function () { /* leave queued */ });
+        return;
+      }
     }
   }
 
@@ -4125,8 +4422,360 @@
 
   // ------------------------------------------------------------------ settings
 
+  // ------------------------------------------------------------- onboarding (v49)
+
+  /** First-time personalization — a 5-step, fully optional wizard.
+   *  Every answer persists per PROFILE (SaveOnboardingStep), progress is
+   *  resumable, every step is skippable, and existing ratings/history are
+   *  never overwritten. Re-openable from Settings ("Personalize my
+   *  recommendations") at any time. */
+  function renderOnboarding(seq) {
+    var content = h("div", null, h("h1", null, t("onboard_title", "Personalize Niva")));
+    shell(content, "settings");
+
+    var profileId = state.activeProfile;
+    var answers = {
+      genres: [], dislikedGenres: [], genreNames: {},
+      watchType: "", experience: "", priorities: "",
+      eras: "", languages: [], runtime: "",
+      picks: { liked: [], disliked: [], notInterested: [] },
+    };
+    var stepNames = ["welcome", "genres", "questions", "titles", "review"];
+    var STEPS = [
+      t("ob_step_welcome", "Welcome"),
+      t("ob_step_genres", "Genres"),
+      t("ob_step_questions", "Taste"),
+      t("ob_step_titles", "Quick picks"),
+      t("ob_step_review", "Done"),
+    ];
+    var current = 0;
+
+    var progress = h("div", { class: "onb-progress", role: "progressbar", "aria-valuemin": "0", "aria-valuemax": String(STEPS.length), "aria-valuenow": "0" });
+    var body = h("div", { class: "onb-body", "aria-live": "polite" });
+
+    content.append(
+      h("p", { class: "muted small" }, t("onboard_sub", "A few quick choices — skip anything. This tunes recommendations for THIS profile only.")),
+      progress,
+      body,
+    );
+
+    function focusMain() {
+      var heading = body.querySelector("h2");
+      if (heading) heading.setAttribute("tabindex", "-1");
+      if (heading) heading.focus({ preventScroll: false });
+    }
+
+    function show(stepIndex) {
+      current = Math.max(0, Math.min(stepIndex, STEPS.length - 1));
+      progress.setAttribute("aria-valuenow", String(current + 1));
+      progress.replaceChildren(STEPS.map(function (label, i) {
+        return h("span", { class: "onb-step" + (i < current ? " done" : i === current ? " now" : "") }, label);
+      }));
+      [renderWelcome, renderGenres, renderQuestions, renderTitles, renderReview][current](body);
+      focusMain();
+    }
+
+    function saveStep(step) {
+      rpc("SaveOnboardingStep", { profileId: profileId, step: step, answers: answers })
+        .catch(function () { /* resumable later; never block the flow */ });
+    }
+
+    function chipGrid(options, selected, onToggle, opts) {
+      opts = opts || {};
+      var wrap = h("div", { class: "onb-chipgrid", role: opts.multi ? "group" : "radiogroup", "aria-label": opts.label || "" });
+      options.forEach(function (opt) {
+        var on = selected.indexOf(opt.value) >= 0;
+        var b = h("button", {
+          type: "button",
+          class: "chip onb-chip" + (on ? " on" : ""),
+          role: opts.multi ? "checkbox" : "radio",
+          "aria-checked": on ? "true" : "false",
+        }, opt.label);
+        b.addEventListener("click", function () {
+          var idx = selected.indexOf(opt.value);
+          if (opts.multi) {
+            if (idx >= 0) selected.splice(idx, 1);
+            else selected.push(opt.value);
+          } else {
+            if (idx >= 0) selected.splice(idx, 1);
+            else { selected.length = 0; selected.push(opt.value); }
+          }
+          var nowOn = selected.indexOf(opt.value) >= 0;
+          b.classList.toggle("on", nowOn);
+          b.setAttribute("aria-checked", nowOn ? "true" : "false");
+          if (onToggle) onToggle(opt.value, nowOn);
+        });
+        wrap.append(b);
+      });
+      return wrap;
+    }
+
+    // ---- step 1: welcome ------------------------------------------------
+    function renderWelcome(host) {
+      host.replaceChildren(
+        h("div", { class: "card onb-hero" },
+          h("h2", null, t("onboard_hero", "Let's discover what you love.")),
+          h("p", null, t("onboard_intro", "Answer a few quick questions and pick a few posters — Niva builds a taste profile and recommends movies and series that match it. It takes about a minute, every step is skippable, and nothing here touches your ratings or history.")),
+          h("div", { style: "display:flex;gap:.6rem;flex-wrap:wrap;margin-top:1rem" },
+            btn(t("onboard_start", "Start personalizing"), "spark", { class: "btn btn-primary", onclick: function () { show(1); saveStep("genres"); } }),
+            btn(t("onboard_skip", "Skip for now"), "close", { class: "btn btn-ghost", onclick: function () { location.hash = "#/home"; } }))),
+      );
+    }
+
+    // ---- step 2: genres -------------------------------------------------
+    function renderGenres(host) {
+      var likedBox = h("div", { class: "onb-chipwrap", role: "group", "aria-label": t("ob_genres_like", "Genres you love") });
+      var dislikedBox = h("div", { class: "onb-chipwrap", role: "group", "aria-label": t("ob_genres_dislike", "Not interested in") });
+      var status = h("p", { class: "muted small" }, t("ob_loading_genres", "Loading genres…"));
+      host.replaceChildren(
+        h("div", { class: "card" },
+          h("h2", null, t("ob_genres_title", "What do you love watching?")),
+          h("p", { class: "muted small" }, t("ob_genres_help", "Pick as many as you like — the first row powers recommendations, the second mutes genres you never want pushed.")),
+          status, likedBox,
+          h("h3", { style: "margin-top:1.2rem" }, t("ob_genres_dislike", "Not interested in (optional)")),
+          dislikedBox,
+          h("div", { style: "display:flex;gap:.6rem;margin-top:1.2rem;flex-wrap:wrap" },
+            btn(t("back", "Back"), "close", { class: "btn btn-ghost", onclick: function () { show(0); } }),
+            btn(t("continue", "Continue"), "check", { class: "btn btn-primary", onclick: function () { saveStep("questions"); show(2); } }))),
+      );
+      rpc("ListGenres", {})
+        .then(function (g) {
+          var seen = {};
+          var movieGenres = (g.movie || []).filter(function (x) { seen[x.id] = 1; return true; });
+          (g.tv || []).forEach(function (x) { if (!seen[x.id]) movieGenres.push(x); });
+          var names = {};
+          movieGenres.forEach(function (x) { names[String(x.id)] = x.name; });
+          answers.genreNames = names;
+          var opts = movieGenres.map(function (x) { return { value: String(x.id), label: x.name }; });
+          status.remove();
+          likedBox.append(chipGrid(opts, answers.genres, null, { multi: true, label: t("ob_genres_like", "Genres you love") }));
+          dislikedBox.append(chipGrid(opts, answers.dislikedGenres, null, { multi: true, label: t("ob_genres_dislike", "Not interested in") }));
+        })
+        .catch(function () {
+          status.textContent = t("ob_genres_offline", "Genres unavailable right now — you can still continue.");
+        });
+    }
+
+    // ---- step 3: taste questions ---------------------------------------
+    function renderQuestions(host) {
+      var languages = [
+        ["en", "English"], ["ja", "Japanese"], ["ko", "Korean"], ["es", "Spanish"],
+        ["fr", "French"], ["de", "German"], ["hi", "Hindi"], ["zh", "Chinese"],
+        ["it", "Italian"], ["tr", "Turkish"], ["fa", "Persian"], ["ar", "Arabic"],
+      ];
+      var langSel = answers.languages;
+      host.replaceChildren(
+        h("div", { class: "card" },
+          h("h2", null, t("ob_questions_title", "A few quick questions")),
+          q(t("ob_q_watch", "What do you usually want to watch?"), chipGrid([
+            { value: "movies", label: t("ob_movies", "Movies") },
+            { value: "tv", label: t("ob_tv", "TV series") },
+            { value: "animation", label: t("ob_animation", "Anime & animation") },
+            { value: "mixed", label: t("ob_mixed", "A mixture of everything") },
+          ], answers.watchType === "" ? [] : [answers.watchType], function (v, on) { answers.watchType = on ? v : ""; }, { label: t("ob_q_watch", "What do you usually want to watch?") })),
+          q(t("ob_q_experience", "What kind of experience do you enjoy?"), chipGrid([
+            { value: "exciting", label: t("ob_exp_exciting", "Exciting and action-packed") },
+            { value: "thoughtful", label: t("ob_exp_thoughtful", "Deep and thought-provoking") },
+            { value: "dark", label: t("ob_exp_dark", "Dark and mysterious") },
+            { value: "emotional", label: t("ob_exp_emotional", "Emotional and dramatic") },
+            { value: "relaxing", label: t("ob_exp_relaxing", "Relaxing and comforting") },
+            { value: "funny", label: t("ob_exp_funny", "Funny and lighthearted") },
+            { value: "epic", label: t("ob_exp_epic", "Epic and adventurous") },
+          ], answers.experience === "" ? [] : [answers.experience], function (v, on) { answers.experience = on ? v : ""; }, { label: "Experience" })),
+          q(t("ob_q_matters", "What matters most to you?"), chipGrid([
+            { value: "story", label: t("ob_pr_story", "Story and writing") },
+            { value: "characters", label: t("ob_pr_characters", "Characters") },
+            { value: "visuals", label: t("ob_pr_visuals", "Visuals and cinematography") },
+            { value: "world", label: t("ob_pr_world", "World-building") },
+            { value: "action", label: t("ob_pr_action", "Action and excitement") },
+            { value: "realism", label: t("ob_pr_realism", "Realism and historical accuracy") },
+          ], answers.priorities === "" ? [] : [answers.priorities], function (v, on) { answers.priorities = on ? v : ""; }, { label: "What matters most" })),
+          q(t("ob_q_eras", "How do you feel about older titles?"), chipGrid([
+            { value: "new", label: t("ob_era_new", "Mostly new releases") },
+            { value: "mix", label: t("ob_era_mix", "A mix of new and classic") },
+            { value: "classic", label: t("ob_era_classic", "I love older classics") },
+          ], answers.eras === "" ? [] : [answers.eras], function (v, on) { answers.eras = on ? v : ""; }, { label: "Era preference" })),
+          q(t("ob_q_lang", "Languages you enjoy (optional)"), chipGrid(
+            languages.map(function (l) { return { value: l[0], label: l[1] }; }),
+            langSel, null, { multi: true, label: "Languages" })),
+          q(t("ob_q_runtime", "How long should a movie usually be?"), chipGrid([
+            { value: "short", label: t("ob_rt_short", "Short — under 80 minutes") },
+            { value: "standard", label: t("ob_rt_standard", "Around 90–120 minutes") },
+            { value: "long", label: t("ob_rt_long", "Long movies are fine") },
+            { value: "", label: t("ob_rt_any", "No preference") },
+          ], answers.runtime === "" ? [] : [answers.runtime], function (v, on) { answers.runtime = on ? v : ""; }, { label: "Runtime" })),
+          h("p", { class: "muted small" }, t("ob_q_optional", "Every question is optional — skip anything that doesn't fit.")),
+          h("div", { style: "display:flex;gap:.6rem;margin-top:1.2rem;flex-wrap:wrap" },
+            btn(t("back", "Back"), "close", { class: "btn btn-ghost", onclick: function () { show(1); } }),
+            btn(t("continue", "Continue"), "check", { class: "btn btn-primary", onclick: function () { saveStep("titles"); show(3); } }))),
+      );
+    }
+
+    function q(titleText, control) {
+      return h("div", { class: "onb-question" }, h("h3", null, titleText), control);
+    }
+
+    // ---- step 4: poster-card taste discovery ----------------------------
+    function renderTitles(host) {
+      var grid = h("div", { class: "row-scroll onb-posters", role: "list", tabindex: "0" });
+      var status = h("p", { class: "muted small" }, t("ob_loading_titles", "Finding titles that match your picks…"));
+      host.replaceChildren(
+        h("div", { class: "card" },
+          h("h2", null, t("ob_titles_title", "Tap what you like — skip what you don't")),
+          h("p", { class: "muted small" }, t("ob_titles_help", "These are starting points across your genres, not just the obvious hits. Every tap is a strong signal; skipping is fine.")),
+          status, grid,
+          h("div", { style: "display:flex;gap:.6rem;margin-top:1.2rem;flex-wrap:wrap" },
+            btn(t("back", "Back"), "close", { class: "btn btn-ghost", onclick: function () { show(2); } }),
+            btn(t("continue", "Continue"), "check", { class: "btn btn-primary", onclick: function () { saveStep("review"); show(4); } }))),
+      );
+      rpc("ListOnboardingTitles", { profileId: profileId, genres: answers.genres })
+        .then(function (r) {
+          status.remove();
+          (r.items || []).slice(0, 18).forEach(function (item, idx) {
+            grid.append(onboardPoster(item, idx));
+          });
+          if (!(r.items || []).length) status.textContent = t("ob_titles_none", "No discovery titles available right now — you can continue, it's optional.");
+        })
+        .catch(function () {
+          status.textContent = t("ob_titles_none", "No discovery titles available right now — you can continue, it's optional.");
+        });
+    }
+
+    function onboardPoster(item, idx) {
+      var feedback = "";
+      var card = h("article", { class: "tile onb-poster", role: "listitem" });
+      var art = h("div", { class: "onb-art", "aria-hidden": "true" });
+      if (item.poster) {
+        var img = h("img", { src: item.poster, alt: "", loading: idx < 4 ? "eager" : "lazy", decoding: "async", width: "185", height: "278" });
+        img.addEventListener("error", function () { art.replaceChildren(h("div", { class: "onb-fallback" }, initialsOf(item.name))); });
+        art.append(img);
+      } else art.append(h("div", { class: "onb-fallback" }, initialsOf(item.name)));
+      var title = h("div", { class: "tile-title" }, item.name + (item.year ? "  (" + item.year + ")" : ""));
+      var kindChip = chip(item.kind === "tv" ? t("kind_series", "Series") : t("kind_movie", "Movie"), "accent");
+      var actions = h("div", { class: "tile-actions onb-actions" });
+      function mark(kind, label, cls, iconName) {
+        return btn(label, iconName, {
+          class: "btn btn-ghost btn-small" + (feedback === kind ? " onb-on" : ""),
+          onclick: function () {
+            feedback = feedback === kind ? "" : kind;
+            Array.prototype.forEach.call(actions.querySelectorAll("button"), function (b) { b.classList.remove("onb-on"); });
+            if (feedback) b.classList.add("onb-on");
+            var listMap = { like: "liked", dislike: "disliked", notInterested: "notInterested", skip: "skip" };
+            if (kind === "skip") {
+              card.style.opacity = "0.35";
+              return;
+            }
+            var list = (answers.picks || (answers.picks = { liked: [], disliked: [], notInterested: [] }));
+            var arr = list[listMap[kind]] || (list[listMap[kind]] = []);
+            if (feedback) {
+              if (arr.indexOf(keyOf(item)) < 0) arr.push(keyOf(item));
+              // One title = one verdict: picking a side clears the others.
+              ["liked", "disliked", "notInterested"].forEach(function (k) {
+                if (k !== listMap[kind]) list[k] = (list[k] || []).filter(function (x) { return x !== keyOf(item); });
+              });
+              rpc("RecordTasteFeedback", { profileId: profileId, titleId: keyOf(item), action: kind === "notInterested" ? "not_interested" : kind })
+                .catch(function () { /* signal also stored in answers */ });
+            } else {
+              list[listMap[kind]] = (list[listMap[kind]] || []).filter(function (x) { return x !== keyOf(item); });
+            }
+          },
+        });
+      }
+      actions.append(
+        mark("like", t("ob_like", "Like"), "", "heart"),
+        mark("dislike", t("ob_dislike", "Dislike"), "", "close"),
+        mark("notInterested", t("ob_not_interested", "Not interested"), "", "eye"),
+        mark("skip", t("ob_skip_card", "Skip"), "", "chevronRight"),
+      );
+      card.append(art, h("div", { class: "tile-body" }, title, h("div", { class: "tile-meta" }, kindChip)), actions);
+      return card;
+    }
+
+    function keyOf(item) {
+      // TMDB discovery cards key by tmdb:kind:id; seed fallbacks by IMDb id.
+      return item.tmdbId ? "tmdb:" + item.kind + ":" + item.tmdbId : (item.imdbId || "tmdb:" + item.kind + ":" + item.name);
+    }
+
+    function initialsOf(name) {
+      return String(name || "?").split(/\s+/).slice(0, 2).map(function (w) { return w.slice(0, 1).toUpperCase(); }).join("");
+    }
+
+    // ---- step 5: review + initial recommendations -----------------------
+    function renderReview(host) {
+      var summary = h("ul", { class: "muted small" });
+      if (answers.genres.length) {
+        summary.append(h("li", null, t("ob_sum_genres", "Loves") + ": " + answers.genres.map(function (g) { return answers.genreNames[g] || g; }).join(", ")));
+      }
+      if (answers.watchType) summary.append(h("li", null, t("ob_sum_type", "Watches") + ": " + answers.watchType));
+      if (answers.experience) summary.append(h("li", null, t("ob_sum_experience", "Mood") + ": " + answers.experience));
+      var picks = answers.picks || {};
+      var nSignals = (picks.liked || []).length + (picks.disliked || []).length + (picks.notInterested || []).length;
+      if (nSignals) summary.append(h("li", null, nSignals + " " + t("ob_sum_signals", "title picks recorded")));
+
+      var resultShelf = h("div", { class: "row-scroll", role: "list", tabindex: "0" });
+      var finishStatus = h("p", { class: "muted small" }, t("ob_generating", "Building your first recommendations…"));
+      host.replaceChildren(
+        h("div", { class: "card" },
+          h("h2", null, t("ob_review_title", "Here's what Niva learned")),
+          summary,
+          btn(t("ob_adjust", "Adjust my answers"), "settings", { class: "btn btn-ghost btn-small", onclick: function () { show(1); } }),
+          h("h3", { style: "margin-top:1.2rem" }, t("ob_first_recs", "First recommendations for you")),
+          finishStatus, resultShelf,
+          h("div", { style: "display:flex;gap:.6rem;margin-top:1.2rem;flex-wrap:wrap" },
+            btn(t("ob_finish", "Finish"), "check", { class: "btn btn-primary", onclick: function () { location.hash = "#/home"; } })),
+        ),
+      );
+      rpc("CompleteOnboarding", { profileId: profileId, answers: answers })
+        .then(function (r) {
+          finishStatus.textContent = t("ob_learned", "Niva saved this profile's taste. These picks improve automatically as you watch.");
+          (r.items || []).slice(0, 12).forEach(function (item) {
+            resultShelf.append(initialRecTile(item));
+          });
+          if (!(r.items || []).length) finishStatus.textContent = t("ob_learned_empty", "Preferences saved. Your home shelf personalizes as the library metadata enriches.");
+        })
+        .catch(function () {
+          finishStatus.textContent = t("ob_learned", "Niva saved this profile's taste. These picks improve automatically as you watch.");
+        });
+    }
+
+    function initialRecTile(item) {
+      var localKnown = state.titles ? findTitle(state.titles, item.titleId) : null;
+      var linkHash = localKnown ? "#/title/" + item.titleId : (item.imdbId ? "#/catalog/" + item.imdbId : null);
+      var art = h("div", { class: "onb-art" });
+      if (item.poster) {
+        art.append(h("img", { src: item.poster, alt: "", loading: "lazy", decoding: "async" }));
+      } else art.append(h("div", { class: "onb-fallback" }, initialsOf(item.name)));
+      if (linkHash) {
+        art.style.cursor = "pointer";
+        art.addEventListener("click", function () { location.hash = linkHash; });
+      }
+      var reason = h("div", { class: "tile-meta" }, chip(item.reason || t("ob_picked", "Picked for you"), "accent"));
+      return h("article", { class: "tile tile-slim" },
+        art,
+        h("div", { class: "tile-body" },
+          h("div", { class: "tile-title", style: linkHash ? "cursor:pointer" : "", onclick: linkHash ? function () { location.hash = linkHash; } : null }, item.name + (item.year ? "  (" + item.year + ")" : "")),
+          reason),
+        item.imdbId ? h("div", { class: "tile-actions" }, btn(t("details", "Details"), "info", { class: "btn btn-ghost btn-small", onclick: function () { if (linkHash) location.hash = linkHash; } })) : null);
+    }
+
+    // Resume: load any saved progress, then open the matching step.
+    rpc("GetOnboardingState", { profileId: profileId })
+      .then(function (st) {
+        if (st && st.answers && typeof st.answers === "object") {
+          Object.keys(answers).forEach(function (k) {
+            if (st.answers[k] !== undefined && st.answers[k] !== null) answers[k] = st.answers[k];
+          });
+        }
+        var idx = 0;
+        if (st && st.started && !st.completed) idx = Math.max(0, stepNames.indexOf(st.step));
+        if (st && st.completed) idx = 0; // re-run allowed — start fresh visually
+        show(idx);
+      })
+      .catch(function () { show(0); });
+  }
+
   function renderSettings() {
-    var content = h("div", null, h("h1", null, t("settings")), h("p", { class: "muted small" }, "Interface version 46"));
+    var content = h("div", null, h("h1", null, t("settings")), h("p", { class: "muted small" }, "Interface version 49"));
     shell(content, "settings");
 
     // Service-connect callbacks land on #/settings?connected=… / ?connect_error=…
@@ -4350,6 +4999,42 @@
       h("p", null, state.user ? [state.user.name || state.user.username, state.user.email].filter(Boolean).join(" · ") : ""),
       h("div", { class: "field" }, h("label", null, "Active profile"), profileSelect),
     );
+
+    // ---- v49: personalization (recommendations) ---------------------------
+    var tasteSummary = h("p", { class: "muted small" }, "…");
+    var personalizeCard = h("div", { class: "card", style: "margin-bottom:1rem" },
+      h("h2", null, t("personalize", "Recommendations")),
+      tasteSummary,
+      h("div", { style: "display:flex;gap:.5rem;flex-wrap:wrap;margin-top:.6rem" },
+        btn(t("personalize_open", "Personalize my recommendations"), "spark", {
+          class: "btn btn-primary btn-small",
+          onclick: function () { location.hash = "#/onboarding"; },
+        }),
+        btn(t("personalize_reset", "Reset personalization"), "refresh", {
+          class: "btn btn-ghost btn-small",
+          onclick: function () {
+            if (!confirm(t("personalize_reset_help", "Re-run the taste wizard? Your ratings and watch history are NOT touched."))) return;
+            rpc("ResetOnboarding", { profileId: state.activeProfile, keepAnswers: false })
+              .then(function () { toast(t("personalize_reset_done", "Personalization reset — the wizard reopened"), "ok"); location.hash = "#/onboarding"; })
+              .catch(function (e) { toast(e.message, "error"); });
+          },
+        })));
+    rpc("GetTasteProfile", { profileId: state.activeProfile })
+      .then(function (tp) {
+        if (!tp || !tp.exists) {
+          tasteSummary.textContent = tp && tp.onboardingCompleted
+            ? t("taste_rebuilding", "Taste profile is rebuilding — check back in a minute.")
+            : t("taste_none", "No taste profile yet. Personalize recommendations for this profile.");
+          return;
+        }
+        var top = (tp.topGenres || []).slice(0, 4).map(function (g) { return g.name; }).join(", ");
+        tasteSummary.textContent = (top
+          ? t("taste_top", "Top genres") + ": " + top + " · "
+          : "") +
+          t("taste_confidence", "confidence") + " " + Math.round((tp.confidence || 0) * 100) + "%" +
+          (tp.onboardingCompleted ? " · " + t("taste_onboarded", "onboarding complete") : "");
+      })
+      .catch(function () { tasteSummary.textContent = ""; });
 
     var adminCard = null;
     if (isAdminUser()) {
@@ -4852,10 +5537,182 @@
         " " + t("tv_mode")),
       h("p", { class: "muted small" }, t("tv_mode_help")));
 
+    // ---- v48: storage management (first-class, not admin-only) ----------
+    // Spec Part 4: separate categories, separate scopes. Clearing the
+    // streaming cache NEVER touches downloads; deleting a download NEVER
+    // touches the Library; cloud usage is reported separately.
+    var VR_CACHE = "niva-vrange-v1", IMG_CACHE = "niva-img-v1", MEDIA_CACHE = "niva-media-v1";
+    function cacheUsage(name) {
+      if (!("caches" in window)) return Promise.resolve({ items: 0, bytes: 0 });
+      return caches.open(name).then(function (c) {
+        return c.keys().then(function (keys) {
+          var bytes = 0, sampled = 0;
+          // Sampling: read the first 25 bodies for a size estimate — a full
+          // walk over 400 posters would burn more battery than it informs.
+          var probe = keys.slice(0, 25);
+          return Promise.all(probe.map(function (k) {
+            return c.match(k).then(function (r) {
+              if (!r) return;
+              var len = Number(r.headers.get("content-length"));
+              if (Number.isFinite(len) && len > 0) { bytes += len; sampled++; return; }
+              return r.clone().arrayBuffer().then(function (b) { bytes += b.byteLength; sampled++; }).catch(function () {});
+            });
+          })).then(function () {
+            if (sampled && keys.length > probe.length) bytes = Math.round(bytes * (keys.length / sampled));
+            return { items: keys.length, bytes: bytes };
+          });
+        });
+      }).catch(function () { return { items: 0, bytes: 0 }; });
+    }
+    function clearCacheNamed(name, label) {
+      if (!("caches" in window)) { toast("Cache API unavailable here", "error"); return; }
+      caches.delete(name).then(function () {
+        toast(label + " cleared — nothing else was touched", "ok");
+        renderSettings();
+      }).catch(function () { toast("Could not clear " + label, "error"); });
+    }
+    var streamcacheOn = localStorage.getItem("niva.streamcache") !== "0";
+    var scToggle = h("input", { type: "checkbox", checked: streamcacheOn, id: "sc-toggle" });
+    scToggle.addEventListener("change", function () {
+      var on = scToggle.checked;
+      localStorage.setItem("niva.streamcache", on ? "1" : "0");
+      syncStreamCacheSetting();
+      toast(on
+        ? "Cache while streaming ON — watched ranges are reused on replay"
+        : "Cache while streaming OFF — existing cached ranges were wiped too", "ok");
+      if (!on) { /* the SW deletes niva-vrange-v1 on the disable message */ }
+    });
+    var sizeSelect = h("select", { "aria-label": "Maximum streaming cache" },
+      [512, 1024, 2048, 4096].map(function (mb) {
+        return h("option", { value: String(mb) }, mb >= 1024 ? (mb / 1024) + " GB" : mb + " MB");
+      }));
+    sizeSelect.value = String(Number(localStorage.getItem("niva.streamcache.max")) || 512);
+    sizeSelect.addEventListener("change", function () {
+      localStorage.setItem("niva.streamcache.max", sizeSelect.value);
+      syncStreamCacheSetting();
+    });
+    var dlSizes = downloadsStore().reduce(function (n, d) { return n + (Number(d.size) || 0); }, 0);
+    var storageRows = h("div", { class: "row-list" });
+    var storageCard = h("div", { class: "card", style: "margin-bottom:1rem" },
+      h("h2", null, t("storage_title", "Storage")),
+      h("p", { class: "muted small" }, t("storage_note", "Every category is separate: clearing one cache never deletes your downloads or cloud files.")),
+      storageRows);
+    storageRows.append(
+      h("div", { class: "row-item" },
+        h("div", { class: "row-main" },
+          h("div", { class: "row-title" }, t("cache_while_streaming", "Cache while streaming")),
+          h("div", { class: "tile-meta" }, t("cws_help", "Reuses byte ranges you already watched. Never counts as a download."))),
+        h("label", { class: "checkline", for: "sc-toggle", style: "display:flex;align-items:center;gap:.5rem" }, scToggle)),
+      h("div", { class: "row-item" },
+        h("div", { class: "row-main" }, h("div", { class: "row-title" }, t("max_stream_cache", "Maximum streaming cache"))),
+        h("div", { class: "field" }, sizeSelect)),
+    );
+    var estimateEl = h("p", { class: "muted small" }, "Checking device storage…");
+    storageCard.append(estimateEl);
+    if ("storage" in navigator && navigator.storage.estimate) {
+      navigator.storage.estimate().then(function (e) {
+        var quota = e && e.quota ? fmtBytes(e.quota) : null;
+        var usage = e && e.usage ? fmtBytes(e.usage) : null;
+        estimateEl.textContent = usage
+          ? "This app uses about " + usage + (quota ? " of the " + quota + " this browser may grant it" : "") +
+            " — downloads: " + fmtBytes(dlSizes) + " across " + downloadsStore().length + " item(s)"
+          : "Storage usage unknown in this browser";
+      }).catch(function () { estimateEl.textContent = "Storage usage unknown in this browser"; });
+    } else estimateEl.textContent = "Storage usage unknown in this browser";
+    var catRow = function (title, name, clearLabel, dangerNote) {
+      var info = h("div", { class: "tile-meta" }, "…");
+      cacheUsage(name).then(function (u) {
+        info.textContent = u.items + " item(s) ≈ " + fmtBytes(u.bytes);
+      });
+      var row = h("div", { class: "row-item" },
+        h("div", { class: "row-main" },
+          h("div", { class: "row-title" }, title),
+          info),
+        h("span", { class: "tile-meta" },
+          btn("Clear", "trash", {
+            class: "btn btn-ghost btn-small",
+            onclick: function () {
+              if (dangerNote && !confirm(dangerNote)) return;
+              clearCacheNamed(name, clearLabel);
+            },
+          })));
+      return row;
+    };
+    storageRows.append(
+      catRow(t("cat_stream", "Streaming cache (partial video ranges)"), VR_CACHE, "Streaming cache"),
+      catRow(t("cat_art", "Artwork cache (posters, stills)"), IMG_CACHE, "Artwork cache"),
+      catRow(t("cat_media", "Downloaded media copies (browser)"), MEDIA_CACHE, "Downloaded-media cache",
+        "This removes browser copies of finished downloads — they will re-download from the Library when played. Continue?"),
+    );
+    if (HAS_TAURI || window.NivaMpv) {
+      storageRows.append(h("p", { class: "muted small" },
+        t("native_storage_note", "Native downloads live in the app's offline folder; playback buffers are managed by the player engine.")));
+    }
+
+    // ---- v48: performance profile ----------------------------------------
+    var perfSelect = h("select", { "aria-label": t("perf_profile", "Performance profile") },
+      h("option", { value: "battery" }, t("perf_battery", "Battery Saver — no blur, minimal animation")),
+      h("option", { value: "balanced" }, t("perf_balanced", "Balanced (default)")),
+      h("option", { value: "quality" }, t("perf_quality", "Quality — full effects")));
+    perfSelect.value = localStorage.getItem("niva.perf") || "balanced";
+    perfSelect.addEventListener("change", function () {
+      localStorage.setItem("niva.perf", perfSelect.value);
+      document.documentElement.dataset.perf = perfSelect.value;
+      toast(t("perf_applied", "Performance profile applied"), "ok");
+    });
+    var perfCard = h("div", { class: "card", style: "margin-bottom:1rem" },
+      h("h2", null, t("perf_title", "Performance")),
+      h("div", { class: "field" }, h("label", null, t("perf_profile", "Performance profile")), perfSelect),
+      h("p", { class: "muted small" }, t("perf_help", "Battery Saver disables blur and expensive animation; playback quality is never reduced.")));
+
+    // ---- v48: network (native only — the web cannot configure proxies) ---
+    var networkCard = null;
+    if (HAS_TAURI && TAURI && TAURI.invoke) {
+      var proxyInput = h("input", { type: "text", placeholder: "http://user:pass@proxy:8080 or socks5://…", "aria-label": "Proxy URL" });
+      var tlsToggle = h("input", { type: "checkbox", id: "tls-toggle" });
+      var netStatus = h("p", { class: "muted small" }, "…");
+      var saveNet = btn("Save", "check", {
+        class: "btn btn-primary btn-small",
+        onclick: function () {
+          TAURI.invoke("niva_set_network", { proxy: proxyInput.value, allowInsecureTls: tlsToggle.checked })
+            .then(function () { toast("Network settings saved", "ok"); })
+            .catch(function (e) { toast(String(e.message || e), "error"); });
+        },
+      });
+      networkCard = h("div", { class: "card", style: "margin-bottom:1rem" },
+        h("h2", null, t("net_title", "Network")),
+        h("div", { class: "field" }, h("label", null, t("net_proxy", "Proxy (empty = system environment)")), proxyInput),
+        h("label", { class: "row-item checkline", for: "tls-toggle", style: "display:flex;align-items:center;gap:.5rem" }, tlsToggle, " ",
+          h("span", null, t("net_insecure", "Enable insecure connections"))),
+        h("p", { class: "muted small warn" }, t("net_insecure_help", "Off by default. On: this app will accept invalid/self-signed TLS certificates. Never enables plain HTTP; browsers can never bypass this check.")),
+        h("div", { style: "display:flex;gap:.5rem;align-items:center" }, saveNet),
+        netStatus);
+      TAURI.invoke("niva_network").then(function (n) {
+        proxyInput.value = n && n.proxy || "";
+        tlsToggle.checked = !!(n && n.allowInsecureTls);
+        netStatus.textContent = (n && n.proxy)
+          ? t("net_active_proxy", "Proxy configured — used by RPC, refresh, streaming fetches and downloads.")
+          : t("net_env_proxy", "No manual proxy — environment (ALL_PROXY / HTTPS_PROXY / HTTP_PROXY) is honored.");
+      }).catch(function () { netStatus.textContent = "Network settings unavailable"; });
+    }
+
+
+    // ---- v49: metadata providers + attribution ---------------------------
+    var creditsCard = h("div", { class: "card", style: "margin-bottom:1rem" },
+      h("h2", null, t("credits_title", "Credits & attribution")),
+      h("p", { class: "muted small" }, t("credits_tmdb", "Movie and series metadata is powered by TMDB (themoviedb.org) when a TMDB token is configured, with IMDb suggestion data and TVMaze episode data as secondary sources.")),
+      h("p", { class: "muted small" }, "This product uses the TMDB API but is not endorsed or certified by TMDB."),
+      h("p", { class: "muted small" }, t("credits_omdb", "Optional OMDb fallback (MPAA ratings, legacy fingerprints) stays available for deployments without a TMDB token.")),
+      h("p", { class: "muted small" }, h("a", { href: "https://www.themoviedb.org/documentation/api", target: "_blank", rel: "noopener" }, "TMDB API terms"), " · ", h("a", { href: "https://www.themoviedb.org/terms-of-use", target: "_blank", rel: "noopener" }, "TMDB terms of use")));
+
     content.replaceChildren(
       h("h1", null, t("settings")),
-      h("section", { class: "settings-grid" }, userCard, driveCard),
+      h("section", { class: "settings-grid" }, userCard, personalizeCard),
+      driveCard,
       adminCard || "",
+      h("h2", { class: "section-title" }, t("storage_title", "Storage & performance")),
+      h("section", { class: "settings-grid" }, storageCard, perfCard),
+      networkCard || "",
       aiCard(),
       keysCard(),
       cleanupCard(),
@@ -4871,6 +5728,8 @@
       h("section", { class: "settings-grid", style: "margin-top:1.5rem" }, integrationCard, playerCard),
       h("section", { class: "settings-grid", style: "margin-top:1rem" }, backupCard, sessionsCard),
       h("section", { class: "settings-grid", style: "margin-top:1rem" }, appearanceCard, advancedCard),
+      h("h2", { class: "section-title" }, t("credits_title", "Credits & attribution")),
+      creditsCard,
     );
 
     refreshProfileUI();
@@ -4929,6 +5788,7 @@
       case "downloads": renderDownloads(seq); break;
       case "jobs": renderJobs(); break;
       case "settings": renderSettings(); break;
+      case "onboarding": renderOnboarding(seq); break;
       case "admin": renderAdmin(seq); break;
       case "year": renderYear(seq); break;
       case "u": renderPublicProfile(r.parts[1] || "", seq); break;
@@ -4980,8 +5840,29 @@
 
   // ------------------------------------------------------------------ boot
 
+  // v48: keep the service worker's streaming-cache view of the setting in
+  // sync (boot + every change). The ?sc=0 URL flag on stream sources stays
+  // the authoritative per-request opt-out; this message additionally lets
+  // the worker wipe the range cache when the user turns the feature off.
+  function streamCacheMaxBytes() {
+    var mb = Number(localStorage.getItem("niva.streamcache.max")) || 512;
+    return Math.max(64, mb) * 1024 * 1024;
+  }
+  function syncStreamCacheSetting(swReg) {
+    try {
+      var enabled = localStorage.getItem("niva.streamcache") !== "0";
+      var target = (swReg && (swReg.active || swReg.waiting || swReg.installing)) ||
+        (navigator.serviceWorker && navigator.serviceWorker.controller);
+      if (target && target.postMessage) {
+        target.postMessage({ type: "niva:streamcache", enabled: enabled, maxBytes: streamCacheMaxBytes() });
+      }
+    } catch (e) { /* SW optional */ }
+  }
+
   async function boot() {
     applyTheme(localStorage.getItem(THEME_KEY) || "midnight");
+    // v48: performance profile applies from the first paint.
+    document.documentElement.dataset.perf = localStorage.getItem("niva.perf") || "balanced";
     app.replaceChildren(h("div", { class: "splash" }, "Loading Niva…"));
     // Native shell: without a backend address there is nothing to load —
     // connect.html (kept next to index.html in the mobile bundle) collects
@@ -5018,7 +5899,14 @@
     maybeShowInstallChip();
     // Service workers do not exist inside the Tauri webview — skip.
     if (!HAS_TAURI && "serviceWorker" in navigator) {
-      navigator.serviceWorker.register("/sw.js").catch(function () { /* SW optional */ });
+      navigator.serviceWorker.register("/sw.js").then(function (reg) {
+        syncStreamCacheSetting(reg);
+        if (navigator.serviceWorker.addEventListener) {
+          navigator.serviceWorker.addEventListener("controllerchange", function () {
+            syncStreamCacheSetting(reg);
+          });
+        }
+      }).catch(function () { /* SW optional */ });
     }
   }
 
@@ -5049,6 +5937,7 @@
     connectJobsWs: connectJobsWs,
     closeJobsWs: closeJobsWs,
     startPwaDownload: startPwaDownload,
+    savePositionKeepalive: savePositionKeepalive,
     downloadsStore: downloadsStore,
     registerView: function (name, fn) { views[name] = fn; },
     applySubtitleStyle: applySubtitleStyle,

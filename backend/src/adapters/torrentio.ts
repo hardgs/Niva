@@ -81,7 +81,12 @@ export function parseTorrentioStreams(streams: TorrentioStream[]): NormalizedRes
 export const torrentioAdapter: SourceAdapter = {
   name: "torrentio",
   async search(query, opts: SearchOpts = {}): Promise<NormalizedResult[]> {
-    const imdb = /tt\d{7,}/i.exec(query)?.[0];
+    // v48: SearchTitles ships a RESOLVED imdb id in opts.imdbId (the merged
+    // title knows it long before free text would contain one). The old code
+    // scanned only the raw query string, so torrentio — one of the richest
+    // sources — silently returned [] on almost every real search (live probe
+    // 2026-12-23: 0 results in 1 ms). opts first, query scan as fallback.
+    const imdb = opts.imdbId || /tt\d{7,}/i.exec(query)?.[0] || "";
     if (!imdb) return []; // Torrentio is IMDb-only — skip, don't guess
     // Series mode needs BOTH numbers (tt:s:e); otherwise the movie endpoint
     // also answers for TV ids.

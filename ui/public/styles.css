@@ -1293,3 +1293,126 @@ h1 { letter-spacing: -.025em; } h2 { font-size: 1.05rem; font-weight: 650; lette
 @media (max-width:1023.98px){.main-col{padding-bottom:14px}}
 html.mpv-on, html.mpv-on body { background:transparent !important; }
 html.mpv-on #app { display:none; }
+
+/* ---- v48: player stats overlay + scaling flash --------------------------- */
+.yt-stats { position: absolute; left: 10px; top: 10px; z-index: 12; display: none; margin: 0; padding: 8px 10px;
+  border-radius: 8px; background: rgba(0,0,0,.75); color: #d8e2ff; font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace;
+  white-space: pre-wrap; pointer-events: none; max-width: min(320px, 80%); }
+.yt-stats.on { display: block; }
+.yt-flash { position: absolute; left: 50%; top: 18%; transform: translateX(-50%); z-index: 12; padding: 6px 14px;
+  border-radius: 999px; background: rgba(0,0,0,.78); color: #fff; font-weight: 600; opacity: 0; transition: opacity .25s;
+  pointer-events: none; }
+.yt-flash.on { opacity: 1; }
+
+/* ---- v48: performance profiles (Settings → Performance) -------------------
+   Battery Saver kills the expensive paint work (backdrop blur, long
+   transitions, heavy shadows) without touching playback quality — hardware
+   decoding is unaffected. Quality keeps everything. Balanced (default) is
+   the shipped look. Reduced-motion preferences still win everywhere. */
+html[data-perf="battery"] *,
+html[data-perf="battery"] *::before,
+html[data-perf="battery"] *::after {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  transition-duration: .01ms !important;
+  animation-duration: .01ms !important;
+  animation-iteration-count: 1 !important;
+  box-shadow: none !important;
+  text-shadow: none !important;
+}
+html[data-perf="battery"] .row-scroll .tile:hover,
+html[data-perf="battery"] .row-scroll .tile:focus-within { transform: none; }
+html[data-perf="battery"] .hero-glow, html[data-perf="battery"] .brand-mark { filter: none !important; }
+html[data-perf="quality"] .tile, html[data-perf="quality"] .tile img { image-rendering: auto; }
+/* v48: inline warning text (network card TLS notice) */
+.small.warn { color: #fbbf24; }
+
+/* ============================================================================
+   v49 — first-time personalization (onboarding)
+   Layers on the existing tokens only: no new colors, no new radii.
+   ============================================================================ */
+.onb-progress {
+  display: flex;
+  gap: .4rem;
+  flex-wrap: wrap;
+  margin: .8rem 0 1.2rem;
+}
+.onb-step {
+  font-size: .82rem;
+  color: var(--muted);
+  padding: .28rem .7rem;
+  border-radius: 999px;
+  border: 1px solid var(--line-soft);
+  transition: background var(--t-fast) var(--ease), color var(--t-fast) var(--ease);
+}
+.onb-step.now {
+  color: var(--bg);
+  background: var(--accent);
+  border-color: var(--accent);
+  font-weight: 600;
+}
+.onb-step.done {
+  color: var(--ok);
+  border-color: var(--ok);
+}
+.onb-chipgrid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .5rem;
+  margin-top: .6rem;
+}
+.onb-chip {
+  cursor: pointer;
+  transition: background var(--t-fast) var(--ease), border-color var(--t-fast) var(--ease), transform var(--t-fast) var(--ease);
+}
+.onb-chip:hover { transform: translateY(-1px); }
+.onb-chip.on {
+  background: var(--accent);
+  color: var(--bg);
+  border-color: var(--accent);
+  font-weight: 600;
+}
+.onb-question { margin: 1.1rem 0; }
+.onb-question h3 { margin: 0 0 .3rem; }
+.onb-hero h2 {
+  font-size: var(--fs-h2);
+  margin-top: 0;
+}
+.onb-posters { align-items: stretch; }
+.onb-poster { min-width: 168px; max-width: 190px; }
+.onb-art {
+  aspect-ratio: 2 / 3;
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+  background: var(--panel-2);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin-bottom: .5rem;
+}
+.onb-art img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.onb-fallback {
+  color: var(--faint);
+  font-size: 1.5rem;
+  font-weight: 700;
+  letter-spacing: .05em;
+}
+.onb-actions { flex-wrap: wrap; gap: .25rem; }
+.onb-actions .btn { padding-inline: .5rem; }
+button.onb-on {
+  background: var(--accent);
+  color: var(--bg);
+  border-color: var(--accent);
+}
+/* slim home invite — dismissible, never blocks the shelves */
+.onb-invite {
+  display: flex;
+  align-items: center;
+  gap: .75rem;
+  flex-wrap: wrap;
+  margin-top: 1.25rem;
+  padding: .8rem 1rem;
+}
+@media (prefers-reduced-motion: reduce) {
+  .onb-chip, .onb-step, .onb-invite { transition: none; }
+}

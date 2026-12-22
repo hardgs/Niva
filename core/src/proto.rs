@@ -165,11 +165,17 @@ impl<'a> Reader<'a> {
 
     fn slice(&mut self) -> Result<&'a [u8], String> {
         let n = self.varint()? as usize;
-        if self.pos + n > self.buf.len() {
-            return Err("truncated field".into());
-        }
-        let out = &self.buf[self.pos..self.pos + n];
-        self.pos += n;
+        // v47: checked arithmetic — a hostile/buggy server can encode a length
+        // that overflows `pos + n` on 64-bit (n close to usize::MAX), which
+        // made the old comparison pass and the slice panic on the client
+        // thread. checked_add catches the overflow and reports truncation.
+        let end = self
+            .pos
+            .checked_add(n)
+            .filter(|end| *end <= self.buf.len())
+            .ok_or("truncated field")?;
+        let out = &self.buf[self.pos..end];
+        self.pos = end;
         Ok(out)
     }
 
@@ -180,25 +186,31 @@ impl<'a> Reader<'a> {
                 Ok(())
             }
             1 => {
-                if self.pos + 8 > self.buf.len() {
-                    return Err("truncated 64-bit".into());
-                }
-                self.pos += 8;
+                let end = self
+                    .pos
+                    .checked_add(8)
+                    .filter(|end| *end <= self.buf.len())
+                    .ok_or("truncated 64-bit")?;
+                self.pos = end;
                 Ok(())
             }
             2 => {
                 let n = self.varint()? as usize;
-                if self.pos + n > self.buf.len() {
-                    return Err("truncated field".into());
-                }
-                self.pos += n;
+                let end = self
+                    .pos
+                    .checked_add(n)
+                    .filter(|end| *end <= self.buf.len())
+                    .ok_or("truncated field")?;
+                self.pos = end;
                 Ok(())
             }
             5 => {
-                if self.pos + 4 > self.buf.len() {
-                    return Err("truncated 32-bit".into());
-                }
-                self.pos += 4;
+                let end = self
+                    .pos
+                    .checked_add(4)
+                    .filter(|end| *end <= self.buf.len())
+                    .ok_or("truncated 32-bit")?;
+                self.pos = end;
                 Ok(())
             }
             other => Err(format!("unsupported wire type {other}")),

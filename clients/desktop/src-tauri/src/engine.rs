@@ -1,5 +1,17 @@
 //! libmpv as the video engine; the web UI is the player interface.
 //! Windows draws inside the (transparent) app window, elsewhere in mpv's own.
+//!
+//! v47 fixes:
+//!   - `mpv_open` no longer holds the global PLAYER mutex across the whole
+//!     create+initialize+loadfile sequence — every concurrent `mpv_state`
+//!     poll used to block a tokio worker (or error "closed") for the whole
+//!     open. The player is built unlocked and swapped in at the end.
+//!   - `mpv_stop` destroys mpv inside `spawn_blocking` — mpv_terminate_destroy
+//!     is a slow synchronous teardown and must not run on the async runtime.
+//!   - NEW `mpv_window_fullscreen`: a real fullscreen toggle for the embedded
+//!     (Windows) renderer — the webview's element-fullscreen cannot resize
+//!     the OS window, and the native overlay had no fullscreen control at all.
+
 use std::ffi::{c_char, c_int, c_void, CStr, CString};
 use std::sync::Mutex;
 
@@ -47,8 +59,7 @@ impl Drop for Player {
 // The commands are async so mpv never blocks the window's own thread.
 #[tauri::command]
 pub async fn mpv_open(window: tauri::WebviewWindow, url: String, sub: String, start: f64) -> Result<bool, String> {
-    let mut slot = PLAYER.lock().map_err(|e| e.to_string())?;
-    *slot = None;
+    // Build EVERYTHING without the global lock held, then swap in.
     let names: &[&str] = if cfg!(windows) { &["libmpv-2.dll"] } else if cfg!(target_os = "macos") { &["libmpv.2.dylib"] } else { &["libmpv.so.2", "libmpv.so.1"] };
     let lib = names.iter().find_map(|n| unsafe { libloading::Library::new(n) }.ok()).ok_or("libmpv not found")?;
     let handle = unsafe {
@@ -81,28 +92,62 @@ pub async fn mpv_open(window: tauri::WebviewWindow, url: String, sub: String, st
         if init(handle as _) < 0 { return Err("mpv_initialize failed".into()); }
     }
     player.command(&["loadfile".into(), url])?;
+
+    // Swap in atomically: any poll between drop and store simply sees "closed"
+    // (the UI polls every 500 ms and ignores one miss) instead of blocking.
+    let mut slot = PLAYER.lock().map_err(|e| e.to_string())?;
     *slot = Some(player);
     Ok(embedded)
 }
 
 #[tauri::command]
 pub async fn mpv_cmd(args: Vec<String>) -> Result<(), String> {
-    match PLAYER.lock().map_err(|e| e.to_string())?.as_ref() {
-        Some(p) => p.command(&args),
-        None => Ok(()),
-    }
+    // Heavy command strings are still cheap, but the lock is short and never
+    // spans a blocking mpv wait.
+    tauri::async_runtime::spawn_blocking(move || {
+        match PLAYER.lock().map_err(|e| e.to_string())?.as_ref() {
+            Some(p) => p.command(&args),
+            None => Ok(()),
+        }
+    })
+    .await
+    .map_err(|e| format!("task join: {e}"))?
 }
 
 #[tauri::command]
 pub async fn mpv_state() -> Result<(f64, f64, bool), String> {
-    let slot = PLAYER.lock().map_err(|e| e.to_string())?;
-    let p = slot.as_ref().ok_or("closed")?;
-    let number = |k: &str| p.get(k).parse::<f64>().unwrap_or(0.0);
-    Ok((number("time-pos"), number("duration"), p.get("pause") == "yes"))
+    tauri::async_runtime::spawn_blocking(move || {
+        let slot = PLAYER.lock().map_err(|e| e.to_string())?;
+        let p = slot.as_ref().ok_or("closed")?;
+        let number = |k: &str| p.get(k).parse::<f64>().unwrap_or(0.0);
+        Ok((number("time-pos"), number("duration"), p.get("pause") == "yes"))
+    })
+    .await
+    .map_err(|e| format!("task join: {e}"))?
 }
 
 #[tauri::command]
 pub async fn mpv_stop() -> Result<(), String> {
-    *PLAYER.lock().map_err(|e| e.to_string())? = None;
+    // Drop under the lock, destroy OFF the async runtime (Drop calls
+    // mpv_terminate_destroy — a slow synchronous teardown).
+    let stale = {
+        let mut slot = PLAYER.lock().map_err(|e| e.to_string())?;
+        slot.take()
+    };
+    if stale.is_some() {
+        tauri::async_runtime::spawn_blocking(move || drop(stale))
+            .await
+            .map_err(|e| format!("task join: {e}"))?;
+    }
     Ok(())
+}
+
+/// Toggle the OS window fullscreen (embedded renderer + native overlay).
+/// Element-fullscreen inside the webview cannot resize the actual window, so
+/// the fullscreen button in the libmpv overlay calls this instead.
+#[tauri::command]
+pub async fn mpv_window_fullscreen(window: tauri::WebviewWindow) -> Result<bool, String> {
+    let fs = window.is_fullscreen().map_err(|e| e.to_string())?;
+    window.set_fullscreen(!fs).map_err(|e| e.to_string())?;
+    Ok(!fs)
 }

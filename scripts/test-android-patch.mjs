@@ -71,7 +71,8 @@ assert(!/^import\s+app\.tauri/m.test(main), "MainActivity.kt has NO `import app.
 assert(/^package app\.niva\.mobile$/m.test(main), "MainActivity.kt keeps the app package");
 assert(/class MainActivity : TauriActivity\(\)/.test(main), "MainActivity extends same-package TauriActivity");
 assert(/override fun onWebViewCreate/.test(main), "MainActivity installs the NivaAndroid bridge in onWebViewCreate");
-assert(/addJavascriptInterface\(MpvEngine\(this, webView\), "NivaMpv"\)/.test(main), "NivaMpv interface registered");
+assert(/addJavascriptInterface\(\w+, "NivaMpv"\)/.test(main), "NivaMpv interface registered");
+assert(/override fun onDestroy/.test(main), "onDestroy releases the player (v47 lifecycle fix)");
 assert(!/MainActivity\.tauri2-12/.test(out), "no legacy-variant logic left");
 assert(readFileSync(new URL("MpvEngine.kt", pkgDir), "utf8").length > 0, "MpvEngine.kt copied");
 

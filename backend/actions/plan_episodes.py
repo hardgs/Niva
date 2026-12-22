@@ -5,8 +5,15 @@ import glob, json, os, re, subprocess
 p = json.loads(os.environ["P"])
 eps = []
 if (p.get("source") or "torrent") == "torrent" and not p.get("fileIndex"):
+    # v47: the metadata round trip uses the same fast flags as the download
+    # step (--disable-ipv6: GitHub runners often lack usable IPv6 and tracker
+    # connects hung until the 600 s --stop ceiling for a metadata fetch that
+    # resolves in seconds).
     subprocess.run(["aria2c", "--dir=meta", "--bt-metadata-only=true", "--bt-save-metadata=true",
-                    "--follow-torrent=false", "--bt-stop-timeout=300", "--stop=600", p["magnet"]], check=False)
+                    "--follow-torrent=false", "--bt-stop-timeout=240", "--stop=600",
+                    "--disable-ipv6=true", "--bt-enable-lpd=true",
+                    "--connect-timeout=15", "--max-tries=5", "--retry-wait=8",
+                    p["magnet"]], check=False)
     for t in glob.glob("meta/*.torrent"):
         out = subprocess.run(["aria2c", "--show-files", t], capture_output=True, text=True).stdout
         for idx, path in re.findall(r"^\s*(\d+)\|(.+)$", out, re.M):

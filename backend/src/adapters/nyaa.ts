@@ -73,7 +73,10 @@ export function parseNyaaSize(size: string): number {
 export const nyaaAdapter: SourceAdapter = {
   name: "nyaa",
   async search(query, _opts: SearchOpts = {}): Promise<NormalizedResult[]> {
-    const url = `https://nyaa.si/?page=rss&q=${encodeURIComponent(query)}&c=0_0&f=0`;
+    // s=seeders&o=desc — sort the feed by seeders (nyaa native params,
+    // verified live 2026-12-23) so the strongest swarm lands in the first
+    // rows that survive merge + episode filtering.
+    const url = `https://nyaa.si/?page=rss&q=${encodeURIComponent(query)}&c=0_0&f=0&s=seeders&o=desc`;
     const xml = await safeFetchText(url, 10_000);
     return xml ? parseNyaaRss(xml) : [];
   },

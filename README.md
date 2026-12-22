@@ -2,8 +2,29 @@
 
 **Your personal IMDb + streaming service — discover titles, grab the best release with AI subtitles, watch anywhere.**
 
-> **2026-12-21 — v6 wired into code.** Niva is *not* a "Google Drive watcher".
-> Google Drive is only the storage. The product is an **IMDb-like catalog backed by
+> **2026-12-23 — v49 applied (recommendation intelligence).** **TMDB is now
+> the primary metadata provider** (Worker secret
+> `TMDB_API_READ_ACCESS_TOKEN`; OMDb demoted to an optional fallback),
+> **recommendations got a real engine**: per-profile taste vectors with
+> time-decay, weighted multi-dimension scoring, MMR diversity re-ranking and
+> data-derived explanations — plus a **first-time personalization wizard**
+> (`#/onboarding`, optional, per-profile, resumable) and **honest home
+> shelves** ("Recommended for you" only when it is actually personalized).
+> The storage architecture is now **real-Cloudflare**: an actual Workers KV
+> namespace (two-tier with D1, auto-provisioned, optional), Cache API for
+> public GETs, background TMDB enrichment jobs, and an admin diagnostics
+> report (`/api/ops/diagnostics`). See CHANGELOG v49 and VERIFY v49.
+>
+> **2026-12-22 — v48 applied (product-spec pass).** Range-aware **cache
+> while streaming** (bounded byte-range cache behind a real on/off setting),
+> a **first-class Storage manager** (per-category sizes, scoped clear
+> buttons), **native proxy + insecure-TLS settings** (default OFF, one
+> shared network rules engine for RPC *and* downloads), **performance
+> profiles** (Battery Saver / Balanced / Quality), and the three primary
+> sections — **Discover · Library · Downloads** — now lead the navigation.
+> See CHANGELOG v48 for what exactly changed and VERIFY v48 for the checks
+> that ran.
+> Niva is *not* a "Google Drive watcher". Google Drive is only the storage. The product is an **IMDb-like catalog backed by
 > many metadata APIs**, a **Netflix-style home full of discovery shelves**, a
 > **smart torrent search that ranks the best file (file size matters)**, a
 > **download → transcribe → AI-translate → Drive pipeline with AI subtitles**, and
@@ -21,26 +42,45 @@ Niva is a monorepo with one backend (a Cloudflare Worker: catalog, auth, RPC,
 streaming, job orchestration) and **three independent clients**:
 
 1. **The catalog (our IMDb-like DB)** — every title lives in D1 (`titles`, with
-   aliases, ratings, fingerprints, chapters, releases) and is enriched by many
-   APIs: IMDb Suggestion (canonical tt ids + posters), OMDb (MPAA, genres,
-   cast, runtime), IMDb Parents Guide + Screenwise (age safety), SkipDB/IntroDB
-   (intro/recap/outro segments), Simkl + Trakt (air dates, history sync),
-   dictionaryapi.dev/Wiktionary (language learning).
-2. **Discovery** — the home screen is built like Netflix: a featured hero plus
-   shelves (Continue Watching, Watch Next, Recommended, Recently added, Popular,
-   Recently watched, Family collection, Favorites, Watchlist, Coming soon,
-   New this week, Finish tonight) fed by `ListHomeRows`, `/api/discover` mood
-   buckets, and your imports (Trakt, Letterboxd).
+   aliases, ratings, fingerprints, TMDB ids, real keywords, chapters, releases)
+   and is enriched by many APIs: **TMDB (PRIMARY — details, genres, real
+   keywords, credits, certification, discovery, images via its CDN; v49)**,
+   IMDb Suggestion (canonical tt ids + posters), TVMaze (episodes), OMDb
+   (optional fallback: MPAA + legacy fingerprints), Screenwise (age safety),
+   SkipDB/IntroDB (intro/recap/outro segments), Simkl + Trakt (air dates,
+   history sync), dictionaryapi.dev/Wiktionary (language learning).
+2. **Discovery + real recommendations (v49)** — the home screen is built like
+   Netflix: a featured hero plus shelves (Continue Watching, Watch Next,
+   Recommended for you, Recently added, Popular, Recently watched, Family
+   collection, Favorites, Watchlist, Coming soon, New this week, Finish
+   tonight). "Recommended for you" is genuinely personalized: a per-profile
+   taste vector (ratings, completions, watchlist, favorites, abandoned starts,
+   onboarding answers — time-decayed) scores every title's TMDB-stable
+   fingerprint, an MMR re-ranker keeps the shelf diverse, and every tile
+   carries a data-derived explanation ("Because you enjoy horror titles").
+   The optional **first-run wizard** (`#/onboarding`) seeds the taste profile
+   in about a minute; Settings can re-run or reset it per profile at any
+   time. `/api/discover` mood buckets and Decide-for-Me flow through the same
+   engine. **Coming worldwide** and **Anime coming** are keyless and always
+   on: TVMaze schedules across US/GB/JP/KR markets plus the AniList airing
+   schedule — every simulcast episode with a second-accurate live countdown.
 3. **Smart acquisition** — search scans 18 indexers at once (Knaben, YTS,
    TorrentGalaxy, 1337x, nyaa, Internet Archive, EZTV, The Pirate Bay,
    Torlock, The Black Hole Bay, Torrentio, … optional Usenet), merges and
    dedupes everything, and **ranks candidates by a score that weights file
    size, codec and seeders**: `0.40·HEVC + 0.25·1080p + 0.20·seeders +
-   0.15·size ≤ 8 GiB` (+ source-confirmation bonus, top 25). **Click an
-   episode and you get only that episode** — the v14 smart filter parses
-   every release name (SxxEyy, 1x05, season packs, anime absolute
-   numbering, daily-show dates) and separates season packs that contain it
-   into their own shelf. You pick the release you want.
+   0.15·size ≤ 8 GiB` (+ source-confirmation bonus, top 25). Every adapter is
+   live-verified by `NIVA_LIVE=1 npx vitest run
+   tests/indexers.live.test.ts`. **Click an episode and you get only that
+   episode** — the smart filter parses every release name (SxxEyy, 1x05,
+   season packs, anime absolute numbering incl. the SubsPlease `- 05
+   (1080p)` / `[Show][05]` / `第05話` forms, hybrid `S2 - 10`, range batches
+   `- 29-38`, daily-show dates) the way Sonarr does, separates season packs
+   that contain it into their own shelf, and — for a popular airing anime —
+   opens the pack's REAL metainfo and pins the exact inner file (file index
+   for aria2c `--select-file`). S02+ anime clicks resolve their flat absolute
+   episode number server-side (TVMaze season lengths, cached 30 days).
+   You pick the release you want.
 4. **The pipeline** — with one click (and an optional **AI subtitle** toggle):
    download the file → transcribe the audio (Groq Whisper, 10-minute chunks) →
    agentic AI translation (the LLM **never sees timestamps**) → upload to
@@ -93,9 +133,9 @@ streaming, job orchestration) and **three independent clients**:
 
 | Path | What it is |
 | --- | --- |
-| `proto/niva/v1/niva.proto` | API contract: 52 unary RPCs + `WatchJob` (delivered over `/ws/jobs`) |
+| `proto/niva/v1/niva.proto` | API contract: 56 unary RPCs + `WatchJob` (delivered over `/ws/jobs`) |
 | `backend/src/` | Worker: auth (password-first), protobuf + Connect-JSON RPC, D1 catalog, discovery, smart search (18 indexers + the episode pattern engine), streaming, JobHub WebSocket hub, per-account API keys |
-| `backend/migrations/` | D1 schema — 0001–0010 (users, profiles, favorites, watch_history, jobs, refresh_tokens, titles, kv, drive_files + UPDATE tables + user_passwords/user_secrets) |
+| `backend/migrations/` | D1 schema — 0001–0014 (users, profiles, favorites, watch_history, jobs, refresh_tokens, titles, kv, drive_files + UPDATE tables + user_passwords/user_secrets + taste profiles, onboarding, rec snapshots, TMDB columns) |
 | `backend/actions/` | Runner helpers: HMAC callbacks + subtitle pipeline (Groq ASR → agentic translation) + Drive uploads + per-job user-key fetch |
 | `ui/public/` | Official website + web client — vanilla JS PWA, zero dependencies, no build step |
 | `core/` | Rust `niva-core`: Connect client, multi-connection downloader, SQLite cache index, LWW sync, subtitle parser, release scoring, stream tokens, vocab trainer |
@@ -166,13 +206,13 @@ cd backend && cp .dev.vars.example .dev.vars   # fill in for local dev
 npm run dev                                    # wrangler dev (local D1 simulation)
 
 npm run typecheck                              # tsc --noEmit (backend + tests)
-npm test                                       # backend unit tests (vitest, 156)
+npm test                                       # backend unit tests (vitest, 247)
 cargo test --manifest-path core/Cargo.toml     # niva-core Rust tests
 cargo build --manifest-path clients/desktop/src-tauri/Cargo.toml   # desktop shell
 gradle assembleDebug -p clients/mobile         # Android debug APK (needs SDK 34)
 python3 backend/actions/test_subtitle_pipeline.py   # pipeline tests (9)
 python3 backend/actions/test_niva_drive.py          # Drive runner tests (4)
-npm run budget                                 # static payload gate (66.8 / 120 KB)
+npm run budget                                 # static payload gate (126.5 / 128 KB)
 npm run a11y                                   # axe-core gate (dev server, zero critical/serious)
 npm run cache-audit                            # getOrFetch coverage gate
 node scripts/visual-check.mjs                  # 18-route render check (needs the stub server)
@@ -187,7 +227,10 @@ only automatic workflow is the tagged release; the deploy is a manual button.
 - **Tagged versions only** (`release.yml`): `git tag v0.1.0 && git push
   --tags` compiles everything and publishes one GitHub Release with the
   worker bundle, website, API contract, desktop installers for all three
-  OSes and the Android APK.
+  OSes and the Android APKs — v47 ships **per-ABI APKs only**
+  (`niva-<tag>-arm64.apk` + `niva-<tag>-arm.apk`, each signed; no universal
+  APK). The three export jobs run in parallel with Gradle caching, so
+  releases are dramatically faster.
 - **Manual deploy** (`deploy.yml`, `workflow_dispatch` only): press **Run
   workflow** on `main` in the Actions tab to provision D1, migrate, deploy
   the Worker and sync secrets. Only repository secret required:

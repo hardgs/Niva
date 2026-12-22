@@ -1,10 +1,10 @@
 #!/usr/bin/env node
 // Idempotent Cloudflare provisioning for CI deploys.
 //
-// Creates the D1 database (niva-db) if it does not
-// exist yet and writes the D1 id into backend/wrangler.jsonc. Authentication
-// is handled entirely by wrangler: set CLOUDFLARE_API_TOKEN and (optionally)
-// CLOUDFLARE_ACCOUNT_ID — nothing else to configure.
+// Creates the D1 database (niva-db) and the Workers KV namespace (KV) if they
+// do not exist yet and writes their ids into backend/wrangler.jsonc.
+// Authentication is handled entirely by wrangler: set CLOUDFLARE_API_TOKEN and
+// (optionally) CLOUDFLARE_ACCOUNT_ID — nothing else to configure.
 //
 // Zero dependencies — shells out to the wrangler already installed by npm ci.
 
@@ -66,6 +66,48 @@ if (/REPLACE_WITH_D1_ID/.test(cfg)) {
   console.log(`backend/wrangler.jsonc: database_id = ${d1Id}`);
 } else {
   console.log("backend/wrangler.jsonc already has a database id");
+}
+
+// ---------------------------------------------------------------- KV (v49) --
+// The real Workers KV namespace behind the two-tier cache. FREE-PLAN SAFE:
+// the namespace is free, reads 100k/day free, writes 1k/day free — lib/kv.ts
+// treats it as best-effort on top of D1, so an exhausted quota degrades,
+// never fails.
+let kvId = "";
+try {
+  const list = JSON.parse(wrangler(["kv", "namespace", "list", "--json"]));
+  const ns = (Array.isArray(list) ? list : []).find((n) => n.title === "niva-KV" || n.title?.endsWith(":KV"));
+  kvId = ns?.id ?? "";
+  if (kvId) console.log("found existing KV namespace niva-KV");
+} catch {
+  /* list failed — fall through to create */
+}
+if (!kvId) {
+  console.log("creating KV namespace niva-KV …");
+  const out = wrangler(["kv", "namespace", "create", "KV"], { allowFail: true });
+  kvId = (out.match(UUID_RE) || [])[0] ?? "";
+  if (!kvId) {
+    try {
+      const list = JSON.parse(wrangler(["kv", "namespace", "list", "--json"], { allowFail: true }));
+      const ns = (Array.isArray(list) ? list : []).find((n) => n.title === "niva-KV" || n.title?.endsWith(":KV"));
+      kvId = ns?.id ?? "";
+    } catch {
+      /* give up below */
+    }
+  }
+}
+if (!kvId) {
+  // KV is OPTIONAL: Niva runs fully on the D1 kv table without it. Warn and
+  // keep the placeholder so the operator can fill it later by hand.
+  console.log("warn: could not provision the KV namespace — continuing on the D1 kv table (Niva remains fully functional)");
+} else {
+  const cfg2 = readFileSync(WRANGLER_JSONC, "utf8");
+  if (/REPLACE_WITH_KV_ID/.test(cfg2)) {
+    writeFileSync(WRANGLER_JSONC, cfg2.replace("REPLACE_WITH_KV_ID", kvId));
+    console.log(`backend/wrangler.jsonc: kv id = ${kvId}`);
+  } else {
+    console.log("backend/wrangler.jsonc already has a kv namespace id");
+  }
 }
 
 console.log("provision done");

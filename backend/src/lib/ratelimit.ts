@@ -24,6 +24,13 @@ export const RATE_RULES: Record<string, RateRule> = {
   "report": { limit: 5, windowSeconds: 86400 },
   "/api/transcript-search": { limit: 120, windowSeconds: 3600 },
   "/api/dict/lookup": { limit: 300, windowSeconds: 3600 },
+  // v47: the 18-indexer search fan-out and profile switching both got caps.
+  // Search: 60 distinct queries / 10 min per account is far above any human
+  // typing rhythm but stops query enumeration (IP bans, subrequest ceiling).
+  "SearchTitles": { limit: 60, windowSeconds: 600 },
+  // PIN check: 4-digit PINs are ~10k guesses — PBKDF2 is slow but not slow
+  // enough for an unthrottled endpoint. 10 attempts / 10 min.
+  "SwitchProfile": { limit: 10, windowSeconds: 600 },
 };
 
 function windowStart(nowMs: number, windowSeconds: number): number {

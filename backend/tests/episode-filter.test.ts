@@ -204,12 +204,92 @@ describe("splitQueryEpisode (plain search boxes)", () => {
   it("splits 1x05 tokens", () => {
     expect(splitQueryEpisode("Show 2x05")).toMatchObject({ title: "Show", season: 2, episode: 5 });
   });
+  it("splits the v48 hybrid S2 - 10 form", () => {
+    expect(splitQueryEpisode("Frieren S2 - 10")).toMatchObject({ title: "Frieren", season: 2, episode: 10 });
+    expect(splitQueryEpisode("Show.S01.10")).toMatchObject({ season: 1, episode: 10 });
+  });
   it("splits trailing Sxx only", () => {
     expect(splitQueryEpisode("the expanse S01")).toMatchObject({ title: "the expanse", season: 1, episode: null });
   });
   it("leaves plain titles alone", () => {
     expect(splitQueryEpisode("the matrix")).toMatchObject({ title: "the matrix", season: null, episode: null });
     expect(splitQueryEpisode("S.W.A.T 2017")).toMatchObject({ season: null });
+    expect(splitQueryEpisode("Show S01 2024")).toMatchObject({ title: "Show S01 2024", season: null, episode: null });
+  });
+});
+
+// v48 — anime/v48 patterns validated against LIVE nyaa + knaben rows
+// (2026-12-23 probes). These forms used to vanish in episode mode: the old
+// absolute lookahead only allowed `[`/`]`/end, so "- 05 (1080p)" — the single
+// most common SubsPlease shape — parsed as kind "none" and every nyaa row was
+// silently dropped by the episode filter (live-repro: Frieren S01E05 → 12
+// nyaa rows merged, 0 exact matches surfaced).
+describe("v48 anime patterns (live-verified fixtures)", () => {
+  it("parses the SubsPlease paren-quality form", () => {
+    expect(parseReleaseEpisode("[SubsPlease] Sousou no Frieren - 05 (1080p) [HEVC x265]"))
+      .toMatchObject({ kind: "absolute", absolute: 5 });
+    expect(parseReleaseEpisode("[Erai-raws] Show - 05 (1080p) [Multiple Subtitle]"))
+      .toMatchObject({ kind: "absolute", absolute: 5 });
+  });
+  it("parses versioned + paren forms", () => {
+    expect(parseReleaseEpisode("[SubsPlease] Sousou no Frieren - 05v2 (1080p)"))
+      .toMatchObject({ kind: "absolute", absolute: 5 });
+    expect(parseReleaseEpisode("[Group] Show 12 (1080p)"))
+      .toMatchObject({ kind: "absolute", absolute: 12 });
+  });
+  it("parses the CJK bracket-bracket form (Chinese fansub groups)", () => {
+    expect(parseReleaseEpisode("[喵萌奶茶屋][葬送的芙莉蓮 / Sousou no Frieren][05][1080p][繁日雙語]"))
+      .toMatchObject({ kind: "absolute", absolute: 5 });
+  });
+  it("parses CJK 第話 episode tokens", () => {
+    expect(parseReleaseEpisode("[Group] Show 第05話 [1080p]"))
+      .toMatchObject({ kind: "absolute", absolute: 5 });
+    expect(parseReleaseEpisode("Show 第12话 1080p"))
+      .toMatchObject({ kind: "absolute", absolute: 12 });
+  });
+  it("parses absolute RANGE batches (nyaa batch form)", () => {
+    expect(parseReleaseEpisode("【喵萌奶茶屋】★01月新番★[葬送的芙莉蓮 / Sousou no Frieren][29-38][BDRip][1080p][繁日雙語]"))
+      .toMatchObject({ kind: "absolute", absolute: 29, absoluteEnd: 38 });
+    expect(parseReleaseEpisode("Show - 29-38 [BDRip]"))
+      .toMatchObject({ kind: "absolute", absolute: 29, absoluteEnd: 38 });
+    expect(parseReleaseEpisode("Movie - 2020-2024 1080p").kind).not.toBe("absolute"); // year-like range
+  });
+  it("parses the hybrid season+absolute form (live knaben row)", () => {
+    expect(parseReleaseEpisode("[SubsPlease] Sousou no Frieren S2 - 10 (1080p)"))
+      .toMatchObject({ kind: "episode", season: 2, episode: 10 });
+    expect(parseReleaseEpisode("Show.S02.10.1080p.WEB-DL"))
+      .toMatchObject({ kind: "episode", season: 2, episode: 10 });
+  });
+  it("does NOT misread quality/codec/audio as hybrid episodes", () => {
+    expect(parseReleaseEpisode("Show S01 1080p BluRay").kind).toBe("pack"); // back to the pack token
+    expect(parseReleaseEpisode("Show S01 x265").kind).toBe("pack");
+    expect(parseReleaseEpisode("Show S01 5.1 AAC").kind).toBe("pack"); // audio channels
+    expect(parseReleaseEpisode("Show S01 10bit").kind).toBe("pack");
+  });
+  it("matches absolute range batches that CONTAIN the clicked episode", () => {
+    const animeWant = asWant({ title: "Frieren", season: 1, episode: 35, absolute: 35 });
+    const rows = [
+      { releaseName: "【喵萌奶茶屋】[葬送的芙莉蓮 / Sousou no Frieren][29-38][BDRip][1080p]", season: null, episode: null },
+      { releaseName: "[SubsPlease] Sousou no Frieren - 36 (1080p)", season: null, episode: null },
+    ];
+    const { releases } = filterEpisodeResults(rows, animeWant);
+    expect(releases).toHaveLength(1);
+    expect(releases[0].match).toBe("range");
+  });
+  it("end-to-end: the live Frieren E05 filter now surfaces nyaa absolutes", () => {
+    const animeWant = asWant({ title: "Frieren", season: 1, episode: 5, absolute: 5 });
+    const rows = [
+      { releaseName: "[Judas] Sousou no Frieren (Frieren Beyond Journey's End) (Season 1) [1080p][HEVC x265 10bit][Multi-Subs] (Batch)", season: null, episode: null },
+      { releaseName: "[SubsPlease] Sousou no Frieren - 05 (1080p)", season: null, episode: null },
+      { releaseName: "[Erai-raws] Sousou no Frieren - 05 [1080p][Multiple Subtitle]", season: null, episode: null },
+      { releaseName: "[喵萌奶茶屋][葬送的芙莉蓮 / Sousou no Frieren][05][1080p][繁日雙語]", season: null, episode: null },
+      { releaseName: "Frieren Beyond Journey's End S01 Season 1 1080p WEBRip Dual Audio", season: null, episode: null },
+    ];
+    const { releases, packs } = filterEpisodeResults(rows, animeWant);
+    // THREE exact single-episode rows + the batch packs.
+    expect(releases).toHaveLength(3);
+    expect(packs.length).toBe(2);
+    expect(releases.every((r) => r.match === "absolute")).toBe(true);
   });
 });
 

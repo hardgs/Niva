@@ -28,6 +28,20 @@
     }
   ],
 
+  // v49 — REAL Cloudflare Workers KV: globally distributed, frequently-read
+  // cache (TMDB metadata, fingerprints, genre config, catalog fragments,
+  // precomputed public discovery). D1 stays the durable source of truth and
+  // the fallback when KV is unavailable. Create it with:
+  //   npx wrangler kv namespace create KV
+  // then replace REPLACE_WITH_KV_ID with the printed id. Optional: removing
+  // the binding keeps Niva fully functional on the D1 kv table.
+  "kv_namespaces": [
+    {
+      "binding": "KV",
+      "id": "REPLACE_WITH_KV_ID"
+    }
+  ],
+
   // UPDATE 8 — JobHub Durable Object: one instance per user, SQLite-backed
   // (Workers Free plan compatible). In-memory fan-out + D1 as source of truth.
   "durable_objects": {

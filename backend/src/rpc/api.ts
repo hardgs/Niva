@@ -20,8 +20,11 @@ import type { SearchOpts } from "../adapters/types";
 import { syncLibrary } from "../drive/sync";
 import { jobLog } from "../jobs/log";
 import { dispatchJob } from "../jobs/pipeline";
+import { enforceRateLimit } from "../lib/ratelimit";
+import { resolveAbsoluteEpisode } from "../lib/absolute";
 import { signStreamToken } from "../stream";
 import { isDriveAdmin } from "../drive";
+import { bumpTasteVersion } from "../recs/taste"; // v49 — taste invalidation
 
 // ---------------------------------------------------------------- mappers
 
@@ -333,6 +336,10 @@ function registerApiRoutes(): void {
 
   unary("SearchTitles", async (c) => {
     const query = requireStr(c.body, "query");
+    // v47: one search fans out to up to 18 upstream indexers — without a cap,
+    // enumerating queries hammered the indexers (per-IP bans, Free-plan
+    // subrequest ceiling). 60 distinct searches / 10 min per account.
+    await enforceRateLimit(c.env, "SearchTitles", c.user.id);
     // Smart episode mode (v14): season+episode (explicit fields OR tokens
     // found inside the query — "Show s01e02" — so plain search boxes get the
     // same filter) turns on the episode filter: every release name is parsed
@@ -357,6 +364,17 @@ function registerApiRoutes(): void {
       ...(airDate ? { airDate } : {}),
       ...(absolute ? { absolute } : {}),
     };
+    // v48: SERVER-SIDE absolute mapping (the Sonarr anime trick). Anime
+    // releases number episodes flat across seasons ("Frieren - 34" = S02E05);
+    // clients that browse the episode list already compute this, but plain
+    // search-box queries don't. When the caller knows the IMDb id we resolve
+    // the absolute number from TVMaze season lengths (cached 30 d, fail-soft,
+    // ≤2 subrequests on a cold cache) and add it to the fan-out opts —
+    // nyaa/tokyotosho absolute releases then match S02+ episode clicks.
+    if (!absolute && imdbId && season > 0 && episode > 0) {
+      const abs = await resolveAbsoluteEpisode(c.env, imdbId, season, episode).catch(() => null);
+      if (abs) opts.absolute = abs;
+    }
 
     const merged: MergedResult[] = await searchAllSources(c.env, query, opts, c.execCtx).catch(() => []);
     type OutRow = MergedResult & {
@@ -636,6 +654,8 @@ function registerApiRoutes(): void {
     )
       .bind(uuid(), c.user.id, profileId, titleId, Date.now())
       .run();
+    // v49: favorites are a strong taste signal — invalidate (fire-and-forget).
+    c.execCtx.waitUntil(bumpTasteVersion(c.env, profileId, true));
     return {};
   });
 
@@ -645,6 +665,7 @@ function registerApiRoutes(): void {
     await c.env.DB.prepare("DELETE FROM favorites WHERE user_id = ? AND profile_id = ? AND title_id = ?")
       .bind(c.user.id, profileId, titleId)
       .run();
+    c.execCtx.waitUntil(bumpTasteVersion(c.env, profileId, true));
     return {};
   });
 

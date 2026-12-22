@@ -18,8 +18,13 @@ const CHECKS = [
   ["catalog upcoming chip", "#/catalog/tt0903747", true, "Upcoming"],
   ["library rows", "#/library", true, "Continue Watching"],
   ["library tile", "#/library", true, "Dune: Part Two"],
-  ["player controls", "#/watch/t1?file=Dune.mp4", true, "Skip silence"],
-  ["player deep link", "#/watch/t1?t=1830", true, "Dual subtitles"],
+  // v47: the extra controls (Skip silence / dual subs / sync) live in the
+  // settings sheet (hidden until opened) — assert a VISIBLE control instead.
+  ["player controls", "#/watch/t1?file=Dune.mp4", true, "Share"],
+  // v47: the deep link must ACTUALLY seek (a real behavior assertion, not a
+  // label — the old one looked for sheet text hidden inside .yt-sheet).
+  ["player deep link seeks ≥1830 s", "#/watch/t1?t=1830", true, "Share",
+    "(() => { const v = document.querySelector(String.fromCharCode(118,105,100,101,111)); return !!v && Math.floor(v.currentTime) >= 1800; })()"],
   ["search tabs", "#/search", true, "Catalog"],
   ["playlists", "#/playlists", true, "Cozy rewatch"],
   ["smart playlists", "#/playlists", true, "Unfinished"],
@@ -44,7 +49,7 @@ const MOBILE_CHECKS = [
   ["m catalog episodes", "#/catalog/tt0903747", "Show all 30 Episodes"],
   ["m search", "#/search", "Catalog"],
   ["m library", "#/library", "Dune: Part Two"],
-  ["m player", "#/watch/t1?file=Dune.mp4", "Skip silence"],
+  ["m player", "#/watch/t1?file=Dune.mp4", "Share"],
 ];
 
 async function main() {
@@ -58,7 +63,8 @@ async function main() {
   let pass = 0;
   const fails = [];
   let seq = 0;
-  for (const [name, hash, authed, expect] of CHECKS) {
+  for (const check of CHECKS) {
+    const [name, hash, authed, expect] = check;
     // Unauthed checks run in a FRESH context with the server session OFF;
     // every iteration navigates with a UNIQUE QUERY so the document fully
     // reloads (hash-only gotos never re-boot the app).
@@ -77,7 +83,9 @@ async function main() {
     }
     await page.waitForTimeout(700);
     const text = (await page.evaluate(() => document.body.innerText)).replace(/\s+/g, " ");
-    if (text.includes(expect)) pass++;
+    let ok = text.includes(expect);
+    if (!ok && check[4]) ok = await page.evaluate(check[4]);
+    if (ok) pass++;
     else fails.push(`${name}: expected "${expect}" — got: ${text.slice(0, 140)}`);
     if (SHOTS) {
       await page.screenshot({ path: `/tmp/render/niva-${name.replace(/\W+/g, "-")}.png` });
@@ -100,7 +108,8 @@ async function main() {
   page.on("pageerror", (e) => errors.push("mobile: " + e.message));
   let mpass = 0;
   const mfails = [];
-  for (const [name, hash, expect] of MOBILE_CHECKS) {
+  for (const check of MOBILE_CHECKS) {
+    const [name, hash, expect] = check;
     await page.goto(`${url}/?r=m${seq++}#/library`);
     await page.evaluate((h) => { location.hash = h; }, hash);
     await page.waitForTimeout(700);

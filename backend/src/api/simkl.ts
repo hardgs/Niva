@@ -62,8 +62,8 @@ async function buildIncoming(env: Env, user: UserRow, profileId: string): Promis
   if (cached && Date.now() - cached.at < INCOMING_TTL_MS) return cached.items;
 
   const followed = await env.DB.prepare(
-    "SELECT id, name, imdb_id FROM titles WHERE followed = 1 AND imdb_id IS NOT NULL LIMIT 100",
-  ).all<{ id: string; name: string; imdb_id: string }>();
+    "SELECT id, name, imdb_id, kind FROM titles WHERE followed = 1 AND imdb_id IS NOT NULL LIMIT 100",
+  ).all<{ id: string; name: string; imdb_id: string; kind: string }>();
   const titles = followed.results ?? [];
   if (titles.length === 0) {
     isolateCache.set(cacheKey, { at: Date.now(), items: [] });
@@ -89,7 +89,10 @@ async function buildIncoming(env: Env, user: UserRow, profileId: string): Promis
           titleId: t.id,
           imdbId: t.imdb_id,
           title: summary.title ?? t.name,
-          kind: "series",
+          // v48: the title's REAL kind flows through — anime titles finally
+          // badge as anime on the personal incoming shelves instead of
+          // masquerading as generic "series" (the type always allowed it).
+          kind: t.kind === "anime" ? "anime" : "series",
           season: Number(ep.season ?? 1),
           episode: Number(ep.episode),
           airedAt,

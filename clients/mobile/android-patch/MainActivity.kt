@@ -24,6 +24,8 @@ import androidx.activity.enableEdgeToEdge
  * then installs the `NivaMpv` bridge: libmpv is the only video engine.
  */
 class MainActivity : TauriActivity() {
+    private var mpvEngine: MpvEngine? = null
+
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
@@ -31,6 +33,17 @@ class MainActivity : TauriActivity() {
 
     override fun onWebViewCreate(webView: WebView) {
         super.onWebViewCreate(webView)
-        webView.addJavascriptInterface(MpvEngine(this, webView), "NivaMpv")
+        val engine = MpvEngine(this, webView)
+        mpvEngine = engine
+        webView.addJavascriptInterface(engine, "NivaMpv")
+    }
+
+    override fun onDestroy() {
+        // v47: release the player + surface + JS bridge on destroy — a
+        // backgrounded app used to keep playing audio and the Activity
+        // leaked through the JavascriptInterface.
+        mpvEngine?.destroy()
+        mpvEngine = null
+        super.onDestroy()
     }
 }

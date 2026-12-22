@@ -19,6 +19,7 @@ import { handleConnect } from "./rpc/connect";
 import "./rpc/api"; // registers the original 17 unary RPCs
 import "./rpc/api-v2"; // registers the UPDATE 1–13 RPCs
 import "./rpc/api-catalog"; // registers the v10 IMDb-catalog RPCs
+import "./rpc/api-recs-v49"; // v49 — recommendation intelligence + onboarding
 import { handleJobsWs } from "./ws/hub";
 import { handleStream } from "./stream";
 import { handleInternalUpdate } from "./internal";
@@ -82,6 +83,9 @@ import { handleCleanup } from "./api/cleanup";
 import { handleKeys, handlePasswordAuth, handleRunnerKey, handleRunnerAi, handleAiSettings } from "./api/credentials";
 import { RateLimitError, rateLimitResponse } from "./lib/ratelimit";
 import type { UserRow } from "./env";
+import { withEdgeCache } from "./lib/edge-cache"; // v49 — Cache API for public GETs
+import { handleOpsDiagnostics } from "./api/diagnostics"; // v49 — resource report
+import { hourlyEnrichment, nightlyEnrichment } from "./jobs/enrich"; // v49 — background enrichment
 
 export { JobHub }; // Durable Object export (UPDATE 8)
 
@@ -195,7 +199,13 @@ async function route(req: Request, env: Env, url: URL, execCtx: ExecutionContext
   if (path === "/api/calendar" && method === "GET") return withCors(await handleCalendar(req, env, url));
 
   // ---- worldwide coming (v16: keyless TVMaze + optional Trakt movies) ----
-  if (path === "/api/coming" && method === "GET") return withCors(await handleComing(req, env, url));
+  if (path === "/api/coming" && method === "GET") {
+    // v49 — keyless public payload: edge-cached 10 min + SWR so a popular
+    // deployment costs ~144 upstream TVMaze hits/day instead of one per view.
+    return withCors(
+      await withEdgeCache(req, execCtx, { ttl: 600, vary: url.searchParams.get("days") ?? "" }, () => handleComing(req, env, url)),
+    );
+  }
 
   // ---- discovery + recs (UPDATE 5) ----------------------------------------
   if (path === "/api/decide" && method === "POST") return withCors(await handleDecide(req, env));
@@ -242,7 +252,13 @@ async function route(req: Request, env: Env, url: URL, execCtx: ExecutionContext
     return withCors(await handleAdminUserAction(req, env, m[1], m[2]));
   }
   if (path === "/api/admin/settings" && (method === "GET" || method === "POST")) return withCors(await handleAdminSettings(req, env));
-  if (path === "/api/auth/config" && method === "GET") return withCors(await handleAuthConfig(env));
+  if (path === "/api/auth/config" && method === "GET") {
+    // v49 — public config, same for every visitor: Cache API (edge) with a
+    // short TTL. Auth/session routes stay no-store forever.
+    return withCors(
+      await withEdgeCache(req, execCtx, { ttl: 300 }, () => handleAuthConfig(env)),
+    );
+  }
   if (path === "/api/admin/reports" && method === "GET") return withCors(await handleAdminReports(req, env));
   if ((m = /^\/api\/admin\/reports\/([^/]+)\/resolve$/.exec(path)) && method === "POST") {
     return withCors(await handleAdminResolveReport(req, env, m[1]));
@@ -263,7 +279,12 @@ async function route(req: Request, env: Env, url: URL, execCtx: ExecutionContext
   if (path === "/api/transcript-search" && method === "GET") return withCors(await handleTranscriptSearch(req, env, url));
   if (path === "/api/notifications" && method === "GET") return withCors(await handleListNotifications(req, env, url));
   if (path === "/api/notifications/read" && method === "POST") return withCors(await handleNotificationsRead(req, env));
-  if (path === "/api/flags" && method === "GET") return withCors(await handleFlags(req, env));
+  if (path === "/api/flags" && method === "GET") {
+    // v49 — public flags are cacheable at the edge for a minute.
+    return withCors(
+      await withEdgeCache(req, execCtx, { ttl: 120 }, () => handleFlags(req, env)),
+    );
+  }
 
   // ---- Connect-JSON RPC ------------------------------------------------
   if (path.startsWith("/niva.v1.Api/")) {
@@ -378,8 +399,48 @@ async function runScheduled(env: Env, cron: string): Promise<void> {
       .run()
       .then((r) => r.meta?.changes ?? 0)
       .catch(() => 0);
-    console.log(JSON.stringify({ level: "info", cron, backup: backup?.name ?? "skipped", rows: backup?.rows ?? 0, queued, requeued, handoffsSwept }));
+    // v47: retention for the tables that grew forever (production-readiness
+    // gap — sessions stacked one dead row per rotation, refresh_tokens and
+    // notifications and pending_downloads were never swept, orphaned job_logs
+    // survived their job).
+    const retention = await runRetentionSweep(env).catch(() => null);
+    console.log(JSON.stringify({ level: "info", cron, backup: backup?.name ?? "skipped", rows: backup?.rows ?? 0, queued, requeued, handoffsSwept, retention }));
   }
+}
+
+/** v47 nightly retention: every DELETE is bounded and idempotent. Sessions
+ *  and refresh tokens survive expiry/revocation by 30 days (audit trail);
+ *  done pending-downloads, read notifications and orphaned job_logs go at
+ *  once. Column names verified against migrations 0001/0005/0007. */
+async function runRetentionSweep(env: Env): Promise<Record<string, number>> {
+  const boundary = Date.now() - 30 * 86400_000;
+  const deadSessions = Date.now() - 90 * 86400_000;
+  const sessions = env.DB
+    .prepare("DELETE FROM sessions WHERE (revoked_at IS NOT NULL AND revoked_at < ?1) OR last_seen_at < ?2")
+    .bind(boundary, deadSessions)
+    .run().then((r) => r.meta?.changes ?? 0).catch(() => 0);
+  const tokens = env.DB
+    .prepare("DELETE FROM refresh_tokens WHERE expires_at < ?1 OR (revoked_at IS NOT NULL AND revoked_at < ?1)")
+    .bind(boundary)
+    .run().then((r) => r.meta?.changes ?? 0).catch(() => 0);
+  const pend = env.DB
+    .prepare("DELETE FROM pending_downloads WHERE status != 'pending' AND created_at < ?")
+    .bind(boundary)
+    .run().then((r) => r.meta?.changes ?? 0).catch(() => 0);
+  const notes = env.DB
+    .prepare("DELETE FROM notifications WHERE read_at IS NOT NULL AND read_at < ?")
+    .bind(boundary)
+    .run().then((r) => r.meta?.changes ?? 0).catch(() => 0);
+  const logs = env.DB
+    .prepare("DELETE FROM job_logs WHERE job_id NOT IN (SELECT id FROM jobs)")
+    .run().then((r) => r.meta?.changes ?? 0).catch(() => 0);
+  return {
+    sessions: await sessions,
+    refreshTokens: await tokens,
+    pendingDownloads: await pend,
+    readNotifications: await notes,
+    orphanJobLogs: await logs,
+  };
 }
 
 /** Drive 403 upload-quota jobs are reported back as "queued" with a quota

@@ -349,3 +349,50 @@ JSON aggregator that itself fans out to live indexers + its local index +
 DHT). The indexer's own S/E narrowing is NOT trusted anywhere — the filter
 is authoritative (both new sources were probed returning cross-episode and
 pack rows for explicit season/ep queries, exactly why it exists).
+
+
+## The recommendation engine (v49)
+
+```
+signals ──▶ TasteVector (profile_taste, versioned)  ──▶ scoreTitle(fp)  ──▶ MMR re-rank ──▶ snapshot
+ratings      weighted maps: genres/keywords/          parts per         diversity      rec_snapshots
+completions  people/langs/decades/runtimes/type       dimension         penalties      per profile+shelf
+watchlist    SIGNAL_WEIGHTS (configurable)            + penalties                      keyed by
+favorites    120-day half-life decay                  explain() =                      tasteVersion
+onboarding   explicit prefs = stable weight           REAL metadata                    + day bucket
+             confidence 0..1                          overlap only
+```
+
+- **Fingerprints** (`recs/fingerprint.ts`): v2 envelopes with TMDB-stable ids
+  (genres, REAL keywords, director, creators, top-8 cast, language, decade,
+  runtime bucket, countries, type). Legacy OMDb-string fingerprints are
+  parsed into name-keyed entities and keep scoring forever. Batch resolution
+  uses bounded concurrency; request paths read CACHED fingerprints only
+  (`allowRemote:false`) — upstream TMDB fetches belong to the background
+  enrichment job (hourly small batch + nightly sweep) or explicit
+  user-triggered refreshes.
+- **Taste vectors** (`recs/taste.ts`): built from ratings, completions,
+  abandoned starts, watchlist, favorites, suppressions and onboarding answers;
+  clamped per entity, normalized per section, versioned. Every interaction
+  bumps the version (throttled for position heartbeats), which rotates the
+  snapshot keys — that is the whole cache-invalidation story.
+- **Scoring + diversity** (`recs/engine.ts`): weighted parts, hard penalties
+  for disliked genres and era/runtime mismatches, MMR (λ = 0.72) with
+  genre/decade/person/franchise concentration penalties, deterministic
+  ordering. Explanations come only from real overlaps. Kids/Moral gates apply
+  to the final slice. TMDB discover can extend the candidate pool only where
+  explicitly requested (onboarding breadth / thin catalogs) — never inside a
+  scoring loop.
+- **Serving**: hot paths (BrowseCatalog, ListRecommended) read the per-profile
+  snapshot; a missing snapshot honestly degrades to "Popular picks". Nightly
+  jobs recompute snapshots for active profiles.
+
+## Storage layers (v49)
+
+| Store | What lives there | Why |
+|---|---|---|
+| D1 (durable) | users, profiles, history, ratings, watchlist, favorites, taste vectors, onboarding state, rec snapshots, titles + TMDB ids, kv table | transactional truth; relational queries |
+| Workers KV (optional) | TMDB payloads, fingerprints, catalog details, genre lists, search, onboarding discovery | globally replicated high-read cache; TTL-managed; best-effort on top of D1 |
+| Cache API (edge) | `/api/coming`, `/api/auth/config`, `/api/flags` | public, identical-for-everyone GETs |
+| Durable Object (JobHub) | per-user job fan-out (WS) | coordination only — never ordinary reads |
+| R2 / Workers AI | NOT used | R2 would duplicate Drive storage; AI stays optional and out of the rec path |

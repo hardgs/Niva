@@ -1,13 +1,16 @@
-// EZTV adapter (v12) — official JSON API, no key.
+// EZTV adapter (v12, mirrors re-verified 2026-12-23 v48).
 //
-//   https://eztvx.to/api/get-torrents?limit=100&page=0
+//   https://eztv.wf/api/get-torrents?limit=100&page=0
 //   → { torrents: [{ id, hash, title, size_bytes, seeds, peers,
 //                     imdb_id, season, episode, ... }] }
 //
-// The API has no free-text search — the documented lookups are by imdb_id
-// (`?imdb_id=tt…`, used when the caller resolved one) and by page. When only
-// a query string is available, the adapter scans the most recent pages and
-// fuzzy-matches the query words against titles — bounded work, fail-soft.
+// Mirror order is LIVE-verified: eztvx.to and eztv.re now sit behind a
+// Cloudflare JS challenge (HTTP 403 to server fetches) while eztv.wf and
+// eztv.tf answer with plain JSON — so the working hosts go FIRST. The API
+// requires the numeric IMDb id WITHOUT the "tt" prefix: passing "tt3581920"
+// silently disables the filter and returns the whole site's recent torrent
+// list (live probe 2026-12-23). When only a query string is available, the
+// adapter fuzzy-matches the query words against titles — bounded, fail-soft.
 
 import { detectCodec, detectHdr, detectQuality, detectYear, magnetFromHash, safeFetchJson, type NormalizedResult, type SearchOpts, type SourceAdapter } from "./types";
 
@@ -27,7 +30,7 @@ interface EztvResponse {
   torrents?: EztvTorrent[];
 }
 
-const MIRRORS = ["https://eztvx.to", "https://eztv.re", "https://eztv.wf"];
+const MIRRORS = ["https://eztv.wf", "https://eztv.tf", "https://eztvx.to", "https://eztv.re"];
 
 export function parseEztv(torrents: EztvTorrent[], filterWords: string[] = []): NormalizedResult[] {
   const out: NormalizedResult[] = [];
@@ -75,18 +78,21 @@ export const eztvAdapter: SourceAdapter = {
   name: "eztv",
   async search(query, opts: SearchOpts = {}): Promise<NormalizedResult[]> {
     const words = queryWords(query);
-    const imdbLike = /tt\d{7,}/.exec(query)?.[0] ?? "";
+    // opts.imdbId (resolved by SearchTitles) beats a tt-token in the query.
+    // The API wants the BARE numeric id — "tt"-prefixed values silently
+    // disable the filter upstream and return the whole site's feed.
+    const imdbRaw = opts.imdbId || /tt\d{7,}/.exec(query)?.[0] || "";
+    const imdbNum = imdbRaw.replace(/^tt/i, "");
     for (const base of MIRRORS) {
       let url = `${base}/api/get-torrents?limit=100&page=0`;
-      if (imdbLike) url = `${base}/api/get-torrents?imdb_id=${imdbLike}&limit=100`;
-      else if (opts.season) {
-        // No season parameter in the API — the filter still applies via words.
-      }
+      if (imdbNum) url = `${base}/api/get-torrents?imdb_id=${imdbNum}&limit=100`;
       const data = await safeFetchJson<EztvResponse>(url, 10_000, {
         headers: { accept: "application/json" },
       });
       if (Array.isArray(data?.torrents)) {
-        const parsed = parseEztv(data.torrents, imdbLike ? [] : words);
+        // With a resolved IMDb id the upstream list is already the right show;
+        // otherwise keep the word filter (mirrors knaben 100% behavior).
+        const parsed = parseEztv(data.torrents, imdbNum ? [] : words);
         if (parsed.length > 0) return parsed.slice(0, 20);
       }
     }

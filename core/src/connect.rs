@@ -88,6 +88,34 @@ pub struct NivaClient {
     refresh: RefCell<Option<String>>,
 }
 
+/// One agent builder for EVERY native HTTP surface — RPC client, refresh,
+/// REST passthrough and the multi-connection downloader all share these
+/// rules, so a configured proxy (or an approved insecure-TLS exception)
+/// applies to the whole client, not just one code path.
+pub fn build_agent(proxy: Option<&str>, allow_insecure_tls: bool) -> ureq::Agent {
+    let mut builder = ureq::AgentBuilder::new()
+        .timeout(Duration::from_secs(30))
+        .try_proxy_from_env(true);
+    if let Some(url) = proxy.map(str::trim).filter(|p| !p.is_empty()) {
+        // An explicitly configured proxy wins over the environment.
+        if let Ok(p) = ureq::Proxy::new(url) {
+            builder = builder.proxy(p);
+        }
+    }
+    #[cfg(feature = "insecure-tls")]
+    if allow_insecure_tls {
+        if let Ok(conn) = ureq::native_tls::TlsConnector::builder()
+            .danger_accept_invalid_certs(true)
+            .build()
+        {
+            builder = builder.tls_connector(std::sync::Arc::new(conn));
+        }
+    }
+    #[cfg(not(feature = "insecure-tls"))]
+    let _ = allow_insecure_tls;
+    builder.build()
+}
+
 /// JSON REST response for the shells' passthrough command.
 #[derive(Debug, Clone)]
 pub struct RestResponse {
@@ -98,11 +126,26 @@ pub struct RestResponse {
 
 impl NivaClient {
     pub fn new(base: &str) -> Self {
+        Self::with_network(base, None, false)
+    }
+
+    /// Full network configuration (v48):
+    /// * `proxy: Some(url)` — explicit proxy (`http://`, `https://`, or
+    ///   `socks5://` with the `socks-proxy` feature; `user:pass@host` auth is
+    ///   supported). Invalid URLs are ignored — the client must stay usable.
+    /// * `proxy: None` — detect from the environment (`ALL_PROXY`,
+    ///   `HTTPS_PROXY`, `HTTP_PROXY`, honoring `NO_PROXY`). The default
+    ///   `ureq::get` behaviour never did this; a corporate/captive-portal
+    ///   proxy used to make every native RPC fail with no way to fix it.
+    /// * `allow_insecure_tls` — **default OFF everywhere**. With the
+    ///   `native-tls` feature compiled in, `true` builds the agent on a
+    ///   `TlsConnector` that accepts invalid certificates (self-signed /
+    ///   corporate CAs). Without the feature this is a no-op, and the web
+    ///   clients can never bypass browser TLS verification at all.
+    pub fn with_network(base: &str, proxy: Option<&str>, allow_insecure_tls: bool) -> Self {
         Self {
             base: base.trim_end_matches('/').to_string(),
-            agent: ureq::AgentBuilder::new()
-                .timeout(Duration::from_secs(30))
-                .build(),
+            agent: build_agent(proxy, allow_insecure_tls),
             access: RefCell::new(None),
             refresh: RefCell::new(None),
         }
@@ -229,8 +272,14 @@ impl NivaClient {
             .call()
             .map_err(map_ureq_err)?;
         if resp.status() != 200 {
-            // Refresh token rejected — drop both tokens.
-            self.set_tokens(None, None);
+            // v47 fix: ONLY an actual rejection (401/400/403) may drop the
+            // token pair. Any other status — a 502/503 from the Worker, a
+            // captive-portal proxy — used to wipe BOTH tokens, logging the
+            // user out for a purely transient server problem. The refresh
+            // token stays installed; the next attempt retries.
+            if matches!(resp.status(), 400 | 401 | 403) {
+                self.set_tokens(None, None);
+            }
             return Ok(false);
         }
         let body = Self::read_body(resp);
@@ -340,16 +389,40 @@ impl NivaClient {
 
     /// Poll `GetJob` until the job reaches DONE / FAILED / CANCELLED
     /// or `timeout_secs` elapse. Returns the last Job JSON object.
+    /// v47: a single dropped poll (Wi-Fi blip, 502) used to abort the whole
+    /// watch and lose the position — transient failures are now tolerated
+    /// with backoff for up to 60 s before giving up.
     pub fn wait_job(&self, job_id: &str, timeout_secs: u64) -> Result<Value, ConnectError> {
         let deadline = std::time::Instant::now() + Duration::from_secs(timeout_secs);
+        let mut last_ok: Option<Value> = None;
+        let mut transient = 0u32;
         loop {
-            let last = self.call("GetJob", &serde_json::json!({ "id": job_id }))?;
-            let status = last.get("status").and_then(|v| v.as_str()).unwrap_or("");
-            if matches!(status, "JOB_STATUS_DONE" | "JOB_STATUS_FAILED" | "JOB_STATUS_CANCELLED") {
-                return Ok(last);
+            match self.call("GetJob", &serde_json::json!({ "id": job_id })) {
+                Ok(last) => {
+                    transient = 0;
+                    let status = last.get("status").and_then(|v| v.as_str()).unwrap_or("");
+                    let terminal = matches!(status, "JOB_STATUS_DONE" | "JOB_STATUS_FAILED" | "JOB_STATUS_CANCELLED");
+                    last_ok = Some(last);
+                    if terminal {
+                        return Ok(last_ok.expect("just stored"));
+                    }
+                }
+                Err(e) => {
+                    let recoverable = matches!(e.code.as_str(), "unavailable" | "internal" | "unknown" | "deadline_exceeded");
+                    if !recoverable || std::time::Instant::now() >= deadline {
+                        return Err(e);
+                    }
+                    transient += 1;
+                    if transient >= 10 {
+                        return Err(e); // ~60 s of consecutive failures: surface it
+                    }
+                }
             }
             if std::time::Instant::now() >= deadline {
-                return Ok(last);
+                return match last_ok {
+                    Some(v) => Ok(v),
+                    None => Err(ConnectError::new("deadline_exceeded", "job watch timed out before the first poll succeeded")),
+                };
             }
             std::thread::sleep(Duration::from_secs(2));
         }

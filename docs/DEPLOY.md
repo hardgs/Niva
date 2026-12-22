@@ -16,12 +16,13 @@ npm run go        # same as: node scripts/deploy.mjs  /  bash bootstrap/setup.sh
 ```
 
 No prompts. Idempotent. It: installs deps, logs in via `wrangler login` (or uses
-`CLOUDFLARE_API_TOKEN`), creates D1 `niva-db`, applies all
-migrations, deploys, creates `JWT_SECRET` / `STREAM_HMAC_SECRET` /
-`INTERNAL_HMAC_SECRET` **once** (re-runs keep them, so nobody is logged out),
-sets the `github_repo` var from your git remote, and — if the GitHub CLI is
-logged in (`gh auth login`) — writes `NIVA_WORKER_URL` and `INTERNAL_HMAC_SECRET`
-into your repo's Actions secrets so job runners work with zero copy-paste.
+`CLOUDFLARE_API_TOKEN`), creates D1 `niva-db` **and the Workers KV namespace**
+(v49 — see §5), applies all migrations, deploys, creates `JWT_SECRET` /
+`STREAM_HMAC_SECRET` / `INTERNAL_HMAC_SECRET` **once** (re-runs keep them, so
+nobody is logged out), sets the `github_repo` var from your git remote, and —
+if the GitHub CLI is logged in (`gh auth login`) — writes `NIVA_WORKER_URL` and
+`INTERNAL_HMAC_SECRET` into your repo's Actions secrets so job runners work
+with zero copy-paste.
 
 Optional inputs go in a git-ignored `.env.deploy` (see
 `bootstrap/.env.deploy.example`): OAuth ids/secrets, `GHA_TOKEN`, API token.
@@ -30,7 +31,37 @@ Flag: `npm run go -- --rotate-internal` regenerates the runner secret on both si
 First time on a brand-new Cloudflare account you must pick a workers.dev
 subdomain once (dashboard → Workers & Pages); the script tells you if so.
 
-## 2. Create the OAuth apps (service connect)
+## 2. TMDB metadata (recommended, v49)
+
+TMDB is Niva's primary metadata provider (details, genres, real keywords,
+credits, certification, discovery, images). Get a FREE token:
+
+1. Create a TMDB account → Settings → API → **Request an API Key** → choose
+   "Developer" (personal/self-hosted use). You will get an **API Read Access
+   Token** (a long JWT).
+2. Add it to `.env.deploy` (never commit it):
+
+   ```
+   TMDB_API_READ_ACCESS_TOKEN=eyJhbGciOi...
+   ```
+
+   or set it directly: `npx wrangler secret put TMDB_API_READ_ACCESS_TOKEN`.
+3. Re-run `npm run go`. The token is synced as a Worker secret by
+   `scripts/push-secrets.mjs`; it is never exposed to frontend code.
+
+**Attribution requirement:** deployments that use TMDB data must display the
+notice *"This product uses the TMDB API but is not endorsed or certified by
+TMDB."* Niva ships this notice in Settings → Credits & attribution — keep it
+in place. Note that TMDB's terms distinguish personal/non-commercial from
+commercial use; open-source status alone does not make every deployment
+non-commercial. Review TMDB's API terms for your situation.
+
+**Without a token Niva still works**: catalog seed data + IMDb suggestion +
+TVMaze keep discovery running, and onboarding uses a static genre table.
+OMDb (`OMDB_API_KEY`) remains an optional fallback for MPAA/legacy
+fingerprints.
+
+## 3. Create the OAuth apps (service connect)
 
 Platform sign-in is username + password (see step 3). OAuth apps are needed
 for **service connect** only: Google for the Drive storage button, GitHub for
@@ -211,8 +242,9 @@ Optional — accounts & integrations:
 | --- | --- |
 | `KEYS_SECRET` | encrypts per-account API keys (`/api/keys`) with AES-256-GCM. If unset (or changed) stored user keys become unreadable — set it once before users save keys |
 | `ALLOW_SIGNUP` | set to `"true"` to open username/password sign-up (`POST /api/auth/signup`) — recommended for household deployments; default closed |
-| `ADMIN_TOKEN` | admin routes: `GET /api/ops/metrics`, `GET /api/ops/backup`, `GET /api/admin/reports` (header `x-niva-admin`) |
-| `OMDB_API_KEY` | metadata enrichment: MPAA, genres, director/cast, runtime (UPDATE 1/5) |
+| `ADMIN_TOKEN` | admin routes: `GET /api/ops/metrics`, `GET /api/ops/diagnostics` (v49: cache hit ratio, TMDB budget, rec compute, DB audit), `GET /api/ops/backup`, `GET /api/admin/reports` (header `x-niva-admin`) |
+| `TMDB_API_READ_ACCESS_TOKEN` | v49 PRIMARY metadata provider (details, genres, keywords, credits, certification, discovery, images). Free token from themoviedb.org; Bearer token, synced by push-secrets | 
+| `OMDB_API_KEY` | optional fallback enrichment: MPAA, genres, director/cast, runtime (UPDATE 1/5) — not needed when TMDB is set |
 | `SIMKL_CLIENT_ID` | simkl incoming calendar (UPDATE 3e) |
 | `TRAKT_CLIENT_ID/SECRET` | Trakt device-flow sync (UPDATE 5f) |
 | `NEWZNAB_URL/KEY` | Usenet indexer (Workers side only; download credentials stay in Actions secrets) (UPDATE 9) |

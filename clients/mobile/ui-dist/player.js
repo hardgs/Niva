@@ -24,17 +24,37 @@
     var last = [0, 0, false], ticks = 0;
     var time = h("span", null, "0:00");
     var seek = h("input", { type: "range", min: "0", max: "0", step: "1", "aria-label": "Seek", style: "flex:1" });
-    var clock = function (s) { s = Math.floor(s); return Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0"); };
+    // v47: h:mm:ss — a 90-minute movie used to render "90:23", unreadable.
+    var clock = function (s) {
+      s = Math.max(0, Math.floor(s));
+      var hh = Math.floor(s / 3600), mm = Math.floor((s % 3600) / 60), ss = s % 60;
+      return (hh ? hh + ":" + String(mm).padStart(2, "0") : String(mm)) + ":" + String(ss).padStart(2, "0");
+    };
     seek.addEventListener("change", function () { send("seek", seek.value, "absolute"); });
     var b = function (label, fn) { return h("button", { class: "btn btn-ghost btn-small", onclick: fn }, label); };
     var play = b("Pause", function () { send("cycle", "pause"); });
+    // v47: the overlay had NO volume and NO fullscreen control at all.
+    var vol = h("input", { type: "range", min: "0", max: "100", step: "5", value: "100", "aria-label": "Volume", style: "width:90px" });
+    vol.addEventListener("change", function () { send("set", "volume", Number(vol.value)); });
+    var fsBtn = android ? null : b("Fullscreen", function () {
+      // Windows embeds mpv inside the app window — element-fullscreen in the
+      // webview cannot resize the OS window, so toggle it natively.
+      invoke("mpv_window_fullscreen").catch(function () {});
+    });
     var row = "display:flex;gap:.6rem;align-items:center;justify-content:center;flex-wrap:wrap;padding:12px;background:rgba(0,0,0,.6);color:#fff";
+    var goBack = function () {
+      // A direct deep link (app cold-started on #/watch) has no history —
+      // history.back() did nothing and left the overlay stuck on screen.
+      if (history.length > 1) history.back();
+      else location.hash = "#/library";
+    };
     var ui = h("div", { style: "position:fixed;inset:0;z-index:999;display:flex;flex-direction:column;justify-content:space-between;background:" + (embedded ? "transparent" : "#000") },
-      h("div", { style: row }, b("Back", function () { history.back(); }), h("strong", null, name)),
+      h("div", { style: row }, b("Back", goBack), h("strong", null, name), fsBtn),
       h("div", null,
         h("div", { style: row }, time, seek),
         h("div", { style: row }, b("-10 s", function () { send("seek", "-10"); }), play, b("+10 s", function () { send("seek", "10"); }),
-          b("Audio", function () { send("cycle", "aid"); }), b("Subtitles", function () { send("cycle", "sid"); }))));
+          b("Audio", function () { send("cycle", "aid"); }), b("Subtitles", function () { send("cycle", "sid"); }),
+          h("span", null, "Vol "), vol)));
     document.body.append(ui);
     if (embedded) document.documentElement.classList.add("mpv-on");
     var timer = setInterval(async function () {
@@ -94,9 +114,9 @@
 
   function fmtTime(sec) {
     sec = Math.max(0, Math.floor(sec));
-    var m = Math.floor(sec / 60);
-    var s = sec % 60;
-    return m + ":" + (s < 10 ? "0" : "") + s;
+    // v47: h:mm:ss — long movies rendered as "90:23".
+    var h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = sec % 60;
+    return (h ? h + ":" + String(m).padStart(2, "0") : String(m)) + ":" + (s < 10 ? "0" : "") + s;
   }
 
   function typingInInput() {
@@ -129,14 +149,37 @@
       clearTimeout(hideTimer);
       hideTimer = setTimeout(function () { if (!video.paused && !sheet.classList.contains("on")) wrap.classList.remove("yt-show"); }, 2800);
     }
-    function full() {
-      if (document.fullscreenElement) return document.exitFullscreen();
-      if (wrap.classList.contains("yt-full")) return wrap.classList.remove("yt-full");
-      // iPhone and some webviews have no element fullscreen: fill the page instead
-      var css = function () { wrap.classList.add("yt-full"); };
-      if (!wrap.requestFullscreen) return css();
-      wrap.requestFullscreen().then(function () { if (screen.orientation && screen.orientation.lock) screen.orientation.lock("landscape").catch(function () {}); }).catch(css);
+    function releaseOrient() {
+      // v47: the landscape lock survived exiting fullscreen — the whole
+      // browser stayed landscape-locked after one video.
+      try { if (screen.orientation && screen.orientation.unlock) screen.orientation.unlock(); } catch (e) { /* desktop */ }
     }
+    function full() {
+      if (document.fullscreenElement) { document.exitFullscreen(); return; }
+      if (wrap.classList.contains("yt-full")) { wrap.classList.remove("yt-full"); releaseOrient(); return; }
+      var css = function () { wrap.classList.add("yt-full"); };
+      // iPhone and some webviews have no element fullscreen on DIVs — but
+      // the <video> itself does (native controls). Use it before the CSS
+      // fallback so iOS gets a real player, not a stretched page.
+      if (!wrap.requestFullscreen) {
+        if (video.webkitEnterFullscreen) {
+          try { video.webkitEnterFullscreen(); } catch (e) { css(); }
+          return;
+        }
+        return css();
+      }
+      wrap.requestFullscreen()
+        .then(function () {
+          try { if (screen.orientation && screen.orientation.lock) screen.orientation.lock("landscape").catch(function () {}); } catch (e) { /* desktop */ }
+        })
+        .catch(css);
+    }
+    // v47: track OS fullscreen state — exiting via Esc / browser UI must
+    // release the orientation lock and repaint the controls too.
+    on(document, "fullscreenchange", function () {
+      if (!document.fullscreenElement) releaseOrient();
+      wake();
+    });
     var bar = h("input", { type: "range", class: "yt-seek", min: "0", max: "1000", value: "0", "aria-label": "Seek" });
     var time = h("span", { class: "yt-time" }, "0:00 / 0:00");
     var playBtn = b("play", "Play (k)", toggle);
@@ -149,11 +192,59 @@
       if (tt) tt.mode = tt.mode === "showing" ? "hidden" : "showing";
     }
     var sheet = h("div", { class: "yt-sheet" }, panel);
+
+    // --- v48: aspect/scaling cycle (contain → cover → fill) ---------------
+    var ASPECTS = ["contain", "cover", "fill"];
+    var aspectIdx = 0;
+    function cycleAspect() {
+      aspectIdx = (aspectIdx + 1) % ASPECTS.length;
+      video.style.objectFit = ASPECTS[aspectIdx];
+      toastless(ASPECTS[aspectIdx]);
+    }
+    // Tiny transient label — same feel as the skip button, no toast machinery.
+    var aspectFlash = h("span", { class: "yt-flash", role: "status" });
+    function toastless(text) {
+      aspectFlash.textContent = text;
+      aspectFlash.classList.add("on");
+      setTimeout(function () { aspectFlash.classList.remove("on"); }, 900);
+    }
+
+    // --- v48: stats overlay (buffer health, dropped frames, resolution) ---
+    var stats = h("pre", { class: "yt-stats", "aria-hidden": "true" });
+    var statsOn = false;
+    function paintStats() {
+      if (!statsOn) return;
+      var d = video.duration || 0;
+      var ahead = 0;
+      for (var i = 0; i < video.buffered.length; i++) {
+        if (video.buffered.start(i) <= video.currentTime && video.currentTime <= video.buffered.end(i)) {
+          ahead = video.buffered.end(i) - video.currentTime;
+        }
+      }
+      var q = null;
+      try { q = video.getVideoPlaybackQuality ? video.getVideoPlaybackQuality() : null; } catch (e) { /* older engines */ }
+      stats.textContent =
+        video.videoWidth + "×" + video.videoHeight + " @ " + video.playbackRate.toFixed(2) + "×\n" +
+        "buffer ahead " + ahead.toFixed(1) + "s" + (d ? " of " + fmtTime(d) : "") + "\n" +
+        (q ? "dropped " + q.droppedVideoFrames + " / " + q.totalVideoFrames + " frames\n" : "") +
+        "object-fit " + (video.style.objectFit || "contain") + "\n" +
+        "src " + (offline ? "offline copy" : "cloud stream" + (localStorage.getItem("niva.streamcache") === "0" ? " (cache off)" : ""));
+    }
+    function toggleStats() {
+      statsOn = !statsOn;
+      stats.classList.toggle("on", statsOn);
+      paintStats();
+    }
+    ["timeupdate", "progress", "ratechange", "resize"].forEach(function (e) { on(video, e, paintStats); });
+
     var row = h("div", { class: "yt-row" }, playBtn, b("back", "Back 10s (j)", function () { seek(-10); }), b("fwd", "Forward 10s (l)", function () { seek(10); }), muteBtn, vol, time,
-      h("span", { class: "yt-gap" }), b("cc", "Subtitles (c)", captions), b("gear", "Settings", function () { sheet.classList.toggle("on"); }),
+      h("span", { class: "yt-gap" }), b("cc", "Subtitles (c)", captions),
+      b("grid", "Scaling (a)", cycleAspect),
+      b("info", "Playback stats", toggleStats),
+      b("gear", "Settings", function () { sheet.classList.toggle("on"); }),
       document.pictureInPictureEnabled ? b("pip", "Picture in picture", function () { video.requestPictureInPicture().catch(function () {}); }) : null,
       b("full", "Fullscreen (f)", full));
-    wrap.append(big, h("div", { class: "yt-bar" }, bar, row), sheet);
+    wrap.append(big, h("div", { class: "yt-bar" }, bar, row), sheet, aspectFlash, stats);
     var dragging = false;
     function paint() {
       var d = video.duration || 0, at = dragging ? (+bar.value / 1000) * d : video.currentTime;
@@ -187,6 +278,7 @@
       if (typingInInput() || !wrap.isConnected || ev.ctrlKey || ev.metaKey) return;
       var k = ev.key;
       if (k === "f") full(); else if (k === "m") video.muted = !video.muted; else if (k === "c") captions();
+      else if (k === "a") cycleAspect(); else if (k === "i") toggleStats();
       else if (k === "Escape") wrap.classList.remove("yt-full");
       else if (k === "ArrowUp" || k === "ArrowDown") { ev.preventDefault(); video.volume = Math.max(0, Math.min(1, video.volume + (k === "ArrowUp" ? 0.05 : -0.05))); vol.value = String(video.volume); }
       wake();
@@ -274,6 +366,9 @@
     async function resolveSource() {
       if (offline) {
         var dl = C.downloadsStore().find(function (d) { return d.titleId === titleId && d.file === file && d.status === "done"; });
+        // v47: native clients store a REAL file (desktop offline dir / Android
+        // app-private dir) — mpv plays the path directly, no Cache API needed.
+        if (dl && dl.path) return { src: dl.path, note: "Playing from your offline download." };
         if (dl && "caches" in window) {
           var cache = await caches.open("niva-media-v1");
           var hit = await cache.match(dl.cacheUrl);
@@ -282,13 +377,21 @@
         throw new Error("Offline copy not found — connect once to download it");
       }
       var tok = await rpc("GetStreamToken", { titleId: titleId, file: file });
-      return { src: tok.url + "?t=" + encodeURIComponent(tok.token), note: "" };
+      var src = tok.url + "?t=" + encodeURIComponent(tok.token);
+      // v48: the "cache while streaming" setting is also carried in the URL
+      // (?sc=0) so the service worker honors it even before it receives a
+      // settings message — the disabled mode is never approximate.
+      if (localStorage.getItem("niva.streamcache") === "0") src += "&sc=0";
+      return { src: src, note: "" };
     }
 
     try {
       var src = await resolveSource();
       // Native apps: libmpv is the video engine, this page is the interface.
-      if ((isDesktopTauri || window.NivaMpv) && !offline) {
+      // v47: offline playback is ALSO native now — resolveSource() returned a
+      // local file path (mpv loads it like any media file).
+      var offlineNativeSrc = offline && !/^(https?:|blob:|niva-)/.test(String(src.src || ""));
+      if ((isDesktopTauri || window.NivaMpv) && (!offline || offlineNativeSrc)) {
         var subUrl = "";
         try {
           var st = await rpc("GetStreamToken", { titleId: titleId, file: file.replace(/\.[^.]+$/, ".srt") });
@@ -417,7 +520,27 @@
     positionTimer = setInterval(function () {
       if (!video.paused && !video.ended) savePosition(false);
     }, 60000);
-    window.addEventListener("beforeunload", function () { savePosition(true); }, { signal: playbackAC.signal });
+    window.addEventListener("beforeunload", function () {
+      // v47: an async rpc fetch is dropped by the browser on unload — the
+      // last 15 s of position were lost on every tab close. A keepalive
+      // fetch survives; native goes through the core as before.
+      if (!video.duration || !video.currentTime) return;
+      var evt = {
+        profileId: state.activeProfile,
+        titleId: titleId,
+        season: current.season || title.parsedSeason || null,
+        episode: current.episode || title.parsedEpisode || null,
+        positionSeconds: video.currentTime,
+        durationSeconds: video.duration,
+        eventAt: Date.now(),
+        deviceId: deviceId,
+      };
+      if (window.NivaCore && window.NivaCore.savePositionKeepalive) {
+        window.NivaCore.savePositionKeepalive(evt);
+      } else {
+        savePosition(true);
+      }
+    }, { signal: playbackAC.signal });
 
     // Dropped connection or expired stream link: get a new one and resume.
     var played = false, retries = 0, lastTime = 0, retryTimer = null;
@@ -1060,9 +1183,10 @@
     // --- ratings + more like this (UPDATE 2d / 5b) ---
     var ratingBox = h("div", { class: "tile-meta" });
     [1, 2, 3, 4, 5].forEach(function (n) {
-      ratingBox.append(btn("★", "star", {
-        class: "btn btn-ghost btn-small rate",
-        "aria-label": n + " stars",
+      // v47 design fix: btn(label, icon) rendered the star TWICE (icon + text
+      // label) — every button showed "★★". One star, icon-button style.
+      ratingBox.append(h("button", {
+        class: "icon-btn rate", type: "button", "aria-label": n + " stars", title: n + " ★",
         onclick: function () {
           rpc("SetTitleRating", { titleId: titleId, rating: n, profileId: state.activeProfile })
             .then(function () {
@@ -1071,7 +1195,7 @@
             })
             .catch(function (e) { toast(e.message, "error"); });
         },
-      }));
+      }, "★"));
     });
     ratingBox.append(
       btn(t("recommend_more"), "star", {
@@ -1173,6 +1297,7 @@
       class: "btn btn-ghost btn-small",
       onclick: function () { chapterDrawer.classList.toggle("on"); },
     }, t("chapters"));
+    if (!allChapters.length) chaptersBtn.style.display = "none"; // no dead button
 
     // --- night mode: lift quiet dialogue, tame loud effects ---
     var nightOn = localStorage.getItem("niva.night") === "1";

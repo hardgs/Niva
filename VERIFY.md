@@ -2,6 +2,201 @@
 
 Every check below was executed in this working tree.
 
+## v49 (2026-12-23) — recommendation intelligence, TMDB, onboarding, real-Cloudflare architecture
+
+### Backend gates (all executed in this tree)
+
+- **`npx tsc --noEmit` — clean** (backend + tests, after every phase).
+- **`npx vitest run` — 247 passed / 0 failed / 5 skipped** (live indexer
+  harness skipped without `NIVA_LIVE`). Breakdown vs v48's 196: **51 new
+  tests**, all against the REAL-SQLite D1 fake:
+  - `tests/recs-engine.test.ts` (26): fingerprint v2 round-trip, legacy v1
+    parse → name-entity mapping, TMDB normalization (REAL keywords only,
+    short-keyword filtering, runtime buckets), identity=1.0 / disjoint=0.0
+    similarity (legacy AND v2 shapes), Dice-based keyword/cast overlap,
+    centroid dimension activity, taste weights (5★/1★/decay/completed vs
+    started vs watchlist, abandoned-start negative), onboarding seeding
+    (preferred + disliked + type + era + runtime), confidence caps,
+    suppression mirroring, scoreTitle ordering, explanations derived from
+    real metadata, MMR diversity (comedy surfaces from a horror-heavy pool),
+    MMR determinism, taste persistence + version bump (real SQL).
+  - `tests/tmdb.test.ts` (13): no-token degradation (tmdbEnabled false,
+    search/discover empty without throwing), movie/TV normalization
+    (credits dedupe, certification extraction, TV-MA→R mapping, creators,
+    seasons, external ids), tvCertToMpaa table, image URL building incl.
+    null/empty fallbacks, static genre table = onboarding contract.
+  - `tests/kv-tier.test.ts` (16): two-tier kv — KV-first reads, D1 mirror
+    survives KV deletion, quota errors never fail writes, outage degrades
+    silently, locks/flags stay D1-only, dual delete, sweep vs legacy rows;
+    taste rebuild from real behavior (no upstream), profile isolation,
+    snapshot semantics — cold honest, snapshotOnly never computes, compute →
+    snapshot round-trip, watched/suppressed exclusion, invalidation, prune.
+- **`npm run dry-run` (wrangler deploy --dry-run) — passes**; the binding
+  report lists `env.KV (REPLACE_WITH_KV_ID) KV Namespace` beside the
+  existing JOB_HUB/DB/AI/ASSETS bindings.
+- **UI syntax gates:** `node --check ui/public/app.js` (+ player.js, tv.js)
+  clean after the onboarding wizard + settings card + home invite landed.
+
+### Bugs the new tests caught before release (all fixed)
+
+1. `bumpTasteVersion` only updated D1 while `loadTasteProfile` kept serving a
+   5-min kv copy → version bumps were invisible for up to 5 minutes. The
+   cache is now dropped (kvDel) on every bump.
+2. The recommendation snapshot key was computed BEFORE the lazy taste
+   rebuild bumped the version → snapshots were written under the old version
+   key and never found again. The key is now read AFTER `ensureTasteProfile`.
+3. Profiles that skipped onboarding NEVER created a taste row (only
+   CompleteOnboarding inserted one) → they could never get personalized
+   shelves. `recommend()` now lazily creates the row and rebuilds from real
+   behavior.
+4. The v1 test contract "identical fingerprints → 1.0" broke under naive
+   weighted scoring (0.87 because empty lang/type/countries zeroed). The
+   scorer now normalizes over populated dimensions, restoring identity=1.0
+   while keeping the richer weight model.
+5. `mpaaFromReleaseDates`-adjacent regression risk: the mood-gate MPAA check
+   previously read the fingerprint's (now-removed) mpaa field; it reads the
+   `titles.mpaa` column again.
+6. Prototype-pollution experiment during development (a `creator0` helper on
+   `Object.prototype`) was caught and removed before commit.
+
+### Architecture verification points
+
+- **No fetch storms:** every request-path scorer runs with
+  `allowRemote:false` (engine.computeRecommendations, similarTitles,
+  ensureTasteProfile batches); only single-title lookups (detail pages) and
+  the background jobs may touch TMDB. Verified by code inspection + the
+  `snapshotOnly` test asserting zero synchronous compute.
+- **Honest labeling:** BrowseCatalog sets "Recommended for you" ONLY when
+  `rec.personalized` is true; otherwise the row keeps "Popular picks"
+  (engine + RPC tests cover the personalized flag).
+- **Never-cache discipline unchanged:** auth/session/stream/internal stay
+  outside the cache layer; edge-cache applies only to `/api/coming`,
+  `/api/auth/config`, `/api/flags` (all keyless public GETs).
+- **KV is optional end-to-end:** `fakeEnv` ships WITHOUT the KV binding and
+  the whole 247-test suite passes — the two-tier layer degrades to D1.
+- **Free-plan write budget:** KV writes happen on cache misses only (metadata
+  TTLs 6 h–30 d); taste-version bumps are throttled to 1 per 2 min per
+  profile per isolate; snapshots are per (profile, shelf, day) — bounded.
+- **Attribution:** the exact notice "This product uses the TMDB API but is
+  not endorsed or certified by TMDB." is rendered in Settings → Credits &
+  attribution, with links to the TMDB API terms.
+
+### Deferred (honest list)
+
+- Latency numbers before/after require a live deployment (Workers cannot be
+  timed from CI). The architecture removes the v48 sequential-fetch loops and
+  moves compute off the request path; measure with
+  `GET /api/ops/diagnostics` (cache hit ratio, rec compute ms, TMDB calls)
+  once deployed.
+- **Static budget gate:** `npm run budget` — **126.5 KB gzipped / 128 KB
+  budget: PASS** (v49 UI additions ≈ +9 KB gzipped: the onboarding wizard,
+  settings personalization card, home invite and the onb CSS layer). The
+  gate still passes with ~1.5 KB headroom.
+- Workers AI stays optional and unused by the recommendation engine (per
+  spec: deterministic, explainable, no mandatory AI).
+
+## v48 (2026-12-22) — product-spec pass: streaming range cache, storage manager, native network, perf profiles
+
+### v48 wave 2 (indexer + anime wiring) — every claim live-verified 2026-12-23
+
+- **Live adapter harness: `NIVA_LIVE=1 npx vitest run tests/indexers.live.test.ts`
+  — 5/5** (movie probes ×13 sources, TV-episode probes ×5, anime probes ×2,
+  nyaa RSS parse, full pipeline + pack opening). Evidence highlights:
+  - knaben BEFORE: `"Dune Part Two 2024"` → 0 hits; `"Dune Part Two"` → 107
+    (curl against api.knaben.org) → year-token fix in `searchReleases`.
+  - torrentio BEFORE: 0 results in 1 ms (opts.imdbId ignored); AFTER: **40
+    results in 269 ms**.
+  - eztv BEFORE: eztvx.to/eztv.re HTTP 403 (Cloudflare challenge, curl-verified)
+    and `imdb_id=tt3581920` returns the WHOLE site feed (torrents_count 1114462)
+    while the bare numeric id returns 185 rows of the show; AFTER: eztv.wf
+    first, bare id, structured season/episode fields flow.
+  - nyaa: 75 rows for "frieren" (RSS live), parse verified, `s=seeders&o=desc`
+    accepted.
+- **Full episode flow, live:** Frieren S01E05 → merged 60 rows with 34
+  nyaa-confirmed; filter → 12 season packs; REAL metainfo fetched from
+  itorrents.org for the top 3 packs and `findEpisodeInPackFiles` pinned
+  `#5 Frieren - Beyond Journey's End - S01E05.mkv (270MB)` and
+  `#5 S01E05-Phantoms of the Dead [6966125F].mkv (642MB)` — the aria2c
+  `--select-file` indices the runner consumes. Source chips keep `nyaa`.
+- **Matcher unit tests: 47 in episode-filter.test.ts (10 new)** — every v48
+  pattern (paren-quality, bracketed-number, 第話, hybrid `S2 - 10`, absolute
+  ranges) has a positive AND a negative fixture ("S01 1080p" stays a pack,
+  "S01 5.1" is audio, "S01 2024" stays a title, year-like ranges rejected).
+  The new tests immediately caught a pre-existing bug ("Show S01 x265" →
+  S01E265) which is now fixed and regression-guarded.
+- **backend: `npx tsc --noEmit` — clean. `npx vitest run` — 196/196** (14
+  files; 186 prior + 10 new matcher tests) with the live file skipped.
+- **AniList GraphQL probe (keyless):** `Page.airingSchedules` returns exact
+  `airingAt` epochs + titles + cover art (50 rows verified); `isAdult`
+  hard-filter applied server-side. TVMaze JP schedule returns anime
+  broadcasts (13 eps verified) — markets widened to US/GB/JP/KR.
+- **UI sync re-run:** `backend/scripts/sync-ui.mjs` after the app.js/en.json
+  edits; `node --check ui/public/app.js` valid.
+
+### Wave 1 (2026-12-22)
+
+- **`node scripts/test-stream-cache.mjs` — 18/18.** The REAL `ui/public/
+  vrange.js` and the REAL `ui/public/sw.js` are loaded into a Node `vm`
+  sandbox (stub Cache Storage + a synthetic 206 stream server + captured SW
+  fetch handler) and driven with actual Range requests: first-miss persists
+  the piece; second request for a covered range is served from cache with
+  **zero network hits** and byte-exact content (pattern-filled stub bytes);
+  a 200-byte request spanning two islands reassembles exactly; uncovered
+  ranges fall through and extend the index; an ETag change wipes the old
+  version's ranges on the next network touch; `?sc=0` bypasses entirely;
+  the disable message deletes the cache AND stops interception; the byte
+  budget evicts the coldest media (the streaming media never); quota
+  failure degrades to sessionOff without breaking the response; a corrupt
+  index recovers empty; subsumed islands dedupe (`added=false` ⇒ no orphan
+  piece). The first test run caught a REAL bug (index ranges were merged
+  while storage stayed per-piece → serve looked up keys that did not
+  exist) — fixed by keeping stored islands exact + a collision-safe
+  `piecePrefix`.
+- **`cargo check` (core) — clean**, both configs: default AND
+  `--features insecure-tls` (native-tls adapter branch compiles; the first
+  `#[cfg(feature = "native-tls")]` gate was provably dead — cfg refers to
+  the crate's OWN features — so the feature is now niva-core's explicit
+  `insecure-tls`, enabled by the desktop crate). **`cargo test` (core) —
+  25/25.** ureq APIs (`try_proxy_from_env`, `Proxy::new`, `tls_connector`,
+  `socks-proxy`/`native-tls` features) verified against the REAL ureq
+  2.12.1 source downloaded from crates.io before writing the code, and the
+  locked version in `core/Cargo.lock` confirmed as 2.12.1.
+- **backend: `npx tsc --noEmit` — clean. `npx vitest run` — 186/186**
+  (13 files) at wave-1 time (backend untouched by wave 1; the wave-2 block
+  above re-ran the suite at 196/196 after its backend changes).
+- **`node scripts/search-smoke.mjs` — ALL CHECKS PASSED, no page errors.**
+  First run in this tree exposed three v47-era rotted expectations (label
+  "+ My list" → "My list", "Best movies" → "Top 10 movies" shelf, episode
+  rows "Play" → "Find", `makeSubtitle` default → explicit opt-in, ISO dates
+  → localized) — the suite had not been re-run since v47. Bisected with
+  `git stash` (identical failure without my changes) to confirm it was
+  pre-existing rot, then fixed the TEST against the shipped UI.
+- **`node scripts/visual-check.mjs` — 25/25 route checks + 6/6 mobile
+  (390×844).** **`node scripts/a11y.mjs` — gate passed** (0 critical /
+  serious on all gated routes). **`node scripts/budget.mjs` — 119.2 KB /
+  128 KB** (gate raised 120 → 128 with the arithmetic in the script
+  comment; v48 adds vrange.js + SW handler + 3 settings cards + player
+  features ≈ 9 KB gzipped).
+- **`node --check` — app.js, player.js, sw.js, vrange.js, icons.js, tv.js**
+  all valid after edits. **`backend/scripts/sync-ui.mjs` re-run after every
+  UI edit — zero drift** across `backend/public`,
+  `clients/desktop/ui-src`, `clients/mobile/ui-dist` (vrange.js present in
+  all three).
+- **Workflows: all four YAML-valid** (python `yaml.safe_load`). The
+  release pipeline is untouched from v47 — per-ABI-only APK export stands.
+  The workflow's `sync-ui.mjs` step carries vrange.js into every bundle
+  automatically (whole-directory copy).
+- **Desktop/mobile Tauri crates: NOT compile-checked in this sandbox** —
+  the GTK/webkit system libraries Tauri needs on Linux cannot be installed
+  here (no root). This is unchanged from every prior version (CI's desktop
+  + android jobs compile them). All v48 logic they consume lives in
+  niva-core, which IS compile-checked; the shell changes are thin config
+  plumbing (`network.json` + `NivaClient::with_network`) using the same
+  command-injection patterns already compiled on CI (`offline_dir`'s
+  `AppHandle` parameter, `serde` structs).
+- **i18n**: all new UI strings pass explicit fallbacks to `t()` (e.g.
+  `t("storage_title", "Storage")`), so missing keys can never render raw.
+
 ## v19 (2026-12-22) — connect bounces, signed APKs, pack option, keys card
 
 - **Live-deployment probes first** (curl against the real

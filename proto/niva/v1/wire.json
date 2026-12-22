@@ -1,7 +1,7 @@
 {
   "package": "niva.v1",
   "service": "Api",
-  "comment": "Niva wire schema v2 \u2014 single source of truth for the Connect unary protobuf transport. Field keys are the camelCase JSON names used by handlers and clients. Types: string, bool, int32, int64, uint32, double, float, bytes, enum:<Name>, msg:<Name>, repeated:<T>, map<string,string>, json (arbitrary JSON carried as a length-delimited UTF-8 JSON document \u2014 used only for genuinely dynamic payloads: player-settings maps, notification payloads, export rows, chapter lists). Transport: POST /niva.v1.Api/<Method> with content-type application/proto (binary protobuf) or application/json (Connect-JSON). Errors are always JSON {code, message} with the Connect HTTP mapping. UpdateWatchPositionRequest.batch (field 11) flushes a whole offline queue in one POST; WatchPositionResult.batch (field 4) answers it 1:1. WatchJob streams over WebSocket /ws/jobs instead.",
+  "comment": "Niva wire schema v2 — single source of truth for the Connect unary protobuf transport. Field keys are the camelCase JSON names used by handlers and clients. Types: string, bool, int32, int64, uint32, double, float, bytes, enum:<Name>, msg:<Name>, repeated:<T>, map<string,string>, json (arbitrary JSON carried as a length-delimited UTF-8 JSON document — used only for genuinely dynamic payloads: player-settings maps, notification payloads, export rows, chapter lists). Transport: POST /niva.v1.Api/<Method> with content-type application/proto (binary protobuf) or application/json (Connect-JSON). Errors are always JSON {code, message} with the Connect HTTP mapping. UpdateWatchPositionRequest.batch (field 11) flushes a whole offline queue in one POST; WatchPositionResult.batch (field 4) answers it 1:1. WatchJob streams over WebSocket /ws/jobs instead.",
   "enums": {
     "JobStatus": {
       "JOB_STATUS_UNSPECIFIED": 0,
@@ -2413,6 +2413,39 @@
         "k": "year",
         "t": "int32"
       }
+    ],
+    "RetryJobRequest": [
+      {
+        "n": 1,
+        "k": "id",
+        "t": "string"
+      }
+    ],
+    "JobLogEntry": [
+      {
+        "n": 1,
+        "k": "ts",
+        "t": "int64"
+      },
+      {
+        "n": 2,
+        "k": "message",
+        "t": "string"
+      }
+    ],
+    "JobLogList": [
+      {
+        "n": 1,
+        "k": "logs",
+        "t": "repeated:JobLogEntry"
+      }
+    ],
+    "SyncLibraryResult": [
+      {
+        "n": 1,
+        "k": "ids",
+        "t": "repeated:string"
+      }
     ]
   },
   "methods": {
@@ -2623,6 +2656,22 @@
     "ListWanted": [
       "Empty",
       "WantedList"
+    ],
+    "RetryJob": [
+      "RetryJobRequest",
+      "Job"
+    ],
+    "DeleteJob": [
+      "RetryJobRequest",
+      "Empty"
+    ],
+    "GetJobLogs": [
+      "RetryJobRequest",
+      "JobLogList"
+    ],
+    "SyncLibrary": [
+      "Empty",
+      "SyncLibraryResult"
     ]
   }
 }

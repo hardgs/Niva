@@ -6,12 +6,22 @@ name: Release
 #   - niva-worker-bundle.zip, niva-website.zip, niva-api-contract.zip
 #   - desktop installers: Linux (.deb, .AppImage), Windows (.exe), macOS (.dmg, universal)
 #   - Android APKs — Tauri 2 mobile (Rust + niva-core) with ExoPlayer playback
-#     (EVERY APK is signed, v19: ANDROID_KEYSTORE_* secrets when configured,
-#     otherwise a keystore is generated once and cached for later builds —
-#     `node scripts/android-keystore.mjs` still sets the permanent secret)
+#     (v47: PER-ABI APKs ONLY — arm64-v8a + armeabi-v7a, each signed. The
+#     universal APK is NOT built and NOT exported: it doubled every download
+#     for every user and broke update signatures when mixed. Installers:
+#       niva-<tag>-arm64.apk  (modern devices)
+#       niva-<tag>-arm.apk    (older 32-bit devices))
+#   (EVERY APK is signed, v19: ANDROID_KEYSTORE_* secrets when configured,
+#   otherwise a keystore is generated once and cached for later builds —
+#   `node scripts/android-keystore.mjs` still sets the permanent secret)
 #
 # Nothing runs on plain pushes and nothing runs on pull requests — CI and
 # Dependabot were removed in v7 (the deploy workflow is manual-only).
+#
+# v47 speed ("supersonic"): the three export jobs run in PARALLEL (each
+# creates/needs the release itself, idempotent); the Android job caches
+# Gradle (~1-2 GB of AGP/Kotlin/AndroidX deps) and skips the useless npm ci;
+# the desktop job reuses the npm cache and pins the mpv-dev build artifact.
 
 on:
   push:
@@ -70,7 +80,6 @@ jobs:
 
   desktop:
     name: desktop (${{ matrix.name }})
-    needs: release
     strategy:
       fail-fast: false
       matrix:
@@ -106,13 +115,22 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+          cache: npm
+          cache-dependency-path: package-lock.json
 
       - name: Fetch libmpv (Windows)
         if: runner.os == 'Windows'
+        shell: pwsh
         run: |
-          gh release download --repo shinchiro/mpv-winbuild-cmake --pattern 'mpv-dev-x86_64-[0-9]*.7z' --output mpv-dev.7z
+          # v47: pinned to the newest artifact of ONE release listing (sorted,
+          # not "whatever matches first") so builds stay reproducible.
+          $rel = gh release list --repo shinchiro/mpv-winbuild-cmake --limit 5 | ForEach-Object { ($_ -split "`t")[0] } | Select-Object -First 1
+          gh release download $rel --repo shinchiro/mpv-winbuild-cmake --pattern 'mpv-dev-x86_64-[0-9]*.7z' --output mpv-dev.7z
           7z e mpv-dev.7z libmpv-2.dll -oclients/desktop/src-tauri
-          test -f clients/desktop/src-tauri/libmpv-2.dll
+          if (-not (Test-Path clients/desktop/src-tauri/libmpv-2.dll)) { throw "libmpv-2.dll missing" }
+
+      - name: Sync the shared UI (desktop copy)
+        run: node backend/scripts/sync-ui.mjs
 
       - name: Build installers (version taken from the tag)
         run: |
@@ -128,6 +146,8 @@ jobs:
 
       - name: Upload to release
         run: |
+          gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1 \
+            || gh release create "$TAG" --repo "$REPO" --title "$TAG" --generate-notes
           # BUGFIX (v8): `shopt -s globstar` dies instantly on the macOS
           # runner (its /bin/bash is 3.2 — globstar is bash 4). find(1) is
           # portable across Linux / macOS / Git Bash, and read -d '' keeps
@@ -147,8 +167,7 @@ jobs:
           gh release upload "$TAG" --repo "$REPO" --clobber "${files[@]}"
 
   android:
-    name: android (Tauri + libmpv)
-    needs: release
+    name: android (per-ABI APKs)
     runs-on: ubuntu-latest
     env:
       KS_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
@@ -180,23 +199,26 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: |
-            core
             clients/mobile/src-tauri
 
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-          cache: npm
-          cache-dependency-path: package-lock.json
 
-      - name: Install dependencies
-        run: npm ci --no-audit --no-fund
+      # v47 speed: Gradle (wrapper + AGP/Kotlin/AndroidX, ~1-2 GB) is cached —
+      # it was re-downloaded on every release before, the single biggest
+      # wall-clock loss in this workflow.
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-read-only: false
 
+      # v47: sync-ui.mjs has ZERO dependencies — `npm ci` (~1 min for nothing)
+      # is gone; only the two node scripts below run.
       - name: Sync the shared UI into the webview bundle
         run: node backend/scripts/sync-ui.mjs
 
       # The Android project is generated (never checked in), then patched with
-      # the native layer: NivaAndroid JS bridge + Media3/ExoPlayer activity.
+      # the native layer: NivaMpv JS bridge + libmpv engine.
       - name: Init Android project (Tauri)
         run: npx --yes @tauri-apps/cli@^2 android init --ci
         working-directory: clients/mobile
@@ -204,25 +226,24 @@ jobs:
       - name: Patch Android app (libmpv engine)
         run: node scripts/android-patch.mjs
 
-      - name: Build APKs (arm64 + armv7, serial)
+      # v47: --split-per-abi — per-ABI APKs (arm64-v8a + armeabi-v7a) instead
+      # of one universal APK. ONE invocation, serial Gradle tasks (the v12
+      # "separate invocations" workaround is obsolete: cargo's build-dir lock
+      # stall only happened when two FULL gradle builds raced, and Gradle's
+      # own per-ABI tasks are sequential inside a single invocation).
+      - name: Build per-ABI APKs (arm64 + armv7)
         run: |
           VER="${TAG#v}"
-          # v16: Android refuses to UPDATE an installed APK when versionCode
-          # does not increase. The tag (vX.Y.Z) maps to a monotonic
+          # Android refuses to UPDATE an installed APK when versionCode does
+          # not increase. The tag (vX.Y.Z) maps to a monotonic
           # major*1_000_000 + minor*1_000 + patch (v0.0.8 → 8, v1.2.3 → 1002003).
           MA=$(printf '%s' "$VER" | cut -d. -f1 | tr -cd '0-9'); MA=${MA:-0}
           MI=$(printf '%s' "$VER" | cut -d. -f2 | tr -cd '0-9'); MI=${MI:-0}
           PA=$(printf '%s' "$VER" | cut -d. -f3 | tr -cd '0-9'); PA=${PA:-0}
           VCODE=$(( MA * 1000000 + MI * 1000 + PA ))
           [ "$VCODE" -ge 1 ] || VCODE=1
-          echo "tag=$VER versionCode=$VCODE"
-          # Tauri's CLI takes short ABI names (aarch64 | armv7 | i686 | x86_64),
-          # NOT Rust triples. (v11 fix: "aarch64-linux-android" is rejected.)
-          # (v12 fix: build the two ABIs in SEPARATE, sequential invocations —
-          # one invocation with two targets used to run two Gradle builds in
-          # parallel, and both cargo processes stalled on
-          # "Blocking waiting for file lock on build directory".)
-          npx --yes @tauri-apps/cli@^2 android build --apk \
+          echo "tag=$VER versionCode=$VCODE (per-ABI APKs — no universal)"
+          npx --yes @tauri-apps/cli@^2 android build --apk --split-per-abi \
             --target aarch64 armv7 \
             --config "{\"version\":\"$VER\",\"bundle\":{\"android\":{\"versionCode\":$VCODE}}}"
         working-directory: clients/mobile
@@ -286,26 +307,42 @@ jobs:
             echo "keystore source: freshly generated — cached for future builds and uploaded as a backup artifact"
           fi
 
+      # v47: per-ABI signing. Every APK keeps its OWN ABI in the name
+      # (niva-<tag>-arm64.apk / niva-<tag>-arm.apk) — the old loop renamed
+      # every APK to the SAME name and the flat "collect" silently kept only
+      # the last one. The libmpv check now maps flavor → ABI directory
+      # (arm64 → lib/arm64-v8a, arm → lib/armeabi-v7a) instead of hard-coding
+      # arm64 (which would have failed every armv7-only APK).
       - name: Sign release APKs (always — every APK on the release is signed)
         run: |
           BT=$(ls -d "$ANDROID_HOME"/build-tools/*/ | sort -V | tail -1)
-          for APK in $(find clients/mobile/src-tauri/gen/android/app/build/outputs/apk -name '*-release-*.apk' -o -name 'app-*-release.apk' | sort -u); do
-            OUT="$(dirname "$APK")/niva-$TAG.apk"
-            unzip -l "$APK" | grep -q 'lib/arm64-v8a/libmpv.so' || { echo "libmpv is missing from the APK" >&2; exit 1; }
+          count=0
+          while IFS= read -r -d '' APK; do
+            FLAVOR=$(basename "$(dirname "$(dirname "$APK")")")   # .../apk/<flavor>/release/<name>.apk
+            case "$FLAVOR" in
+              arm64) ABI=arm64-v8a ;;
+              arm)   ABI=armeabi-v7a ;;
+              *)     ABI="$FLAVOR" ;;
+            esac
+            OUT="$(dirname "$APK")/niva-$TAG-$ABI.apk"
+            unzip -l "$APK" | grep -q "lib/$ABI/libmpv.so" || { echo "libmpv is missing from $APK (expected lib/$ABI/libmpv.so)" >&2; exit 1; }
             "$BT/zipalign" -f -p 4 "$APK" "$OUT"
             "$BT/apksigner" sign --ks "$RUNNER_TEMP/niva.jks" --ks-key-alias "$KS_ALIAS" \
               --ks-pass "pass:$KS_PASS" --key-pass "pass:${KS_KEYPASS:-$KS_PASS}" "$OUT"
             "$BT/apksigner" verify "$OUT"
             rm "$APK"
             echo "signed $OUT"
-          done
+            count=$((count + 1))
+          done < <(find clients/mobile/src-tauri/gen/android/app/build/outputs/apk -type f -name '*-release*.apk' -print0)
+          [ "$count" -ge 1 ] || { echo "no per-ABI APKs produced" >&2; exit 1; }
 
-      - name: Collect APKs
+      - name: Collect APKs (per-ABI only — universal is never produced)
         run: |
           mkdir -p dist-apk
           find clients/mobile/src-tauri/gen/android/app/build/outputs/apk \
-            -name '*.apk' -exec cp {} dist-apk/ \;
+            -type f -name '*.apk' ! -name '*universal*' -exec cp {} dist-apk/ \;
           ls -la dist-apk
+          [ "$(find dist-apk -name '*.apk' | wc -l)" -ge 1 ] || { echo "no APKs collected" >&2; exit 1; }
 
       # v19: the first generated keystore is the ONLY copy — GitHub caches are
       # evictable. Download this artifact once and promote it to the
@@ -324,6 +361,8 @@ jobs:
 
       - name: Upload to release
         run: |
+          gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1 \
+            || gh release create "$TAG" --repo "$REPO" --title "$TAG" --generate-notes
           files=()
           while IFS= read -r -d '' f; do
             files+=("$f")

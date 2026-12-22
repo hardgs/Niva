@@ -63,6 +63,23 @@ export function seedByImdb(imdbId: string): CatalogItem | null {
   return SEED.titles.find((t) => t.imdbId === imdbId) ?? null;
 }
 
+/** v49: first N verified seed titles (poster-complete) — the onboarding
+ *  fallback when TMDB is not configured, so taste discovery always works. */
+export function seedCatalogTitles(n: number): CatalogItem[] {
+  const preferred = ["vitrin", "best_movies", "best_series", "best_animation", "new"];
+  const seen = new Set<string>();
+  const out: CatalogItem[] = [];
+  for (const row of preferred) {
+    for (const t of inSeedRow(row)) {
+      if (seen.has(t.imdbId)) continue;
+      seen.add(t.imdbId);
+      out.push(t);
+      if (out.length >= n) return out;
+    }
+  }
+  return out;
+}
+
 /** Deterministic day rotation: the same list for everyone today, a different
  *  order tomorrow — the shelf feels alive without any user data. */
 function rotate(list: CatalogItem[], salt: string): CatalogItem[] {
@@ -73,22 +90,25 @@ function rotate(list: CatalogItem[], salt: string): CatalogItem[] {
   return [...list.slice(k), ...list.slice(0, k)];
 }
 
-/** GET home rows. `profileId` (optional) personalizes "Recommended for you". */
+/** GET home rows. v49: the third row is honestly labelled — it only says
+ *  "Recommended for you" when a REAL personalized shelf is injected on top
+ *  (api-catalog.ts BrowseCatalog, snapshot-backed). Without personalization
+ *  data it keeps the honest "Popular picks" label and the day rotation. */
 export function buildCatalogRows(env: Env, profileId: string): CatalogRow[] {
+  void profileId; // legacy signature kept — personalization happens in the RPC
   const rows: CatalogRow[] = [
     { id: "vitrin", title: ROW_LABELS.vitrin, items: inSeedRow("vitrin") },
     { id: "new", title: ROW_LABELS.new, items: rotate(inSeedRow("new"), "new") },
     {
       id: "recommended",
-      title: ROW_LABELS.best_movies,
-      items: rotate([...inSeedRow("best_movies"), ...inSeedRow("best_series")], `rec:${profileId}:${env.JWT_SECRET.slice(0, 8)}`).slice(0, 18),
+      title: "Popular picks",
+      items: rotate([...inSeedRow("best_movies"), ...inSeedRow("best_series")], `pop:${Math.floor(Date.now() / 86400_000)}`).slice(0, 18),
     },
     { id: "best_movies", title: ROW_LABELS.best_movies, items: inSeedRow("best_movies") },
     { id: "best_series", title: ROW_LABELS.best_series, items: inSeedRow("best_series") },
     { id: "best_animation", title: ROW_LABELS.best_animation, items: inSeedRow("best_animation") },
   ];
-  // "Recommended for you" gets its own label when the profile is known.
-  if (profileId) rows[2].title = "Recommended for you";
+  void env;
   return rows.map((r) => ({ ...r, items: r.items.slice(0, 20) }));
 }
 

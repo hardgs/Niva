@@ -13,7 +13,7 @@ import { timingSafeEq, uuid } from "../util";
 
 // Timing-safe compare (v12 fix): the x-niva-admin token was compared with
 // ===, which leaks prefix matches under timing analysis.
-function adminOk(req: Request, env: Env): boolean {
+export function adminOk(req: Request, env: Env): boolean {
   return !!env.ADMIN_TOKEN && timingSafeEq(req.headers.get("x-niva-admin") ?? "", env.ADMIN_TOKEN);
 }
 

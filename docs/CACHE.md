@@ -1,17 +1,65 @@
-# Niva cache policy (UPDATE 4)
+# Niva cache policy (UPDATE 4 / v49)
 
-All caching is backed by the **D1 `kv` table** through
-`backend/src/lib/cache.ts` (`getOrFetch`) — no Cloudflare KV, no Cache API
-dependency. Media never enters this layer.
+Caching is TWO-TIER since v49: an optional **real Cloudflare Workers KV**
+namespace (`KV` binding) sits in front of the durable **D1 `kv` table**;
+both are managed by `backend/src/lib/kv.ts`, and the request cache
+(`getOrFetch`, stampede protection, SWR) lives in
+`backend/src/lib/cache.ts`. Public, non-personalized GET responses are
+additionally served from the **Cache API** (`lib/edge-cache.ts`). Media
+never enters any of these layers.
+
+## Tier rules (v49)
+
+- D1 is the source of truth: EVERY write lands in the D1 `kv` table first
+  (JSON envelope `{v, exp}`), so deployments without the KV binding behave
+  exactly like v48.
+- KV-eligible key prefixes (high-read, low-write, non-sensitive public
+  metadata): `v2:tmdb:*`, `v2:fingerprint:*`, `v1:fingerprint:*`,
+  `v2:catalog:*`, `v1:title:*`, `v1:search:imdb:*`, `v1:moods`,
+  `v1:decide_fallbacks`, `v2:genres:*`, `v2:onboard-titles:*`,
+  `v1:screenwise:*`, `v1:parents:*`. For these, reads try KV first (KV rows
+  auto-expire, so any hit is fresh by construction) and fall back to the D1
+  envelope on miss/expiration/error.
+- Everything else — locks (`v1:lock:*`), flags (`v1:flags:global`), sealed
+  tokens, rate-limit counters, per-profile prefs — is D1-only (transactional,
+  tiny, no KV write budget).
+- KV writes are BEST-EFFORT and happen on cache MISSES only:
+  - TTLs are long (TMDB details 7 d, find-mappings 30 d, genres 7 d,
+    discover 6 h, trending 3 h, fingerprints 30 d) so the Free-plan write
+    budget (1k/day) is never the bottleneck.
+  - Rows shorter than 60 s TTL or without TTL stay D1-only.
+  - Quota errors ("too many writes") and outages are logged and swallowed —
+    the D1 copy keeps serving; KV exhaustion degrades, never fails.
+- Taste vectors (`v2:taste:{profile_id}`) live in D1 with a 5-minute
+  read-through cache and are dropped (kvDel, both tiers) on invalidation.
+- Recommendation snapshots (`rec_snapshots` table) are durable D1 rows, NOT
+  kv entries — they are per-profile state, not a public cache.
+
+## Cache API (edge) — v49
+
+`withEdgeCache(req, ctx, {ttl}, origin)` caches PUBLIC, identical-for-everyone
+GET responses at the Cloudflare edge: `/api/coming` (600 s + SWR),
+`/api/auth/config` (300 s), `/api/flags` (120 s). Freshness uses a
+`x-niva-cached-at` stamp (the Cache API does not expose `Age`); stale-within-
+SWW serves cached + revalidates in `waitUntil`; only 2xx origins are stored.
+Anything authenticated, user-specific or personalized is NEVER edge-cached —
+the cache key is the URL, so a private response would leak across users.
 
 ## TTL table
 
 | Namespace | Key | TTL | SWR | Notes |
 |---|---|---|---|---|
-| title | `v1:title:{imdb_id}` | 24 h | yes | metadata incl. MPAA, runtime (OMDb) |
+| tmdb details | `v2:tmdb:movie:{id}` / `v2:tmdb:tv:{id}` | 7 d | yes | normalized metadata + certification |
+| tmdb find | `v2:tmdb:find:{imdb_id}` | 30 d | yes | IMDb → TMDB id mapping (never changes) |
+| tmdb discover | `v2:tmdb:discover:{opts}` | 6 h | yes | discovery/onboarding feeds |
+| tmdb trending | `v2:tmdb:trending:{kind}:{window}` | 3 h | yes | |
+| genres | `v2:genres:all` | 7 d | yes | TMDB lists; static fallback without a token |
+| onboard titles | `v2:onboard-titles:{profile}:{genres}` | 6 h | no | onboarding poster set (per profile) |
+| taste | `v2:taste:{profile_id}` | 5 min | no | dropped on every bump; D1 authoritative |
+| title | `v1:title:{imdb_id}` | 24 h | yes | metadata incl. MPAA, runtime (OMDb fallback) |
 | search | `v1:search:{query_hash}:{s}:{e}` | 1 h | yes | multi-indexer merge |
 | imdb suggest | `v1:search:imdb:{query}` | 24 h | yes | canonical tt ids for the search box |
-| fingerprint | `v1:fingerprint:{imdb_id}` | none | — | weighted Jaccard vector; persistent, overwritten on recompute |
+| fingerprint | `v1:fingerprint:{imdb_id}` / `v2:fingerprint:…` | 30 d | — | v2 = TMDB entities; persistent, overwritten on recompute |
 | recs | `v1:recs:{profile_id}:{seed_hash}` | 1 h | yes | profile-keyed |
 | top | `v1:top:{list_kind}` | 1 h | yes | |
 | screenwise | `v1:screenwise:{imdb_id}` | 24 h | yes | |

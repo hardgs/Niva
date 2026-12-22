@@ -12,8 +12,15 @@ hmac = "0.12"
 sha2 = "0.10"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
-ureq = { version = "2", default-features = true, features = ["json"] }
+ureq = { version = "2", default-features = true, features = ["json", "socks-proxy", "native-tls"] }
 rusqlite = { version = "0.31", features = ["bundled"] }
+
+[features]
+# Compiles in the insecure-TLS code path (BuildAgent honors
+# allow_insecure_tls). Default OFF — the branch only activates when the user
+# explicitly approves it at runtime, and the feature is only enabled by the
+# desktop shell that ships the Settings → Network toggle.
+insecure-tls = []
 
 [lib]
 name = "niva_core"

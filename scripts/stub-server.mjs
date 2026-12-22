@@ -489,14 +489,38 @@ export async function startStubServer({ session = true } = {}) {
     if (req.method === "GET" && url.pathname.startsWith("/api/")) return send({ items: [], stats: rest["/api/year-in-review"].stats });
     if (url.pathname.startsWith("/stream/")) {
       // UPDATE 13 — audio-track exports get REAL playable bytes (a 1 s 8 kHz
-      // tone) so the player's external <audio> can actually load in tests;
-      // the muxed video still serves the old empty body.
+      // tone) so the player's external <audio> can actually load in tests.
+      // v47: the muxed video gets a REAL fixture too — synthesized once at
+      // boot with ffmpeg (31 min at 64x48 so deep links can actually seek;
+      // the old empty body made loadedmetadata never fire and every
+      // resume/deep-link behavior untestable). No ffmpeg → empty-body
+      // fallback (old behavior).
       const AUDIO_RE = /\.(m4a|mp3|opus|ogg|flac|mka|aac)$/i;
       if (AUDIO_RE.test(url.pathname)) {
         const wav = Buffer.from(WAV_B64, "base64");
         res.writeHead(200, { "content-type": "audio/wav", "content-length": String(wav.length) });
         return res.end(wav);
       }
+      try {
+        const fixture = await videoFixture();
+        if (fixture) {
+          const range = req.headers.range;
+          if (range && /^bytes=(\d+)-(\d*)$/.test(range)) {
+            const [, a, b] = range.match(/^bytes=(\d+)-(\d*)$/);
+            const start = Number(a);
+            const end = b ? Math.min(Number(b), fixture.length - 1) : fixture.length - 1;
+            res.writeHead(206, {
+              "content-type": "video/mp4",
+              "content-length": String(end - start + 1),
+              "content-range": `bytes ${start}-${end}/${fixture.length}`,
+              "accept-ranges": "bytes",
+            });
+            return res.end(fixture.subarray(start, end + 1));
+          }
+          res.writeHead(200, { "content-type": "video/mp4", "content-length": String(fixture.length), "accept-ranges": "bytes" });
+          return res.end(fixture);
+        }
+      } catch { /* fall through to the empty body */ }
       res.writeHead(200, { "content-type": "video/mp4", "content-length": "0" });
       return res.end();
     }

@@ -21,6 +21,13 @@
 //   Absolute (anime + long-runners)
 //     [Group] Show - 12 [1080p][AAC] / Show - 12v2 - Ep Title [1080p]
 //     Show.Name.-.12.[1080p] / [Group] Show 12 [1080p] / Show #12
+//     [SubsPlease] Show - 12 (1080p)          — paren-quality form (v48)
+//     [Group][Show][12][1080p]                — bracket-bracket form (v48)
+//     Show - 29-38 [BDRip]                    — absolute RANGE batch (v48)
+//     [Group] Show 第12話 [1080p]              — CJK episode token (v48)
+//   Hybrid season+absolute (Sonarr parses these as SxxEyy — v48, verified on
+//   live Knaben/nyaa rows like "[SubsPlease] Frieren S2 - 10 (1080p)")
+//     Show S2 - 10 (1080p) / Show.S02.10 / Show S2 10
 //   Guarded against look-alikes: 1920x1080, x264/x265, H.264, AAC2.0,
 //     "10bit", years like ".2013.", "Se7en", resolution tokens, "S.W.A.T".
 //
@@ -46,6 +53,8 @@ export interface EpisodeInfo {
   episodeEnd: number | null;
   /** Anime flat episode number, or null. */
   absolute: number | null;
+  /** Inclusive upper absolute for range batches ("[29-38]", v48). */
+  absoluteEnd: number | null;
   /** "YYYY-MM-DD" for date-based daily shows. */
   date: string | null;
   /** Text before the numbering marker — the show-title region. */
@@ -54,7 +63,7 @@ export interface EpisodeInfo {
 
 const NONE = (name: string): EpisodeInfo => ({
   kind: "none", season: null, seasonEnd: null, episode: null,
-  episodeEnd: null, absolute: null, date: null, titlePart: name,
+  episodeEnd: null, absolute: null, absoluteEnd: null, date: null, titlePart: name,
 });
 
 /** Word→number for "Complete First Season"-style packs. */
@@ -71,6 +80,19 @@ const SEASON_WORDS: Record<string, number> = {
 // letter so "1920xs01" nonsense can't appear.
 const SXXEYY_RE =
   /\bs(\d{1,2})[\s._-]*e(\d{1,3})(?:[\s._-]*(?:e|-|to|–)[\s._-]*(\d{1,3}))?/i;
+
+// v48 HYBRID season+absolute: "Frieren S2 - 10 (1080p)" · "Show.S02.10" ·
+// "Show S1 05" — the anime convention that lost the "E". Sonarr parses these
+// as SxxEyy, so we do too. Runs RIGHT AFTER SXXEYY (which owns "S01-E05") and
+// BEFORE the season-pack token (which would otherwise read "S2" as a pack).
+// Guards: the trailing number is 1-3 digits, not followed by a letter/digit
+// ("S01 1080p" / "S01 720p" / "S01 10bit" / "S01 x265" never fire) nor by a
+// single-decimal audio token ("S01 5.1", "S01 2.0" — but "S01.10.1080p" still
+// parses, because ".10" then "80" is not a lone decimal); year-like followers
+// ("S01 2024") are rejected in the parser body. Separator {1,3} covers the
+// live-verified "S2 - 10" spacing (space-dash-space).
+const SXX_NUM_RE =
+  /\bs(\d{1,2})[\s._-]{1,3}(\d{1,3})(?![\da-z]|\.\d(?!\d))/i;
 
 // "Season 1 Episode 5" · "Season.1.Episode.5" · "Season 1, Episode 5" ·
 // "Season 1 Ep 5" · "Season 1 E5" (the last one is deliberately last-resort
@@ -117,17 +139,31 @@ const OVA_RE = /(?:^|[\s._\-(\[])(?:ova|oav|ona|ncoped|ncop|nced)(?=[\s._\)-]|$)
 
 // Absolute (anime) numbering, last resort:
 //   "[Group] Show - 12 [1080p]"  → dash form, bracket lookahead
+//   "[SubsPlease] Show - 12 (1080p)" → dash form, paren lookahead (v48 — the
+//     single most common nyaa/SubsPlease shape; the old bracket-only lookahead
+//     silently dropped EVERY one of these rows in episode mode)
 //   "Show - 12 - Episode Title" → dash form, dash lookahead
 //   "Show.Name.-.12.[1080p]"     → dotted dash form
 //   "[Group] Show 12 [1080p]"     → space + opening bracket
+//   "[Group] Show 12 (1080p)"     → space + paren (v48)
+//   "][12][1080p]"               → bracket-bracket anime form (v48)
 //   "Show #12"                   → hash form
 //   "Show - 12v2 [1080p]"         → version suffix
+//   "Show 第12話"                 → CJK episode token (v48, nyaa raws)
 // Years (1920-2099) are rejected in dash/space forms ("Movie - 2019") — real
 // anime episode counts stay well below that (the longest shows ever are <1200).
-const ABS_DASH_RE = /[\s._-][-–]?[\s._]*(\d{1,4})(?:v\d)?[\s._]*(?=[\][-]|$)/;
+const ABS_DASH_RE = /[\s._-][-–]?[\s._]*(\d{1,4})(?:v\d)?[\s._]*(?=[\]\[)(\-–]|$)/;
 const ABS_BRACKET_RE = /\s(\d{1,4})(?:v\d)?\s*\[/;
+const ABS_PAREN_RE = /\s(\d{1,4})(?:v\d)?\s*\(/;
+const ABS_BRACKETS_RE = /\[\s*(\d{1,4})(?:v\d)?\s*\]/;
 const ABS_END_RE = /\s(\d{1,4})(?:v\d)?\s*$/;
 const ABS_HASH_RE = /#(\d{1,4})(?![\da-z])/;
+// Absolute RANGE batch: "Show - 29-38 [BDRip]" / "[Show][29-38][BDRip]" —
+// one torrent carrying episodes 29 THROUGH 38 (common nyaa batch form). The
+// matcher treats a want inside the range as an exact hit (v48).
+const ABS_RANGE_RE = /(?:^|[\s._\[(【\[])\s*[-–]?\s*(\d{1,4})\s*[-–~]\s*(\d{1,4})(?![\da-z])/;
+// CJK episode token: 第12話 / 第12话 — nyaa raw + Chinese fansub groups.
+const ABS_CJK_RE = /[\s._[(【\[]?第\s*(\d{1,4})\s*[話话]/;
 const isYearLike = (n: number) => n >= 1920 && n <= 2099;
 
 // ---------------------------------------------------------------------------
@@ -204,9 +240,33 @@ export function parseReleaseEpisode(name: string): EpisodeInfo {
       episode,
       episodeEnd: episodeEnd && episode && episodeEnd > episode ? episodeEnd : null,
       absolute: null,
+      absoluteEnd: null,
       date: null,
       titlePart: raw.slice(0, se.index),
     };
+  }
+
+  // 1b. v48 HYBRID season+number: "Frieren S2 - 10 (1080p)" → S02E10. Must run
+  // before the season-pack token (which would swallow "S2" as a pack) and
+  // after SXXEYY (which owns every form that keeps the "E"). Year-like or
+  // zero followers are not episodes.
+  const hy = SXX_NUM_RE.exec(raw);
+  if (hy) {
+    const season = nz(hy[1]);
+    const episode = nz(hy[2]);
+    if (season && episode && episode > 0 && !isYearLike(Number(hy[2])) && season !== 0) {
+      return {
+        kind: "episode",
+        season,
+        seasonEnd: null,
+        episode,
+        episodeEnd: null,
+        absolute: null,
+        absoluteEnd: null,
+        date: null,
+        titlePart: raw.slice(0, hy.index),
+      };
+    }
   }
 
   // 2. "Season 1 Episode 5" word form.
@@ -219,6 +279,7 @@ export function parseReleaseEpisode(name: string): EpisodeInfo {
       episode: nz(sw[2]),
       episodeEnd: null,
       absolute: null,
+      absoluteEnd: null,
       date: null,
       titlePart: raw.slice(0, sw.index),
     };
@@ -229,12 +290,12 @@ export function parseReleaseEpisode(name: string): EpisodeInfo {
   const di = DATE_ISO_RE.exec(raw);
   if (di) {
     const date = validDate(Number(di[1]), Number(di[2]), Number(di[3]));
-    if (date) return { kind: "date", season: null, seasonEnd: null, episode: null, episodeEnd: null, absolute: null, date, titlePart: raw.slice(0, di.index) };
+    if (date) return { kind: "date", season: null, seasonEnd: null, episode: null, episodeEnd: null, absolute: null, absoluteEnd: null, date, titlePart: raw.slice(0, di.index) };
   }
   const du = DATE_US_RE.exec(raw);
   if (du) {
     const date = validDate(Number(du[3]), Number(du[1]), Number(du[2]));
-    if (date) return { kind: "date", season: null, seasonEnd: null, episode: null, episodeEnd: null, absolute: null, date, titlePart: raw.slice(0, du.index) };
+    if (date) return { kind: "date", season: null, seasonEnd: null, episode: null, episodeEnd: null, absolute: null, absoluteEnd: null, date, titlePart: raw.slice(0, du.index) };
   }
 
   // 4. 1x05 form.
@@ -242,8 +303,10 @@ export function parseReleaseEpisode(name: string): EpisodeInfo {
   if (xy) {
     const season = nz(xy[1]);
     const episode = nz(xy[2]);
-    // "0x264" / "0x265" are codec tokens ("AAC2.0.x265"), never episodes.
-    if (!(season === 0 && (episode === 264 || episode === 265))) {
+    // "0x264" / "1x265" / "2x265" are codec tokens ("Show.S01.x265",
+    // "AAC2.0.x265"), never episodes — v48 rejects 264/265 in ANY season
+    // (live-found pre-existing bug: "Show S01 x265" parsed as S01E265).
+    if (!(episode === 264 || episode === 265)) {
       return {
         kind: "episode",
         season,
@@ -251,6 +314,7 @@ export function parseReleaseEpisode(name: string): EpisodeInfo {
         episode,
         episodeEnd: null,
         absolute: null,
+        absoluteEnd: null,
         date: null,
         titlePart: raw.slice(0, xy.index),
       };
@@ -270,6 +334,7 @@ export function parseReleaseEpisode(name: string): EpisodeInfo {
         episode,
         episodeEnd: null,
         absolute: null,
+        absoluteEnd: null,
         date: null,
         titlePart: raw.slice(0, be.index),
       };
@@ -279,10 +344,10 @@ export function parseReleaseEpisode(name: string): EpisodeInfo {
   // 6. Specials without S00E05: OVA/ONA/NCOP/"SP 5".
   const spn = SPECIAL_NUM_RE.exec(raw);
   if (spn) {
-    return { kind: "special", season: 0, seasonEnd: null, episode: nz(spn[1]), episodeEnd: null, absolute: null, date: null, titlePart: raw.slice(0, spn.index) };
+    return { kind: "special", season: 0, seasonEnd: null, episode: nz(spn[1]), episodeEnd: null, absolute: null, absoluteEnd: null, date: null, titlePart: raw.slice(0, spn.index) };
   }
   if (OVA_RE.test(raw)) {
-    return { kind: "special", season: 0, seasonEnd: null, episode: null, episodeEnd: null, absolute: null, date: null, titlePart: raw };
+    return { kind: "special", season: 0, seasonEnd: null, episode: null, episodeEnd: null, absolute: null, absoluteEnd: null, date: null, titlePart: raw };
   }
 
   // 7. Multi-season packs: "S01-S05" (before the single-season pack token —
@@ -298,6 +363,7 @@ export function parseReleaseEpisode(name: string): EpisodeInfo {
       episode: null,
       episodeEnd: null,
       absolute: null,
+      absoluteEnd: null,
       date: null,
       titlePart: raw.slice(0, sr.index),
     };
@@ -315,6 +381,7 @@ export function parseReleaseEpisode(name: string): EpisodeInfo {
       episode: null,
       episodeEnd: null,
       absolute: null,
+      absoluteEnd: null,
       date: null,
       titlePart: raw.slice(0, swp.index),
     };
@@ -333,6 +400,7 @@ export function parseReleaseEpisode(name: string): EpisodeInfo {
         episode: null,
         episodeEnd: null,
         absolute: null,
+        absoluteEnd: null,
         date: null,
         titlePart: raw.slice(0, cs.index),
       };
@@ -341,7 +409,7 @@ export function parseReleaseEpisode(name: string): EpisodeInfo {
 
   // 10. Whole-series packs: "The Complete Series" / "Complete Collection".
   if (COMPLETE_SERIES_RE.test(raw)) {
-    return { kind: "pack", season: 1, seasonEnd: 99, episode: null, episodeEnd: null, absolute: null, date: null, titlePart: raw.slice(0, COMPLETE_SERIES_RE.exec(raw)?.index ?? 0) || raw };
+    return { kind: "pack", season: 1, seasonEnd: 99, episode: null, episodeEnd: null, absolute: null, absoluteEnd: null, date: null, titlePart: raw.slice(0, COMPLETE_SERIES_RE.exec(raw)?.index ?? 0) || raw };
   }
 
   // 11. Standalone "S01" season-pack token.
@@ -355,25 +423,43 @@ export function parseReleaseEpisode(name: string): EpisodeInfo {
       episode: null,
       episodeEnd: null,
       absolute: null,
+      absoluteEnd: null,
       date: null,
       titlePart: raw.slice(0, sp.index),
     };
   }
 
   // 12. Absolute (anime) numbering — LAST resort, every guarded form.
+  //     v48: RANGE batches first ("- 29-38" / "[29-38]" — one torrent with
+  //     episodes 29 through 38), then the single-number forms.
   const hash = ABS_HASH_RE.exec(raw);
   if (hash) {
     const n = nz(hash[1]);
     if (n !== null && n > 0) {
-      return { kind: "absolute", season: null, seasonEnd: null, episode: null, episodeEnd: null, absolute: n, date: null, titlePart: raw.slice(0, hash.index) };
+      return { kind: "absolute", season: null, seasonEnd: null, episode: null, episodeEnd: null, absolute: n, absoluteEnd: null, date: null, titlePart: raw.slice(0, hash.index) };
     }
   }
-  for (const re of [ABS_DASH_RE, ABS_BRACKET_RE, ABS_END_RE]) {
+  const range = ABS_RANGE_RE.exec(raw);
+  if (range) {
+    const a = nz(range[1]);
+    const b = nz(range[2]);
+    if (a !== null && a > 0 && b !== null && b > a && !isYearLike(b)) {
+      return { kind: "absolute", season: null, seasonEnd: null, episode: null, episodeEnd: null, absolute: a, absoluteEnd: b, date: null, titlePart: raw.slice(0, range.index) };
+    }
+  }
+  const cjk = ABS_CJK_RE.exec(raw);
+  if (cjk) {
+    const n = nz(cjk[1]);
+    if (n !== null && n > 0 && !isYearLike(n)) {
+      return { kind: "absolute", season: null, seasonEnd: null, episode: null, episodeEnd: null, absolute: n, absoluteEnd: null, date: null, titlePart: raw.slice(0, cjk.index) };
+    }
+  }
+  for (const re of [ABS_DASH_RE, ABS_BRACKETS_RE, ABS_BRACKET_RE, ABS_PAREN_RE, ABS_END_RE]) {
     const m = re.exec(raw);
     if (!m) continue;
     const n = nz(m[1]);
     if (n === null || n === 0 || isYearLike(n)) continue;
-    return { kind: "absolute", season: null, seasonEnd: null, episode: null, episodeEnd: null, absolute: n, date: null, titlePart: raw.slice(0, m.index) };
+    return { kind: "absolute", season: null, seasonEnd: null, episode: null, episodeEnd: null, absolute: n, absoluteEnd: null, date: null, titlePart: raw.slice(0, m.index) };
   }
 
   return NONE(raw);
@@ -396,6 +482,16 @@ export function splitQueryEpisode(query: string): { title: string; season: numbe
   }
   const xy = XYY_RE.exec(q);
   if (xy) return { title: q.slice(0, xy.index).trim(), season: nz(xy[1]), episode: nz(xy[2]) };
+  // v48 hybrid: "Frieren S2 - 10" — the anime form that lost the "E".
+  // Year-like followers ("Show S01 2024") stay a title, not an episode.
+  const hy = SXX_NUM_RE.exec(q);
+  if (hy) {
+    const s = nz(hy[1]);
+    const e = nz(hy[2]);
+    if (s && e && e > 0 && !isYearLike(Number(hy[2]))) {
+      return { title: q.slice(0, hy.index).trim(), season: s, episode: e };
+    }
+  }
   // Trailing "S01" only — not an inner token ("S.W.A.T 2017" stays a title).
   const sp = /\bs(\d{1,2})$/i.exec(q);
   if (sp) return { title: q.slice(0, sp.index).trim(), season: nz(sp[1]), episode: null };
@@ -443,14 +539,27 @@ export function matchEpisode(p: EpisodeInfo, want: EpisodeWant): EpisodeMatchRes
 
   // Anime absolute numbering.
   if (p.kind === "absolute") {
-    if (want.absolute != null && p.absolute === want.absolute) {
-      return { bucket: "exact", match: "absolute", label: `#${p.absolute}` };
-    }
-    // Fallback when the client could not compute an absolute number: a
-    // first-season click (or an episode-only want) may still be numbered
-    // absolutely by the release.
-    if (p.absolute != null && wEpisode != null && p.absolute === wEpisode && (wSeason == null || wSeason === 1)) {
-      return { bucket: "exact", match: "absolute", label: `#${p.absolute}` };
+    const a = p.absolute;
+    const aEnd = p.absoluteEnd ?? a; // v48: range batches ("- 29-38") carry an end
+    if (a != null) {
+      if (want.absolute != null && want.absolute >= a && want.absolute <= (aEnd ?? a)) {
+        return {
+          bucket: "exact",
+          match: p.absoluteEnd && p.absoluteEnd !== a ? "range" : "absolute",
+          label: p.absoluteEnd && p.absoluteEnd !== a ? `#${a}-${p.absoluteEnd}` : `#${a}`,
+        };
+      }
+      // Fallback when the client could not compute an absolute number: a
+      // first-season click (or an episode-only want) may still be numbered
+      // absolutely by the release. Season-2+ wants must NOT fall back —
+      // "S02E05" is rarely "#05" (Sonarr maps absolutes through TVDB first).
+      if (wEpisode != null && wEpisode >= a && wEpisode <= (aEnd ?? a) && (wSeason == null || wSeason === 1)) {
+        return {
+          bucket: "exact",
+          match: p.absoluteEnd && p.absoluteEnd !== a ? "range" : "absolute",
+          label: p.absoluteEnd && p.absoluteEnd !== a ? `#${a}-${p.absoluteEnd}` : `#${a}`,
+        };
+      }
     }
     return null;
   }
@@ -537,6 +646,7 @@ export function filterEpisodeResults<T extends FilterableRow>(
         episode: row.episode,
         episodeEnd: null,
         absolute: null,
+        absoluteEnd: null,
         date: null,
         titlePart: row.releaseName,
       };

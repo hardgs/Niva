@@ -3,6 +3,353 @@
 All notable changes to Niva are documented here. Format follows
 [Keep a Changelog](https://keepachangelog.com); versioning is SemVer.
 
+## v49 — recommendation intelligence, TMDB as the primary metadata provider, first-time personalization, and the real-Cloudflare storage architecture
+
+### Recommendation engine (recs/engine.ts, recs/taste.ts, recs/fingerprint.ts)
+- **Fingerprint v2 replaces the OMDb-string fingerprint.** Entities now carry
+  stable TMDB ids (`genres: [{id:"27",name:"Horror"}]`), keywords are REAL
+  TMDB keywords (the v48 code manufactured "keywords" by SPLITTING GENRE
+  NAMES — removed), cast is top-8 by billing, and the fingerprint adds
+  creators, original language, release decade, runtime bucket
+  (short/standard/long), production countries and movie/tv type. Legacy v1
+  fingerprints stay readable forever: `parseFingerprint` maps them to
+  name-keyed entities so old rows keep scoring and upgrade themselves lazily.
+- **Similarity is weighted and normalized over POPULATED dimensions** —
+  unknown lang/type/runtime on either side excludes that dimension instead of
+  silently zeroing it, so identical fingerprints always score 1.0 and
+  disjoint ones 0.0 whatever data each side has. Weights (documented in
+  `SIMILARITY_WEIGHTS`): genre .30, keywords .22, cast .12, director .09,
+  decade .06, type .05, lang .05, country .04, creator .04, runtime .03.
+- **Per-profile taste vectors** (`profile_taste` table): weighted maps of
+  genres / keywords / people / languages / decades / runtimes / movie-vs-tv
+  built from ratings (5★ ≈ +1.0 … 1★ ≈ −0.8), completions (+0.6), watchlist
+  (+0.5), starts (+0.25), abandoned starts (−0.2), favorites (+0.8) and
+  onboarding answers — every weight configurable (`SIGNAL_WEIGHTS`), with a
+  120-day half-life time decay (one old choice cannot distort the profile),
+  per-entity clamping and section normalization.
+- **Modular scoring + diversity.** `scoreTitle` produces per-dimension parts;
+  `explain()` derives the shelf reason ONLY from real metadata overlaps
+  ("Because you enjoy horror titles", "Features Vera Farmiga", "Similar
+  themes and atmosphere (haunted house)") — no LLM, nothing invented. MMR
+  re-ranking (`diversifyMMR`, λ = 0.72) penalizes genre/decade/person/
+  franchise concentration so a shelf is never 20 clones of one movie; ties
+  break deterministically.
+- **Deterministic where it matters.** Only Decide-for-Me randomizes
+  (explicitly a "surprise me" action) — and it is now SEEDED by
+  (profile, hour) so double-taps do not re-roll, with the reason derived from
+  the real overlap instead of a canned line.
+- **No more fetch storms.** The v48 engine fetched metadata lazily and
+  sequentially inside recommendation loops. v49: batch fingerprint resolution
+  with bounded concurrency (8), and request paths run with
+  `allowRemote:false` — they score ONLY cached fingerprints and hand missing
+  titles to background enrichment. "A normal recommendation request must not
+  fetch hundreds of TMDB records" is now enforced by design.
+- **Per-profile snapshots** (`rec_snapshots`): personalized shelves are
+  precomputed and keyed by taste version + catalog day bucket; hot paths
+  (BrowseCatalog, ListRecommended) serve snapshots and NEVER compute. Snapshots
+  are invalidated by preference changes and pruned after 14 days.
+- **The fake "Recommended for you" is gone.** The home row previously had the
+  personalization label on a curated day-rotated list. It now honestly says
+  "Popular picks" until the engine has a real snapshot for the profile, and
+  "Recommended for you" appears only with actual personalized items behind it.
+- Discover, Decide for Me, the family row and Recommend More now all flow
+  through the same engine/scorer (different filters and rankers, one
+  recommender). Every interaction (watch position, rating, watchlist,
+  favorite, suppression) bumps the taste version (throttled to one write per
+  2 minutes per profile for position heartbeats) so caches rotate.
+
+### TMDB as the PRIMARY metadata provider (lib/tmdb.ts)
+- New TMDB v3 integration layer with Bearer auth via the
+  `TMDB_API_READ_ACCESS_TOKEN` Worker secret (never exposed to the frontend,
+  never committed): movie/TV details (keywords, credits, external ids,
+  release_dates / content_ratings), search (movie/tv/multi), discover
+  (genre/keyword/year/rating/language/votes filters, 6 h SWR cache), trending
+  (3 h), genre lists (7 d), IMDb→TMDB id mapping via `/find` (30 d), and
+  CDN-friendly image URL building (`image.tmdb.org/t/p/...` — images are
+  served straight from TMDB's CDN, never proxied through the Worker).
+- US movie certification (release_dates) and US TV ratings
+  (content_ratings, mapped TV-Y→G … TV-MA→R) replace OMDb as the primary
+  MPAA source for the gate; OMDb remains an OPTIONAL fallback for
+  deployments without a TMDB token — the application works without OMDb and
+  without TMDB (seeded catalog + static genre table keep onboarding working).
+- OMDb audit: `fetchTitleMeta` (OMDb) is now only reachable from the
+  fingerprint fallback path and legacy catalog details; TMDB handles
+  fingerprints, keywords, credits and certifications. Nothing OMDb-only
+  remains mandatory.
+- Titles gain `tmdb_id`, `tmdb_type`, real `keywords` and a normalized
+  `metadata` JSON column (migration 0014) — IMDb ids are kept alongside; a
+  batch IMDb→TMDB mapping (background job) fills existing rows.
+
+### First-time personalization (onboarding)
+- New per-profile onboarding state machine (`onboarding_state`): welcome →
+  genres (TMDB list, preferred + disliked) → taste questions (watch type,
+  experience, priorities, era, languages, runtime — all optional, all
+  skippable) → poster-card taste discovery (like / dislike / not interested /
+  skip across a genre-spread selection, not just blockbusters) → review +
+  initial recommendations. Every step persists (resumable), every step is
+  skippable, completing builds the cold-start taste vector and seeds the
+  first home snapshot immediately. Existing ratings and history are never
+  overwritten; Reset re-runs the wizard without touching history.
+- New UI `#/onboarding` (vanilla JS on the existing design system: chips,
+  cards, skeletons, focus management, reduced-motion support, mobile-first
+  responsive, keyboard accessible) with a slim dismissible Home invite and a
+  Settings card ("Personalize my recommendations" + taste summary + reset).
+- New RPCs (additive): `ListRecommended`, `GetTasteProfile`,
+  `UpdateTastePreferences`, `RecordTasteFeedback`, `GetOnboardingState`,
+  `SaveOnboardingStep`, `CompleteOnboarding`, `ResetOnboarding`, `ListGenres`,
+  `ListOnboardingTitles`, `ListInitialRecommendations`.
+
+### Real Cloudflare architecture (Free-plan first)
+- **Real Workers KV** (`KV` binding, provisioned automatically by
+  `scripts/provision.mjs`): two-tier storage in `lib/kv.ts` — D1 stays the
+  durable source of truth; eligible key prefixes (TMDB payloads,
+  fingerprints, catalog details, search, genres, moods, onboarding discovery)
+  are read KV-first and written to D1 + best-effort KV. Writes happen on
+  misses only, TTLs are long (7–30 days for metadata), quota errors and
+  outages degrade silently to D1 — KV availability is never a dependency.
+  Deployments without the binding keep working unchanged.
+- **Cache API** (`lib/edge-cache.ts`) for public, non-personalized GETs:
+  `/api/coming` (10 min + SWR), `/api/auth/config` (5 min), `/api/flags`
+  (2 min) — with a self-managed freshness stamp (the Cache API does not
+  expose `Age`), background revalidation via `waitUntil`, and never-cache
+  discipline for anything authenticated or user-specific.
+- **Background enrichment jobs** (`jobs/enrich.ts`): hourly small batch
+  (6 titles) + nightly sweep (25) build fingerprints/TMDB metadata for
+  titles missing them, ordered by recent profile activity; the nightly job
+  also refreshes personalized home snapshots for active profiles and prunes
+  stale ones. Everything is bounded, idempotent, and failure-tolerant.
+- **D1 efficiency**: migration 0014 adds the indexes the audit found missing
+  (`titles.imdb_id`, `titles.tmdb_id`, `titles.created_at`,
+  `watch_history(profile_id, updated_at)`, `title_ratings(profile_id)`,
+  `watchlist(profile_id)`, `favorites(profile_id, added_at)`,
+  `profile_suppressions(profile_id)`); recs.ts `SELECT *` on profiles was
+  narrowed to the six needed columns; the taste rebuild aggregates signals in
+  bounded queries (≤300 rows per source) plus ONE batch fingerprint
+  resolution. New admin endpoint `GET /api/ops/diagnostics` reports cache hit
+  ratio, TMDB call/error counters, recommendation compute volume, snapshot
+  freshness, KV binding status and EXPLAIN QUERY PLAN full-scan audits for
+  the hot queries.
+- **Resource metrics** (`lib/metrics.ts`): sampled (1-in-10) TMDB call
+  counters and recommendation compute counters in day-keyed D1 kv rows,
+  swept by the hourly cron. No expensive logging, no PII.
+
+### Fixed
+- profile-of queries in the discovery routes used `SELECT *`; now select
+  only the gate columns.
+- The 404-never-cache assertion list and per-profile cache keys were already
+  correct and are preserved (see docs/CACHE.md).
+
+## v48 — the product-spec pass: range-aware streaming cache, first-class storage management, native network settings, performance profiles, three-section navigation
+
+### The search indexer, re-verified live — every adapter probed against the real internet (v48 wave 2)
+- **New live harness:** `backend/tests/indexers.live.test.ts` (run with
+  `NIVA_LIVE=1 npx vitest run tests/indexers.live.test.ts`) probes ALL 18
+  sources — movie, western-TV-episode and anime queries per adapter, the
+  merge + episode-filter pipeline, and REAL pack-file opening through
+  itorrents. This is the harness that caught everything below.
+- **Knaben (the primary source) was silently returning ZERO results** for any
+  query carrying a year ("Dune Part Two 2024" → 0 hits while "Dune Part Two"
+  → 107 — live-verified): the all-words title search treats year tokens as
+  poison. `searchReleases` now strips year-like tokens before the request,
+  and the knaben adapter prefers the clean `opts.title` over the raw query.
+- **Torrentio was silently skipping almost every real search** (0 results in
+  1 ms — it scanned the raw query string for a tt-id and ignored the resolved
+  `opts.imdbId` that SearchTitles already ships). After the fix: **40 results
+  in 269 ms** on the live probe.
+- **EZTV died twice:** eztvx.to/eztv.re now sit behind a Cloudflare challenge
+  (403 to server fetches — every search burned 2 × 10 s timeouts before
+  failing), and the adapter passed a `"tt"`-prefixed id to an API that
+  requires the bare numeric id — which silently DISABLED the upstream filter
+  and returned the whole site's recent-torrent feed. Fixed: working mirrors
+  first (eztv.wf/eztv.tf, live-verified), bare numeric id, `opts.imdbId`
+  support.
+- **nyaa gets the `s=seeders&o=desc` sort** (native RSS params) and the
+  pipeline keeps **60 rows pre-filter** (was 30) so episode-mode searches see
+  past the big season batches.
+
+### Episode/season detection: Sonarr-grade anime parsing (research-validated)
+- Deep-dived Sonarr/Radarr/Prowlarr release-parsing behavior (absolute-vs-
+  seasonal anime numbering, hybrid season forms, release-group prefixes) and
+  validated every new pattern against LIVE nyaa + knaben rows before adding:
+  - `[SubsPlease] Show - 05 (1080p)` — **paren-quality** absolute form; the
+    old bracket-only lookahead parsed this kind "none" and the episode filter
+    silently dropped EVERY such row (the "nyaa vanished from the source tags"
+    bug — live-reproduced and live-fixed);
+  - `[Group][Show][05][1080p][Subs]` — bracketed-number CJK fansub form;
+  - `[Group] Show 第05話` — CJK episode token (nyaa raws);
+  - `[SubsPlease] Show S2 - 10 (1080p)` — **hybrid season+absolute** parsed
+    as S02E10 exactly like Sonarr does (this is the dominant live knaben/nyaa
+    form for airing anime);
+  - `Show - 29-38 [BDRip]` — **absolute range batches** match any wanted
+    episode inside the range;
+  - **Pre-existing bug found and fixed:** "Show S01 x265" parsed as S01E265
+    (the codec guard only covered season 0).
+- **Server-side absolute mapping** (`lib/absolute.ts`): when an episode-mode
+  search carries an IMDb id but no absolute number, SearchTitles resolves the
+  flat anime episode from TVMaze season lengths (keyless, 30-day D1 cache,
+  ≤ 2 subrequests, fail-soft) — S02E05 clicks can now match "Show - 34"-style
+  releases without client cooperation.
+- **End-to-end proof (live):** Frieren S01E05 → 34 nyaa-confirmed rows merged,
+  12 season packs found, real metainfo opened from itorrents and the exact
+  inner files pinned ("S01E05.mkv", 270 MB — file index #5 for aria2c
+  `--select-file`). nyaa source tags are back on the result chips.
+
+### Anime is finally on the "coming" shelves — and the shelf got wider
+- **AniList airing schedule wired into `/api/coming`** (keyless GraphQL): every
+  simulcast episode with a second-accurate air time, romaji + English titles,
+  cover art, adult content hard-filtered. Works on every deployment — no key.
+- **TVMaze markets widened US+GB → US+GB+JP+KR** (anime broadcasts + K-drama),
+  still keyless, cached 6 h per date slice.
+- The home screen now renders a dedicated **"Anime coming" shelf** (with the
+  same live dd:hh:mm:ss countdowns) next to "Coming worldwide"; anime tiles
+  badge "Anime · EP n" instead of a fake S/E. Simkl's personal incoming shelves
+  pass the title's REAL kind through, so followed anime no longer masquerade
+  as generic series.
+
+### Cache while streaming — a real range-aware cache (spec Part 3)
+- **The setting exists and has real effects.** Settings → Storage → "Cache
+  while streaming" (default ON, bounded at 512 MB with a user-selectable
+  512 MB–4 GB cap). When OFF, the player appends `?sc=0` to every stream URL
+  AND posts a disable message to the service worker, which **deletes**
+  `niva-vrange-v1` entirely — an off switch that leaves nothing behind, not
+  just a filter.
+- **How it works (PWA):** the service worker now intercepts `/stream/*`
+  Range requests (Chrome/Edge route media-element requests through the SW;
+  the Worker behind them already speaks correct 206/Content-Range/ETag —
+  that part of the spec was already true). Fetched 206 pieces are persisted
+  as bounded islands (≤ 32 MiB each, 96 islands max per media) keyed by the
+  stream PATH — never the hourly-rotating signed token — with the Worker
+  ETag (`"<driveId>-<size>"`) as content identity. A replay of watched
+  material is served from cache with **zero network**; a partially covered
+  seek fetches only the missing pieces. Byte budget evicts whole media LRU
+  (never the media being streamed); ETag change wipes that media's ranges;
+  corrupt index recovers empty; quota failure flips a session kill-switch
+  instead of breaking playback.
+- **Honest platform scoping (spec 3.2):** this is the PWA path. Desktop mpv
+  manages its own buffers by design ("avoid a second buffering system") and
+  Android streams through Media3 — the Settings card says so instead of
+  pretending. No fake claims.
+- **Verified, not asserted:** `scripts/test-stream-cache.mjs` loads the REAL
+  `vrange.js` + REAL `sw.js` into a sandbox with a stub stream server and
+  drives actual Range requests through the captured fetch handler — 18/18:
+  persist-on-first-miss, zero-network cache hit, multi-island reassembly
+  with byte-exact assertions, uncovered-range fall-through, ETag-change
+  invalidation, `?sc=0` bypass, disable-message wipe, byte-budget eviction
+  (active media never evicted), quota-failure degradation, corrupt-index
+  recovery, subsumed-island dedupe.
+
+### Storage management as a first-class surface (spec Part 4)
+- Settings → "Storage & performance": per-category rows for the **streaming
+  cache**, the **artwork cache** (v47's `niva-img-v1`) and **downloaded
+  media copies** (`niva-media-v1`) with item counts and byte estimates
+  (25-entry sampled sizing, not a 400-body walk), plus device usage/quota
+  from `navigator.storage.estimate()` and the downloads store total.
+- Scoped clear buttons that mean what they say: clearing the streaming
+  cache cannot touch downloads or cloud files; clearing artwork cannot
+  touch catalog records; clearing browser download copies asks first.
+  The card states the rule in the UI, not just in the changelog.
+
+### Native network settings: proxy + insecure TLS, default OFF (spec Part 7)
+- niva-core grew one shared `build_agent(proxy, allow_insecure_tls)` used by
+  the RPC client, token refresh, REST passthrough **and the multi-connection
+  downloader** — a configured proxy now applies to every native HTTP
+  surface. `try_proxy_from_env` honors `ALL_PROXY`/`HTTPS_PROXY`/
+  `HTTP_PROXY` (+ `NO_PROXY`) with no explicit config; `socks5://` and
+  proxy-auth URLs supported (ureq 2.12 features verified against the crate
+  source, then compiled).
+- Settings → Network (desktop shell): manual proxy field, persisted in
+  `network.json` (atomic tmp+rename), plus **"Enable insecure connections"**
+  — default OFF, explicit warning, no global TLS modification, no plain-HTTP
+  fallback; it only widens this app's certificate check (self-signed /
+  corporate CAs) via the `insecure-tls` feature-gated native-tls adapter.
+  The gate was caught by the compiler first (`#[cfg(feature = "native-tls")]`
+  silently resolved to nothing — the feature is now niva-core's own
+  `insecure-tls`, enabled by the desktop crate only).
+
+### The three sections lead the navigation (spec Part 11.1)
+- The primary sidebar group and the mobile dock are now
+  **Discover · Library · Downloads** (plus Home/Search) — Downloads had been
+  buried in the "Manage" group, hiding a first-class section behind a label.
+  The spec's three-section data flow (Downloads = local, Library = cloud,
+  Discover = acquisition) was already enforced in code; now the nav says it.
+
+### Performance profiles (spec Part 10)
+- Settings → Performance: **Battery Saver / Balanced (default) / Quality**.
+  Battery Saver drops backdrop blur, long transitions and heavy shadows via
+  a `data-perf` attribute from first paint; playback quality is never
+  reduced. `prefers-reduced-motion` (already shipped) still wins.
+
+### Player: scaling cycle + playback stats (spec Part 5.3)
+- Aspect/scaling button (`a` key) cycles contain → cover → fill with an on
+  screen flash; "Playback stats" overlay (`i` key) shows resolution, rate,
+  buffered-ahead seconds, dropped/total frames (real
+  `getVideoPlaybackQuality` numbers — never fabricated), object-fit and the
+  actual source (cloud stream / cache off / offline copy).
+
+### Verification repairs found while testing (spec Part 15: "verify by testing")
+- `search-smoke.mjs` had **three rotted expectations from v47** (the "+ My
+  list" label lost its duplicated plus, "Best movies" renders as the Top 10
+  shelf, "Play" rows became "Find", AI subtitles became an explicit opt-in,
+  dates render localized) — the suite stopped dead on the My-list click and
+  nobody had re-run it since v47. Fixed against the shipped UI and the whole
+  flow passes again: **ALL CHECKS PASSED, no page errors.**
+- Static payload budget gate raised 120 → 128 KB with the arithmetic in the
+  comment (v48 adds ~9 KB gzipped: vrange.js + SW handler + three settings
+  cards + player features). Measured: 119.2 KB.
+
+### Kept intact (the spec's non-negotiables, re-checked)
+- Per-ABI-only APK export (v47 pipeline untouched — all four workflows
+  re-validated as YAML), 56-RPC protobuf surface, signed streaming, Drive
+  auth, acquisition pipeline, canonical `ui/public` + sync-ui discipline,
+  password-first auth. Streaming cache and Downloads are separate caches,
+  separate product surfaces, and deleting either can never delete the other.
+
+
+## v47 — production-readiness pass: per-ABI APKs, full RPC on native clients, native offline downloads, thumbnail cache, player fixes
+
+### Release exports per-ABI APKs ONLY — no universal APK
+- `release.yml` builds with `--split-per-abi` (arm64-v8a + armeabi-v7a) and uploads **only** per-ABI APKs: `niva-<tag>-arm64.apk` / `niva-<tag>-arm.apk`. The universal APK is never produced.
+- Dormant breakers fixed alongside (they became live the moment splitting landed): the sign loop renamed EVERY apk to the same `niva-<tag>.apk` (flat-collect kept only the last), and the libmpv presence check was hard-coded to `lib/arm64-v8a` (would have failed every armv7 APK). Flavor→ABI mapping now drives both.
+- Supersonic CI: the three export jobs run in parallel (each creates the release idempotently — the serial `needs: release` chain is gone); Android caches Gradle (~1–2 GB, the single biggest loss per run) and drops the pointless `npm ci`; the desktop job gets the npm cache, pins the mpv-dev artifact deterministically and syncs the UI before building.
+- acquire runner: `--disable-ipv6` + `--bt-enable-lpd` + more trackers + shorter connect timeouts on BOTH the metadata round trip (`plan_episodes.py`) and the download step — runner IPv6 hangs burned minutes per job, not bandwidth.
+
+### Full RPC on native clients (the Jobs page buttons work again)
+- `RetryJob` / `DeleteJob` / `GetJobLogs` / `SyncLibrary` were registered JSON-only — the desktop/mobile core (binary protobuf) refused them with `unimplemented`, so the native Jobs page Retry/Delete/Logs buttons always failed. Added to `niva.proto` + `wire.json` (the single schema both codecs embed), 52 → 56 unary RPCs.
+- `GetCatalogTitleRequest.id` is now honored as documented ("local title id — bypasses IMDb entirely"): a local uuid no longer gets fed into IMDb lookups.
+
+### Native offline downloads (dead since v6 — now wired end to end)
+- Desktop: the Downloads screen drives `download_title` (niva-core multi-connection downloader) into the per-user offline dir; offline playback hands the local path to mpv; "Show in folder" + guarded `delete_offline` commands added. The old UI refused outright with a toast.
+- Android: `NivaMpv.download` streams the signed URL into the app-private dir (Range resume, one at a time, progress via the `window.__nivaDlProgress` bridge); `openFile`/`removeFile` round it out. No storage permission needed.
+- niva-core downloader hardening: resume layout pinned by `<output>.parts.json` (a changed connection count can no longer byte-shift the output); concat writes a `.tmp` + atomic rename (disk-full no longer destroys the good file AND the parts); ALL worker threads joined before errors return (no detached writers on retry); `transferred` no longer counts pre-existing bytes.
+
+### Player fixes (UI + fullscreen)
+- Fullscreen: orientation lock is RELEASED on exit (the browser stayed landscape-locked); Esc/browser-exit now repaints controls; iOS falls back to `video.webkitEnterFullscreen`; icon-only fullscreen button kept working in every path.
+- Native libmpv overlay: volume slider + fullscreen toggle (desktop toggles the OS window via `mpv_window_fullscreen`), Back works on deep links (no history), `h:mm:ss` clocks.
+- `beforeunload` position save now uses a `keepalive` fetch — the last position used to be lost on EVERY tab close.
+- Engine (`desktop/src-tauri/engine.rs`): `mpv_open` no longer holds the global mutex across the whole init (state polls blocked the runtime); `mpv_stop` tears down in `spawn_blocking`; added `mpv_window_fullscreen`.
+- Android engine: player released on `onDestroy` (background audio + Activity leak), surface callbacks guard stale players, malformed bridge input can't crash the app, real immersive fullscreen while playing, CA store exported once per install.
+- ~250 lines of UI-dead desktop commands (`play_with_mpv`, `play_with_options`, `watch_job`, `Mpv` loader, position tracker) removed.
+
+### Caching & thumbnails
+- Service worker gains `niva-img-v1`: stale-while-revalidate for IMDb CDN + TVMaze posters/stills (capped at 400 entries, FIFO trim). Repeat visits stop re-fetching every poster; the shelf survives CDN hiccups.
+- JobHub DO snapshot dedupe fixed (`t: Date.now()` inside the compared string defeated change-suppression — every notify re-sent identical payloads).
+- Backend nightly retention finally covers `sessions`, `refresh_tokens`, `pending_downloads`, read `notifications` and orphaned `job_logs` (all grew forever).
+- Nightly Drive backup walks tables by rowid in chunks — the old `LIMIT 5000` silently truncated any bigger table.
+
+### UI/UX
+- Library no longer goes EMPTY when the Drive mirror check fails (`have`-filter fix) — one dropped request used to blank the home page and library.
+- Rating stars no longer render double (icon + label duplicated the ★); "My list" button no longer shows two plus signs (`list_add` label vs icon); AI-subtitle selects no longer render blank on sparse responses; chapters button hidden when a title has no chapters; `fmtBytes(0)` → "0 B"; `fmtTime` handles hours everywhere.
+- a11y: save-button no longer sits inside `aria-hidden` art (axe `aria-hidden-focus`, exposed by the library fix); episode placeholder initials don't fight the accessible name (`label-content-name-mismatch`); all shelf scroll rails are keyboard-focusable (`scrollable-region-focusable`).
+- The route harness gained a REAL behavioral deep-link assertion (stub now synthesizes a 31-min mp4 fixture with Range support — loadedmetadata finally fires).
+
+### Backend
+- `MarkWatched` honors season/episode in ALL branches and inserts a row when an episode has no history yet (it used to mark the whole title and silently no-op new episodes); `clear` without season/episode clears the whole title.
+- `UpdateWatchPosition` batch flush no longer poison-pills: one malformed element reports per-element `error` instead of failing the whole batch.
+- `SearchTitles` rate-limited (60/10 min — the 18-indexer fan-out was a per-account subrequest cannon); failed profile-PIN attempts throttled (10/10 min, successes unlimited).
+- Vocab CSV export escapes formula-leading cells (OWASP CSV injection guidance).
+- `/internal/job-update`: a `done` report can no longer overwrite a quota-deferred `queued` job — the nightly "Drive quota → retry tomorrow" design actually works again (the acquire workflow's final `done` job used to clobber it).
+
+
 ## v19 — connect bounces fixed, signed Android APKs, season-pack option, keys card that speaks
 
 ### Connect bounce ("I request /auth/drive, I got the home page" + "click connect, nothing happens")

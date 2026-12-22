@@ -2,7 +2,7 @@
   "name": "niva-desktop",
   "private": true,
   "version": "0.1.0",
-  "description": "Gradle's Tauri plugin runs `npm run tauri …` from this project; without this script the Android build fails with: npm error Missing script: \"tauri\".",
+  "description": "Niva desktop client. `npm run tauri` is what the Tauri CLI expects to find when invoked from this folder (cargo builds are driven by the Rust crate, not npm).",
   "scripts": {
     "tauri": "npx --yes @tauri-apps/cli@^2"
   }

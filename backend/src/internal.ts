@@ -227,6 +227,22 @@ export async function handleInternalUpdate(req: Request, env: Env, execCtx?: Exe
   }
 
   if (update.jobId) {
+    // v47 fix (CRITICAL): the acquire workflow's final "done" job reports
+    // `finalize done 1.0 "library updated"` for EVERY matrix leg — including
+    // the legs that hit a Drive 403 upload quota and reported themselves as
+    // `mirror queued "Drive upload quota reached — retrying tomorrow"`.
+    // The unconditional upsert used to overwrite `queued` with `done`, which
+    // made the nightly quota re-dispatcher (`WHERE status = 'queued' AND
+    // detail LIKE '%quota%'`) permanently unable to match — the whole
+    // "quota → retry next day" design was dead on arrival. A `done` report
+    // now CANNOT overwrite a quota-deferred or cancelled job.
+    if (update.status === "done") {
+      const current = await env.DB.prepare("SELECT status, detail FROM jobs WHERE id = ?").bind(update.jobId).first<{ status: string; detail: string }>();
+      if (current && current.status === "queued" && String(current.detail ?? "").includes("quota")) {
+        console.log(JSON.stringify({ level: "info", msg: "job-update suppressed", jobId: update.jobId, reason: "quota-deferred — staying queued for the nightly retry" }));
+        return json({ ok: true, suppressed: true });
+      }
+    }
     const sets: string[] = [];
     const binds: (string | number)[] = [];
     if (update.status && VALID_STATUS.has(update.status)) {

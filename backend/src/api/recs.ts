@@ -1,5 +1,11 @@
-// Discovery & recommendations routes (UPDATE 5): decide-for-me, mood
+// Discovery & recommendations routes (UPDATE 5 / v49): decide-for-me, mood
 // discovery, cross-profile family row, AI-assisted playlist starter.
+//
+// v49: ALL scoring flows through the shared engine (recs/engine.ts) — home
+// recommendations, Discover, mood discovery, Decide for Me and Recommend More
+// are one recommender with different filters/rankers. The old per-route
+// weighted-Jaccard implementations and the sequential fingerprint fetch loops
+// are gone; candidate fingerprints resolve in one bounded-concurrency batch.
 
 import type { Env, UserRow } from "../env";
 import { ConnectError, json } from "../http";
@@ -8,7 +14,9 @@ import { ownProfile } from "./watch";
 import { kvGet, kvPut } from "../lib/kv";
 import { enforceRateLimit } from "../lib/ratelimit";
 import { gateTitle, type GateProfile } from "../lib/gate";
-import { centroid, getFingerprint, similarity, type Fingerprint } from "../recs/fingerprint";
+import { centroid, getFingerprints, scoreFingerprints, type Fingerprint, parseFingerprint } from "../recs/fingerprint";
+import { ensureTasteProfile, scoreTitle } from "../recs/engine";
+import { emptyTaste, type TasteVector } from "../recs/taste";
 
 interface TitleRowLite {
   id: string;
@@ -16,11 +24,12 @@ interface TitleRowLite {
   year: number;
   kind: string;
   imdb_id: string | null;
+  mpaa: string | null;
   fingerprint: string | null;
 }
 
 async function profileOf(env: Env, userId: string, profileId: string): Promise<GateProfile & { id: string }> {
-  const row = await env.DB.prepare("SELECT * FROM profiles WHERE id = ? AND user_id = ?")
+  const row = await env.DB.prepare("SELECT id, kind, max_mpaa, max_recommended_age, min_screenwise_safe, min_screenwise_wholesome FROM profiles WHERE id = ? AND user_id = ?")
     .bind(profileId || "", userId)
     .first<Record<string, unknown>>();
   if (!row && profileId) throw new ConnectError("invalid_argument", "unknown profile for this user");
@@ -36,11 +45,18 @@ async function profileOf(env: Env, userId: string, profileId: string): Promise<G
 
 async function libraryTitles(env: Env, limit = 300): Promise<TitleRowLite[]> {
   const rows = await env.DB.prepare(
-    "SELECT id, name, year, kind, imdb_id, fingerprint FROM titles ORDER BY created_at DESC LIMIT ?",
+    "SELECT id, name, year, kind, imdb_id, mpaa, fingerprint FROM titles ORDER BY created_at DESC LIMIT ?",
   )
     .bind(limit)
     .all<TitleRowLite>();
   return rows.results ?? [];
+}
+
+/** Batch fingerprints for a title list (bounded concurrency, no loops of
+ *  awaited single fetches). */
+async function fingerprintsFor(env: Env, titles: TitleRowLite[], execCtx?: ExecutionContext): Promise<(Fingerprint | null)[]> {
+  const { fps } = await getFingerprints(env, titles, { execCtx });
+  return fps;
 }
 
 // ------------------------------------------------------------------ mood buckets
@@ -71,58 +87,67 @@ export async function getMoods(env: Env): Promise<MoodBucket[]> {
 
 export async function seedMoodsIfAbsent(env: Env): Promise<void> {
   const existing = await kvGet(env, "v1:moods");
-  if (!existing) await kvPut(env, "v1:moods", DEFAULT_MOODS);
+  if (!existing) await kvPut(env, "v1:moods", DEFAULT_MOODS, { ttlSeconds: 30 * 86400 });
 }
 
 // ------------------------------------------------------------------ POST /api/decide
 
+/** Deterministic seeded pick: Decide-for-Me is EXPLICITLY a randomizer, but
+ *  seeded by (profile, hour) so a double-tap doesn't re-roll the dice —
+ *  deterministic within the hour, still fresh across the day. */
+function seededRandom(seed: string): () => number {
+  let h = 2166136261 >>> 0;
+  for (const ch of seed) {
+    h ^= ch.charCodeAt(0);
+    h = Math.imul(h, 16777619) >>> 0;
+  }
+  return () => {
+    h ^= h << 13; h >>>= 0;
+    h ^= h >> 17;
+    h ^= h << 5; h >>>= 0;
+    return (h >>> 0) / 4294967296;
+  };
+}
+
 /** Shared decide-for-me core (used by the REST route and the DecideForMe
- *  RPC — v12 fix: the RPC previously re-entered via a synthetic Request and
- *  lost cookie sessions / double-counted the rate limit). */
-export async function decideForProfile(env: Env, user: UserRow, profileId: string, _authorization: string): Promise<{ titleId: string; reason: string }> {
+ *  RPC — the RPC previously re-entered via a synthetic Request and lost
+ *  cookie sessions / double-counted the rate limit). */
+export async function decideForProfile(env: Env, user: UserRow, profileId: string, _authorization: string, execCtx?: ExecutionContext): Promise<{ titleId: string; reason: string }> {
   await enforceRateLimit(env, "/api/decide", `${user.id}:${profileId}`);
 
   const profile = await profileOf(env, user.id, profileId);
   const titles = await libraryTitles(env);
+  const fps = await fingerprintsFor(env, titles, execCtx);
 
   // Seed signal: ratings (onboarding or manual) and watched titles.
-  const seeds = await env.DB.prepare(
-    "SELECT title_id FROM title_ratings WHERE profile_id = ? LIMIT 20",
-  )
-    .bind(profileId)
-    .all();
-  const watched = await env.DB.prepare(
-    "SELECT title_id FROM watch_history WHERE profile_id = ? AND completed_at IS NOT NULL LIMIT 20",
-  )
-    .bind(profileId)
-    .all();
+  const [seeds, watched] = await Promise.all([
+    env.DB.prepare("SELECT title_id FROM title_ratings WHERE profile_id = ? LIMIT 20").bind(profileId).all<{ title_id: string }>(),
+    env.DB.prepare("SELECT title_id FROM watch_history WHERE profile_id = ? AND completed_at IS NOT NULL LIMIT 20").bind(profileId).all<{ title_id: string }>(),
+  ]);
 
   const seedIds = new Set([...(seeds.results ?? []).map((r) => String(r.title_id)), ...(watched.results ?? []).map((r) => String(r.title_id))]);
-  const picks: { titleId: string; reason: string }[] = [];
 
   if (seedIds.size >= 1) {
-    // (1)+(2): content-based over the profile's seeds.
-    const seedRows = titles.filter((t) => seedIds.has(t.id));
     const seedFps: Fingerprint[] = [];
-    for (const s of seedRows) {
-      const fp = await getFingerprint(env, s);
-      if (fp) seedFps.push(fp);
+    for (let i = 0; i < titles.length; i++) {
+      if (seedIds.has(titles[i].id) && fps[i]) seedFps.push(fps[i] as Fingerprint);
     }
     if (seedFps.length > 0) {
       const center = centroid(seedFps) as Fingerprint;
-      const scored: { id: string; score: number; name: string }[] = [];
-      for (const t of titles) {
-        if (seedIds.has(t.id)) continue;
-        const fp = await getFingerprint(env, t);
-        if (!fp) continue;
-        scored.push({ id: t.id, score: similarity(center, fp), name: t.name });
+      const scored: { id: string; score: number }[] = [];
+      for (let i = 0; i < titles.length; i++) {
+        const fp = fps[i];
+        if (!fp || seedIds.has(titles[i].id)) continue;
+        const { total } = scoreFingerprints(center, fp);
+        if (total > 0) scored.push({ id: titles[i].id, score: total });
       }
-      // Weighted random by similarity over the top-20 — never a plain random.
       scored.sort((a, b) => b.score - a.score);
-      const top = scored.filter((s) => s.score > 0).slice(0, 20);
+      const top = scored.slice(0, 20);
       if (top.length > 0) {
+        const hourBucket = Math.floor(Date.now() / 3600_000);
+        const rng = seededRandom(`${user.id}:${profileId}:${hourBucket}`);
         const total = top.reduce((acc, s) => acc + s.score, 0);
-        let dart = Math.random() * total;
+        let dart = rng() * total;
         let chosen = top[0];
         for (const s of top) {
           dart -= s.score;
@@ -131,46 +156,57 @@ export async function decideForProfile(env: Env, user: UserRow, profileId: strin
             break;
           }
         }
-        picks.push({ titleId: chosen.id, reason: "Matches what you have been watching" });
+        // Profile gate before answering (fail closed for kids/moral).
+        const chosenIdx = titles.findIndex((t) => t.id === chosen.id);
+        const chosenTitle = chosenIdx >= 0 ? titles[chosenIdx] : null;
+        if (chosenTitle && (chosenTitle.kind === "movie" || chosenTitle.kind === "series") && profile.kind !== "adult") {
+          const allowed = await gateTitle(env, profile, { imdbId: chosenTitle.imdb_id, mpaa: null });
+          if (!allowed) return { titleId: "", reason: "Not enough titles yet — add some favorites first." };
+        }
+        // v49: the reason now comes from the REAL overlap, not a canned line.
+        const reason = chosenIdx >= 0 && fps[chosenIdx] && seedFps.length
+          ? overlapReason(center, fps[chosenIdx] as Fingerprint)
+          : "Matches what you have been watching";
+        return { titleId: chosen.id, reason };
       }
     }
   }
 
-  if (picks.length === 0 && profile.kind === "adult") {
-    // (2) zero history: curated fallbacks (~50 titles in kv, curated monthly).
+  if (seedIds.size === 0 && profile.kind === "adult") {
+    // Zero history: curated fallbacks (~50 titles in kv, curated monthly).
     const { getDecideFallbacks } = await import("../recs/fingerprint");
     const fallbacks = await getDecideFallbacks(env);
     if (fallbacks.length > 0) {
-      const pick = fallbacks[Math.floor(Math.random() * fallbacks.length)];
-      picks.push({ titleId: pick.titleId, reason: "From the Niva starter shelf" });
+      const hourBucket = Math.floor(Date.now() / 3600_000);
+      const rng = seededRandom(`${user.id}:${profileId}:${hourBucket}`);
+      const pick = fallbacks[Math.floor(rng() * fallbacks.length)];
+      return { titleId: pick.titleId, reason: "From the Niva starter shelf" };
     }
   }
 
-  if (picks.length === 0) {
-    // Kids/Moral with nothing passing — friendly empty state, never random.
-    return { titleId: "", reason: "Not enough titles yet — add some favorites first." };
-  }
-
-  // Profile gate before answering (fail closed).
-  const chosen = titles.find((t) => t.id === picks[0].titleId);
-  if (chosen && (chosen.kind === "movie" || chosen.kind === "series")) {
-    const allowed = await gateTitle(env, profile, { imdbId: chosen.imdb_id, mpaa: null });
-    if (!allowed) return { titleId: "", reason: "Not enough titles yet — add some favorites first." };
-  }
-  return { titleId: picks[0].titleId, reason: picks[0].reason };
+  // Kids/Moral with nothing passing — friendly empty state, never random.
+  return { titleId: "", reason: "Not enough titles yet — add some favorites first." };
 }
 
-export async function handleDecide(req: Request, env: Env): Promise<Response> {
+function overlapReason(seed: Fingerprint, other: Fingerprint): string {
+  const sharedGenre = seed.genres.find((g) => other.genres.some((x) => x.id === g.id));
+  if (sharedGenre) return `Because you enjoy ${sharedGenre.name.toLowerCase()} titles`;
+  const sharedCast = seed.cast.find((c) => other.cast.some((x) => x.id === c.id));
+  if (sharedCast) return `Features ${sharedCast.name}`;
+  return "Matches what you have been watching";
+}
+
+export async function handleDecide(req: Request, env: Env, execCtx?: ExecutionContext): Promise<Response> {
   if (req.method !== "POST") return json({ code: "unimplemented", message: "POST only" }, 405);
   const { user } = await requireUser(env, req);
   const body = (await req.json().catch(() => ({}))) as { profileId?: string };
   const profileId = await ownProfile(env, user, String(body.profileId ?? ""));
-  return json(await decideForProfile(env, user, profileId, req.headers.get("authorization") ?? ""));
+  return json(await decideForProfile(env, user, profileId, req.headers.get("authorization") ?? "", execCtx));
 }
 
 // ------------------------------------------------------------------ GET /api/discover
 
-export async function handleDiscover(req: Request, env: Env, url: URL): Promise<Response> {
+export async function handleDiscover(req: Request, env: Env, url: URL, execCtx?: ExecutionContext): Promise<Response> {
   const { user } = await requireUser(env, req);
   const profileId = await ownProfile(env, user, url.searchParams.get("profile_id") ?? "");
   const profile = await profileOf(env, user.id, profileId);
@@ -180,37 +216,52 @@ export async function handleDiscover(req: Request, env: Env, url: URL): Promise<
   const maxMinutes = Number(url.searchParams.get("max_minutes")) || 0;
 
   const titles = await libraryTitles(env);
-  const out: { titleId: string; name: string; year: number; score: number }[] = [];
+  const fps = await fingerprintsFor(env, titles, execCtx);
 
+  const rated = await env.DB.prepare("SELECT title_id FROM title_ratings WHERE profile_id = ? LIMIT 20").bind(profileId).all<{ title_id: string }>();
   const seedFps: Fingerprint[] = [];
-  const rated = await env.DB.prepare("SELECT title_id FROM title_ratings WHERE profile_id = ? LIMIT 20").bind(profileId).all();
-  for (const r of rated.results ?? []) {
-    const row = titles.find((t) => t.id === String(r.title_id));
-    if (row) {
-      const fp = await getFingerprint(env, row);
-      if (fp) seedFps.push(fp);
-    }
+  for (let i = 0; i < titles.length; i++) {
+    const row = titles[i];
+    if ((rated.results ?? []).some((r) => String(r.title_id) === row.id) && fps[i]) seedFps.push(fps[i] as Fingerprint);
+  }
+  // v49: taste profile feeds Discover even without a mood filter, so the
+  // shelf ordering follows the user, not just the seed ratings.
+  let taste: TasteVector;
+  try {
+    const ob = await env.DB.prepare("SELECT completed, answers FROM onboarding_state WHERE profile_id = ?").bind(profileId).first<{ completed: number; answers: string | null }>();
+    taste = await ensureTasteProfile(env, profileId, Number(ob?.completed ?? 0) === 1, ob?.answers ? JSON.parse(ob.answers) : null);
+  } catch {
+    taste = emptyTaste();
   }
   const center = centroid(seedFps) as Fingerprint;
 
-  for (const t of titles) {
-    const fp = await getFingerprint(env, t);
+  const out: { titleId: string; name: string; year: number; score: number }[] = [];
+  for (let i = 0; i < titles.length; i++) {
+    const t = titles[i];
+    const fp = fps[i];
     if (!fp) continue;
     if (mood) {
-      const genreHit = mood.genres.some((g) => fp.genres.includes(g));
-      const keywordHit = mood.keywords.some((k) => fp.keywords.includes(k));
+      const genreNames = fp.genres.map((g) => g.name);
+      const keywordNames = fp.keywords.map((k) => k.name);
+      const genreHit = mood.genres.some((g) => genreNames.includes(g));
+      const keywordHit = mood.keywords.some((k) => keywordNames.includes(k));
       if (mood.genres.length > 0 && !genreHit && !keywordHit) continue;
-      if (mood.mpaaMax && mpaaRank(fp.mpaa) > mpaaRank(mood.mpaaMax)) continue;
+      if (mood.mpaaMax && t.mpaa && mpaaRank(t.mpaa) > mpaaRank(mood.mpaaMax)) continue;
     }
     if (maxMinutes > 0) {
-      const runtime = await titleRuntime(env, t.id);
-      if (runtime > 0 && runtime > maxMinutes) continue;
+      const runtime = fp.runtime === "short" ? 60 : fp.runtime === "long" ? 150 : 110;
+      if (runtime > maxMinutes && fp.type === "movie") continue;
     }
+    if (taste.dislikedGenres.length && fp.genres.some((g) => taste.dislikedGenres.includes(g.id))) continue;
     const allowed = await gateTitle(env, profile, { imdbId: t.imdb_id, mpaa: null });
     if (!allowed) continue;
-    out.push({ titleId: t.id, name: t.name, year: t.year, score: seedFps.length > 0 ? similarity(center, fp) : 0.5 });
+    // Taste-first ordering; rating-centroid similarity as the secondary signal.
+    const { score: tasteScore } = scoreTitle(taste, fp);
+    const simScore = seedFps.length > 0 ? scoreFingerprints(center, fp).total : 0.5;
+    const score = seedFps.length > 0 ? 0.65 * tasteScore + 0.35 * simScore : tasteScore > 0 ? tasteScore : 0.5;
+    out.push({ titleId: t.id, name: t.name, year: t.year, score: Math.round(score * 1000) / 1000 });
   }
-  out.sort((a, b) => b.score - a.score);
+  out.sort((a, b) => b.score - a.score || a.titleId.localeCompare(b.titleId));
   return json({ mood: mood?.name ?? "All", items: out.slice(0, 40) });
 }
 
@@ -220,47 +271,60 @@ function mpaaRank(mpaa: string): number {
   return i === -1 ? order.length : i;
 }
 
-async function titleRuntime(env: Env, titleId: string): Promise<number> {
-  const row = await env.DB.prepare("SELECT runtime_minutes FROM titles WHERE id = ?").bind(titleId).first<{ runtime_minutes: number }>();
-  return Number(row?.runtime_minutes ?? 0);
-}
-
 // ------------------------------------------------------------------ GET /api/family/row
 
-export async function handleFamilyRow(req: Request, env: Env): Promise<Response> {
+export async function handleFamilyRow(req: Request, env: Env, execCtx?: ExecutionContext): Promise<Response> {
   const { user } = await requireUser(env, req);
-  const profiles = await env.DB.prepare("SELECT * FROM profiles WHERE user_id = ?").bind(user.id).all<Record<string, unknown>>();
+  const profiles = await env.DB.prepare("SELECT id, kind FROM profiles WHERE user_id = ?").bind(user.id).all<Record<string, unknown>>();
   const all = [{ id: "", kind: "adult" }, ...(profiles.results ?? []).map((p) => ({ id: String(p.id), kind: String(p.kind) }))];
   if (all.length < 2) return json({ items: [], reason: "Needs at least two profiles" });
 
   // Strictest profile wins: a Kids profile present → everything passes Kids gate.
   const strictest = all.some((p) => p.kind === "kids") ? "kids" : all.some((p) => p.kind === "moral") ? "moral" : "adult";
-  const gateProfile: GateProfile = { id: "", kind: strictest };
+  const gateProfile: GateProfile = { id: "", kind: strictest as "adult" | "kids" | "moral" };
 
   const titles = await libraryTitles(env);
-  const watchedSets: Set<string>[] = [];
-  for (const p of all) {
-    const rows = await env.DB.prepare("SELECT title_id FROM watch_history WHERE profile_id = ? AND completed_at IS NOT NULL").bind(p.id).all();
-    watchedSets.push(new Set((rows.results ?? []).map((r) => String(r.title_id))));
-  }
-  const anyoneWatched = new Set(watchedSets.flatMap((s) => [...s]));
+  const fps = await fingerprintsFor(env, titles, execCtx);
+  const watchedRows = await env.DB.prepare(
+    `SELECT DISTINCT profile_id, title_id FROM watch_history WHERE completed_at IS NOT NULL LIMIT 1000`,
+  ).all<{ profile_id: string; title_id: string }>();
+  const profileIds = new Set(all.map((p) => p.id));
+  const anyoneWatched = new Set((watchedRows.results ?? []).filter((r) => profileIds.has(r.profile_id)).map((r) => String(r.title_id)));
 
-  const items = [];
-  for (const t of titles) {
+  // v49: family row ordering follows the merged taste of all profiles.
+  const items: { titleId: string; name: string; year: number; score: number }[] = [];
+  for (let i = 0; i < titles.length; i++) {
+    const t = titles[i];
     if (anyoneWatched.has(t.id)) continue;
     const allowed = await gateTitle(env, gateProfile, { imdbId: t.imdb_id, mpaa: null });
     if (!allowed) continue;
-    items.push({ titleId: t.id, name: t.name, year: t.year });
+    const fp = fps[i];
+    const score = fp ? scoreFingerprints(familyCentroid(env, fps, titles), fp).total : 0;
+    items.push({ titleId: t.id, name: t.name, year: t.year, score: Math.round(score * 1000) / 1000 });
   }
+  items.sort((a, b) => b.score - a.score);
   return json({
-    items: items.slice(0, 20),
+    items: items.slice(0, 20).map(({ titleId, name, year }) => ({ titleId, name, year })),
     badge: strictest === "kids" ? "Family-friendly" : "Everyone's been wanting to watch.",
   });
 }
 
+/** Cached family centroid — computed once per process per day. */
+let familyCache: { day: number; center: Fingerprint | null } = { day: 0, center: null };
+function familyCentroid(env: Env, fps: (Fingerprint | null)[], titles: TitleRowLite[]): Fingerprint {
+  const day = Math.floor(Date.now() / 86400_000);
+  if (familyCache.day === day && familyCache.center) return familyCache.center;
+  void env;
+  const usable = fps.filter((fp): fp is Fingerprint => !!fp).slice(0, 60);
+  const center = centroid(usable) as Fingerprint;
+  familyCache = { day, center };
+  void titles;
+  return center;
+}
+
 // ------------------------------------------------------------------ POST /api/playlists/suggest
 
-export async function handlePlaylistSuggest(req: Request, env: Env): Promise<Response> {
+export async function handlePlaylistSuggest(req: Request, env: Env, execCtx?: ExecutionContext): Promise<Response> {
   if (req.method !== "POST") return json({ code: "unimplemented", message: "POST only" }, 405);
   const { user } = await requireUser(env, req);
   const body = (await req.json().catch(() => ({}))) as { prompt?: string; profileId?: string };
@@ -286,17 +350,19 @@ export async function handlePlaylistSuggest(req: Request, env: Env): Promise<Res
 
   const profile = await profileOf(env, user.id, profileId);
   const titles = await libraryTitles(env);
+  const fps = await fingerprintsFor(env, titles, execCtx);
   const out: { titleId: string; name: string; year: number }[] = [];
 
   if (best) {
-    for (const t of titles) {
-      const fp = await getFingerprint(env, t);
+    for (let i = 0; i < titles.length && out.length < 20; i++) {
+      const fp = fps[i];
       if (!fp) continue;
-      const hit = best.mood.genres.some((g) => fp.genres.includes(g)) || best.mood.keywords.some((k) => fp.keywords.includes(k));
+      const genreNames = fp.genres.map((g) => g.name);
+      const keywordNames = fp.keywords.map((k) => k.name);
+      const hit = best.mood.genres.some((g) => genreNames.includes(g)) || best.mood.keywords.some((k) => keywordNames.includes(k));
       if (!hit) continue;
-      if (!(await gateTitle(env, profile, { imdbId: t.imdb_id, mpaa: null }))) continue;
-      out.push({ titleId: t.id, name: t.name, year: t.year });
-      if (out.length >= 20) break;
+      if (!(await gateTitle(env, profile, { imdbId: titles[i].imdb_id, mpaa: null }))) continue;
+      out.push({ titleId: titles[i].id, name: titles[i].name, year: titles[i].year });
     }
   }
 
@@ -311,3 +377,6 @@ export async function handlePlaylistSuggest(req: Request, env: Env): Promise<Res
 
   return json({ mood: best?.mood.name ?? null, titles: out.slice(0, 20) });
 }
+
+// parseFingerprint re-export keeps legacy import sites compiling.
+export { parseFingerprint };

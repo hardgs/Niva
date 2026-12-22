@@ -112,13 +112,19 @@ jobs:
             FNAME="$(jq -r '.fileName // ""' <<<"$P")"
             echo "pack-file pick: only file #$IDX${FNAME:+ ($FNAME)} of the folder torrent downloads"
           fi
+          # v47 "supersonic" download flags: --disable-ipv6 (GitHub runners
+          # often lack usable IPv6 — tracker/DHT connects used to hang until
+          # their own timeouts), --bt-enable-lpd, more public trackers, and a
+          # lower metadata round-trip floor. BitTorrent throughput is peer-
+          # bound, so these cut DEAD TIME, not the transfer itself.
           aria2c --seed-time=0 --dir=work --console-log-level=warn --summary-interval=30 \
             --enable-dht=true --dht-entry-point=router.bittorrent.com:6881 \
+            --disable-ipv6=true --bt-enable-lpd=true \
             --follow-torrent=true --bt-save-metadata=true --file-allocation=none \
             --max-connection-per-server=16 --split=16 --min-split-size=1M \
-            --bt-max-peers=200 --disk-cache=64M \
-            --bt-tracker="udp://tracker.opentrackr.org:1337/announce,udp://open.demonii.com:1337/announce,udp://open.stealth.si:80/announce,udp://tracker.torrent.eu.org:451/announce,udp://exodus.desync.com:6969/announce" \
-            --timeout=60 --connect-timeout=30 --max-tries=8 --retry-wait=15 \
+            --bt-max-peers=300 --bt-request-peer-speed-limit=0 --disk-cache=64M \
+            --bt-tracker="udp://tracker.opentrackr.org:1337/announce,udp://open.demonii.com:1337/announce,udp://open.stealth.si:80/announce,udp://tracker.torrent.eu.org:451/announce,udp://exodus.desync.com:6969/announce,udp://tracker.dler.org:6969/announce,udp://opentracker.i2p.art:6969/announce,udp://open.tracker.cl:1337/announce" \
+            --timeout=60 --connect-timeout=15 --max-tries=8 --retry-wait=10 \
             --bt-stop-timeout=900 \
             $SELECT \
             "$(jq -r .magnet <<<"$P")" > >(tee -a "$RUNNER_TEMP/niva.log") 2>&1

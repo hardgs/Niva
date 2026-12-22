@@ -65,10 +65,29 @@ interface KnabenHit {
   tracker?: string;
 }
 
+/** Removes year-like tokens ("2024", "2024.", "(2024)") that poison Knaben's
+ *  all-words title match. Keeps at least one token — never returns an empty
+ *  query. */
+export function stripYearTokens(query: string): string {
+  const stripped = query
+    .replace(/(?:^|[\s._(-])(?:19|20)\d{2}(?=[\s._)-]|$)/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  return stripped || query.trim();
+}
+
 // Fail-soft: a Knaben outage must degrade to "no candidates", never throw —
 // both callers (the knaben adapter and the SearchTitles fallback) treat [] as
 // "this source is dead" and the rest of the pipeline keeps working.
-export async function searchReleases(query: string): Promise<CandidateRelease[]> {
+//
+// v48: Knaben's "100%" (every-word) title search has a real-world quirk,
+// live-verified 2026-12-23: a trailing YEAR token zeroes the result
+// ("Dune Part Two" → 107 hits, "Dune Part Two 2024" → 0). Query tokens are
+// ANDed against the tokenized release title, and years often live in a
+// separate field or as "(2024)" — so a year in the query is a poison token.
+// The fix: strip year-like tokens BEFORE the request instead of retrying.
+export async function searchReleases(rawQuery: string): Promise<CandidateRelease[]> {
+  const query = stripYearTokens(rawQuery);
   let payload: { hits?: KnabenHit[] };
   try {
     const res = await fetch(KNABEN_URL, {
