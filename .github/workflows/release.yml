@@ -147,7 +147,7 @@ jobs:
           gh release upload "$TAG" --repo "$REPO" --clobber "${files[@]}"
 
   android:
-    name: android (Tauri + ExoPlayer)
+    name: android (Tauri + libmpv)
     needs: release
     runs-on: ubuntu-latest
     env:
@@ -201,7 +201,7 @@ jobs:
         run: npx --yes @tauri-apps/cli@^2 android init --ci
         working-directory: clients/mobile
 
-      - name: Patch Android app (ExoPlayer bridge)
+      - name: Patch Android app (libmpv engine)
         run: node scripts/android-patch.mjs
 
       - name: Build APKs (arm64 + armv7, serial)
@@ -223,10 +223,7 @@ jobs:
           # parallel, and both cargo processes stalled on
           # "Blocking waiting for file lock on build directory".)
           npx --yes @tauri-apps/cli@^2 android build --apk \
-            --target aarch64 \
-            --config "{\"version\":\"$VER\",\"bundle\":{\"android\":{\"versionCode\":$VCODE}}}"
-          npx --yes @tauri-apps/cli@^2 android build --apk \
-            --target armv7 \
+            --target aarch64 armv7 \
             --config "{\"version\":\"$VER\",\"bundle\":{\"android\":{\"versionCode\":$VCODE}}}"
         working-directory: clients/mobile
 
@@ -293,13 +290,14 @@ jobs:
         run: |
           BT=$(ls -d "$ANDROID_HOME"/build-tools/*/ | sort -V | tail -1)
           for APK in $(find clients/mobile/src-tauri/gen/android/app/build/outputs/apk -name '*-release-*.apk' -o -name 'app-*-release.apk' | sort -u); do
-            OUT="${APK%.apk}-signed.apk"
+            OUT="$(dirname "$APK")/niva-$TAG.apk"
+            unzip -l "$APK" | grep -q 'lib/arm64-v8a/libmpv.so' || { echo "libmpv is missing from the APK" >&2; exit 1; }
             "$BT/zipalign" -f -p 4 "$APK" "$OUT"
             "$BT/apksigner" sign --ks "$RUNNER_TEMP/niva.jks" --ks-key-alias "$KS_ALIAS" \
               --ks-pass "pass:$KS_PASS" --key-pass "pass:${KS_KEYPASS:-$KS_PASS}" "$OUT"
             "$BT/apksigner" verify "$OUT"
-            cp "$OUT" "$APK"
-            echo "signed $APK"
+            rm "$APK"
+            echo "signed $OUT"
           done
 
       - name: Collect APKs

@@ -249,7 +249,7 @@
     })();
     var isDesktopTauri = false;
     try {
-      isDesktopTauri = !!(window.__TAURI__ && window.__TAURI__.core && window.__TAURI__.core.invoke && !window.NivaAndroid);
+      isDesktopTauri = !!(window.__TAURI__ && window.__TAURI__.core && window.__TAURI__.core.invoke && !window.NivaMpv);
     } catch (e) { /* PWA */ }
     var forcedWebviewPlayback = sessionStorage.getItem("niva.mpv.webview") === "1";
 

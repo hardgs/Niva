@@ -4126,7 +4126,7 @@
   // ------------------------------------------------------------------ settings
 
   function renderSettings() {
-    var content = h("div", null, h("h1", null, t("settings")));
+    var content = h("div", null, h("h1", null, t("settings")), h("p", { class: "muted small" }, "Interface version 46"));
     shell(content, "settings");
 
     // Service-connect callbacks land on #/settings?connected=… / ?connect_error=…

@@ -71,24 +71,17 @@ assert(!/^import\s+app\.tauri/m.test(main), "MainActivity.kt has NO `import app.
 assert(/^package app\.niva\.mobile$/m.test(main), "MainActivity.kt keeps the app package");
 assert(/class MainActivity : TauriActivity\(\)/.test(main), "MainActivity extends same-package TauriActivity");
 assert(/override fun onWebViewCreate/.test(main), "MainActivity installs the NivaAndroid bridge in onWebViewCreate");
-assert(/addJavascriptInterface\(NivaBridge\(this\), "NivaAndroid"\)/.test(main), "NivaAndroid interface registered");
+assert(/addJavascriptInterface\(MpvEngine\(this, webView\), "NivaMpv"\)/.test(main), "NivaMpv interface registered");
 assert(!/MainActivity\.tauri2-12/.test(out), "no legacy-variant logic left");
-assert(readFileSync(new URL("NivaBridge.kt", pkgDir), "utf8").length > 0, "NivaBridge.kt copied");
-assert(readFileSync(new URL("PlayerActivity.kt", pkgDir), "utf8").length > 0, "PlayerActivity.kt copied");
+assert(readFileSync(new URL("MpvEngine.kt", pkgDir), "utf8").length > 0, "MpvEngine.kt copied");
 
 const gradleOut = readFileSync(new URL("build.gradle.kts", appDir), "utf8");
-assert(gradleOut.includes("androidx.media3:media3-exoplayer:1.4.1"), "media3-exoplayer dependency injected");
-assert(
-  (gradleOut.match(/androidx\.media3/g) || []).length === 2,
-  "media3 injected EXACTLY once (idempotent double run)",
-);
+assert((gradleOut.match(/dev\.jdtech\.mpv:libmpv/g) || []).length === 1, "libmpv injected exactly once");
 assert(
   gradleOut.includes("import com.android.build.api.dsl.ApplicationExtension"),
   "app module migrated to configure<ApplicationExtension> (AGP 9 DSL)",
 );
 
-const manifest = readFileSync(new URL("src/main/AndroidManifest.xml", appDir), "utf8");
-assert(manifest.includes('android:name=".PlayerActivity"'), "PlayerActivity registered in the manifest");
 
 const props = readFileSync(new URL("gradle.properties", sim), "utf8");
 // cold-cache path: tauri module absent → failOnMissingFiles=false must be KEPT

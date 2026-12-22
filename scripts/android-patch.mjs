@@ -79,60 +79,33 @@ if (!existsSync(genApp)) {
 //      (e.g. the pre-v17 one that still carried the broken import) gets
 //      overwritten cleanly.
 mkdirSync(pkgDir, { recursive: true });
-cpSync(new URL("NivaBridge.kt", patchDir), new URL("NivaBridge.kt", pkgDir));
-cpSync(new URL("PlayerActivity.kt", patchDir), new URL("PlayerActivity.kt", pkgDir));
 cpSync(new URL("MpvEngine.kt", patchDir), new URL("MpvEngine.kt", pkgDir));
-cpSync(new URL("MpvActivity.kt", patchDir), new URL("MpvActivity.kt", pkgDir));
 // libmpv needs Android 8+, and its JNI callbacks must survive R8.
 writeFileSync(new URL("niva-mpv.pro", genApp), "-keep class dev.jdtech.mpv.** { *; }\n");
 cpSync(new URL("MainActivity.kt", patchDir), new URL("MainActivity.kt", pkgDir));
 console.log(
-  "kotlin: MainActivity (same-package codegen TauriActivity — official template shape) + NivaBridge + PlayerActivity",
+  "kotlin: MainActivity (same-package codegen TauriActivity — official template shape) + MpvEngine (libmpv)",
 );
 
-// 4. Media3 dependencies.
+// 4. libmpv dependency. Its Kotlin metadata is 2.2, so raise Tauri's compiler.
 const gradlePath = new URL("build.gradle.kts", genApp);
 let gradle = readFileSync(gradlePath, "utf8");
-const media3 = `    // Niva native playback (ExoPlayer — NOT libmpv on Android).
-    implementation("androidx.media3:media3-exoplayer:1.4.1")
-    implementation("androidx.media3:media3-ui:1.4.1")
-    implementation("dev.jdtech.mpv:libmpv:1.0.0")\n`;
-if (!gradle.includes("androidx.media3")) {
+if (!gradle.includes("dev.jdtech.mpv")) {
   const marker = "dependencies {";
   if (!gradle.includes(marker)) {
     console.error("could not locate the dependencies block in app/build.gradle.kts");
     process.exit(1);
   }
-  gradle = gradle.replace(marker, `${marker}\n${media3}`);
+  gradle = gradle.replace(marker, `${marker}\n    implementation("dev.jdtech.mpv:libmpv:1.0.0")`);
   writeFileSync(gradlePath, gradle);
 }
-
-// 5. Manifest: register PlayerActivity right before </application>.
-const gradleFile = new URL("build.gradle.kts", genApp);
-writeFileSync(gradleFile, readFileSync(gradleFile, "utf8").replace(/minSdk\s*=\s*\d+/, "minSdk = 26"));
-const manifestPath = new URL("src/main/AndroidManifest.xml", genApp);
-let manifest = readFileSync(manifestPath, "utf8");
-if (!manifest.includes("PlayerActivity")) {
-  const activity = `        <activity
-            android:name=".MpvActivity"
-            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|uiMode"
-            android:exported="false"
-            android:theme="@android:style/Theme.Black.NoTitleBar.Fullscreen" />
-        <activity
-            android:name=".PlayerActivity"
-            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|uiMode"
-            android:exported="false"
-            android:launchMode="singleTop"
-            android:theme="@android:style/Theme.Black.NoTitleBar.Fullscreen" />
-`;
-  if (!manifest.includes("</application>")) {
-    console.error("could not locate </application> in AndroidManifest.xml");
-    process.exit(1);
-  }
-  manifest = manifest.replace("</application>", `${activity}    </application>`);
-  writeFileSync(manifestPath, manifest);
+const rootGradle = new URL("../build.gradle.kts", genApp);
+if (existsSync(rootGradle)) {
+  writeFileSync(rootGradle, readFileSync(rootGradle, "utf8").replace(/(kotlin-gradle-plugin:)1\.[0-9.]+/, "$12.2.10"));
 }
 
+const gradleFile = new URL("build.gradle.kts", genApp);
+writeFileSync(gradleFile, readFileSync(gradleFile, "utf8").replace(/minSdk\s*=\s*\d+/, "minSdk = 26"));
 // 6c. Is the `tauri` Gradle module actually present? It is a SYMLINK into
 //     the cargo registry that `tauri android init` creates — on a cold CI
 //     cache the `tauri` crate is not downloaded yet, the symlink dangles, and
@@ -240,5 +213,5 @@ if (!tauriModuleOk) {
 }
 
 console.log(
-  "android patch applied: NivaAndroid JS bridge + ExoPlayer PlayerActivity + media3 deps + AGP 9 hygiene + app-module DSL migration",
+  "android patch applied: NivaAndroid JS bridge + libmpv engine + AGP 9 hygiene + app-module DSL migration",
 );

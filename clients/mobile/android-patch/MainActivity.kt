@@ -21,9 +21,7 @@ import androidx.activity.enableEdgeToEdge
  * CI failure.
  *
  * The WebView boots exactly as the generated template does (edge-to-edge),
- * then installs the `NivaAndroid` JS bridge as soon as the WebView exists.
- * The shared UI (ui-dist) calls `window.NivaAndroid.play(url, title, subUrl)`
- * — actual playback is Media3/ExoPlayer (PlayerActivity), never libmpv.
+ * then installs the `NivaMpv` bridge: libmpv is the only video engine.
  */
 class MainActivity : TauriActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -33,7 +31,6 @@ class MainActivity : TauriActivity() {
 
     override fun onWebViewCreate(webView: WebView) {
         super.onWebViewCreate(webView)
-        webView.addJavascriptInterface(NivaBridge(this), "NivaAndroid")
         webView.addJavascriptInterface(MpvEngine(this, webView), "NivaMpv")
     }
 }

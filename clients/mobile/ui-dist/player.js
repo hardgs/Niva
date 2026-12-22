@@ -8,6 +8,52 @@
   var h = C.h, btn = C.btn, chip = C.chip, toast = C.toast, t = C.t, rpc = C.rpc, rest = C.rest, restJson = C.restJson;
   var state = C.state;
 
+  /** Player controls drawn by the app over libmpv. */
+  async function nativePlayer(url, sub, start, name, save) {
+    var android = window.NivaMpv;
+    var invoke = !android && window.__TAURI__.core.invoke;
+    var send = function () {
+      var args = Array.prototype.slice.call(arguments);
+      return android ? android.cmd(JSON.stringify(args)) : invoke("mpv_cmd", { args: args });
+    };
+    var embedded = true;
+    try {
+      if (android) android.open(url, sub, start || 0);
+      else embedded = await invoke("mpv_open", { url: url, sub: sub, start: start || 0 });
+    } catch (e) { toast("Could not start the player: " + e, "error"); return; }
+    var last = [0, 0, false], ticks = 0;
+    var time = h("span", null, "0:00");
+    var seek = h("input", { type: "range", min: "0", max: "0", step: "1", "aria-label": "Seek", style: "flex:1" });
+    var clock = function (s) { s = Math.floor(s); return Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0"); };
+    seek.addEventListener("change", function () { send("seek", seek.value, "absolute"); });
+    var b = function (label, fn) { return h("button", { class: "btn btn-ghost btn-small", onclick: fn }, label); };
+    var play = b("Pause", function () { send("cycle", "pause"); });
+    var row = "display:flex;gap:.6rem;align-items:center;justify-content:center;flex-wrap:wrap;padding:12px;background:rgba(0,0,0,.6);color:#fff";
+    var ui = h("div", { style: "position:fixed;inset:0;z-index:999;display:flex;flex-direction:column;justify-content:space-between;background:" + (embedded ? "transparent" : "#000") },
+      h("div", { style: row }, b("Back", function () { history.back(); }), h("strong", null, name)),
+      h("div", null,
+        h("div", { style: row }, time, seek),
+        h("div", { style: row }, b("-10 s", function () { send("seek", "-10"); }), play, b("+10 s", function () { send("seek", "10"); }),
+          b("Audio", function () { send("cycle", "aid"); }), b("Subtitles", function () { send("cycle", "sid"); }))));
+    document.body.append(ui);
+    if (embedded) document.documentElement.classList.add("mpv-on");
+    var timer = setInterval(async function () {
+      try { last = android ? JSON.parse(android.state()) : await invoke("mpv_state"); } catch (e) { return; }
+      seek.max = String(Math.floor(last[1]));
+      if (document.activeElement !== seek) seek.value = String(Math.floor(last[0]));
+      time.textContent = clock(last[0]) + " / " + clock(last[1]);
+      play.textContent = last[2] ? "Play" : "Pause";
+      if (++ticks % 20 === 0 && last[1]) save(last[0], last[1]);
+    }, 500);
+    window.addEventListener("hashchange", function () {
+      clearInterval(timer);
+      if (last[1]) save(last[0], last[1]);
+      if (android) android.stop(); else invoke("mpv_stop");
+      document.documentElement.classList.remove("mpv-on");
+      ui.remove();
+    }, { once: true });
+  }
+
   var videoSingleton = null; // keep one element alive for the mini-player
   var currentPlayback = null; // { titleId, file, title, stop() }
   var playbackAC = null; // aborts the previous playback session's listeners
@@ -203,7 +249,7 @@
     })();
     var isDesktopTauri = false;
     try {
-      isDesktopTauri = !!(window.__TAURI__ && window.__TAURI__.core && window.__TAURI__.core.invoke && !window.NivaAndroid);
+      isDesktopTauri = !!(window.__TAURI__ && window.__TAURI__.core && window.__TAURI__.core.invoke && !window.NivaMpv);
     } catch (e) { /* PWA */ }
     var forcedWebviewPlayback = sessionStorage.getItem("niva.mpv.webview") === "1";
 
@@ -241,74 +287,24 @@
 
     try {
       var src = await resolveSource();
-      // Desktop native client (Tauri, no NivaAndroid bridge — v15): hand the
-      // signed URL to the local mpv via play_with_options. mpv decodes what
-      // webkitgtk cannot (HEVC 10-bit, odd MKVs), takes the resume position,
-      // and a background IPC thread in the shell keeps the watch position in
-      // sync. "Play in this window" sets niva.mpv.webview and re-renders so
-      // the webview <video> path takes over; a missing mpv falls back there
-      // automatically too.
-      if (isDesktopTauri && !offline && !forcedWebviewPlayback) {
-        var mpvOk = false;
-        var mpvErr = "";
-        try {
-          var resume = 0;
-          try {
-            var hist = await rpc("ListHistory", { profileId: state.activeProfile, limit: 100 });
-            var hit = (hist.items || []).filter(function (x) { return x.titleId === titleId; })[0];
-            if (hit && hit.positionSeconds > 5 && hit.positionSeconds < (hit.durationSeconds || 1e9) - 10) resume = hit.positionSeconds;
-          } catch (e) { /* resume is best-effort */ }
-          await window.__TAURI__.core.invoke("play_with_options", {
-            url: src.src,
-            title: title.name || "Niva",
-            options: {
-              resumeSeconds: resume > 0 ? resume : undefined,
-              track: {
-                server: state.server,
-                titleId: titleId,
-                access: state.token || null,
-                deviceId: deviceId,
-              },
-            },
-          });
-          mpvOk = true;
-        } catch (e) {
-          mpvErr = String((e && e.message) || e);
-        }
-        if (mpvOk) {
-          var webviewBtn = btn("Play in this window instead", "play", {
-            class: "btn btn-ghost",
-            onclick: function () {
-              sessionStorage.setItem("niva.mpv.webview", "1");
-              renderWatch(r, state.routeSeq);
-            },
-          });
-          content.replaceChildren(
-            h("div", { class: "card", style: "max-width:480px;margin:2rem auto;text-align:center" },
-              h("h2", null, "Playing in mpv"),
-              h("p", { class: "muted" }, (title.name || "This title") + " — close the player window to come back."),
-              h("div", { style: "margin-top:1rem;display:flex;gap:.6rem;justify-content:center;flex-wrap:wrap" }, webviewBtn)));
-          return;
-        }
-        // mpv missing → tell the user once, then stream in the webview.
-        toast("mpv not found (" + mpvErr.slice(0, 80) + ") — playing in the app window instead", "error");
-      }
-      // Android native client (Tauri + ExoPlayer): hand the signed stream URL
-      // to the Media3 PlayerActivity via the NivaAndroid bridge — hardware
-      // codecs handle HEVC/MKV mixes the PWA <video> tag cannot decode. The
-      // subtitle sidecar rides along when the release has one.
-      if (window.NivaAndroid && typeof window.NivaAndroid.play === "function" && !offline) {
+      // Native apps: libmpv is the video engine, this page is the interface.
+      if ((isDesktopTauri || window.NivaMpv) && !offline) {
         var subUrl = "";
         try {
           var st = await rpc("GetStreamToken", { titleId: titleId, file: file.replace(/\.[^.]+$/, ".srt") });
           subUrl = st.url + "?t=" + encodeURIComponent(st.token);
-        } catch (e) { /* no sidecar — fine */ }
-        window.NivaAndroid.play(src.src, title.name || "Niva", subUrl);
-        content.replaceChildren(
-          h("div", { class: "card", style: "max-width:480px;margin:2rem auto;text-align:center" },
-            h("h2", null, "Playing in ExoPlayer"),
-            h("p", { class: "muted" }, (title.name || "This title") + " — close the player window to come back.")),
-        );
+        } catch (e) { /* no sidecar */ }
+        var resume = deepT;
+        try {
+          var hist = await rpc("ListHistory", { profileId: state.activeProfile, limit: 100 });
+          var hit = (hist.items || []).filter(function (x) { return x.titleId === titleId; })[0];
+          if (!resume && hit && hit.positionSeconds > 5 && hit.positionSeconds < (hit.durationSeconds || 1e9) - 10) resume = hit.positionSeconds;
+        } catch (e) { /* resume is best effort */ }
+        await nativePlayer(src.src, subUrl, resume, title.name || "Niva", function (pos, dur) {
+          var evt = { profileId: state.activeProfile, titleId: titleId, season: current.season || title.parsedSeason || null,
+            episode: current.episode || title.parsedEpisode || null, positionSeconds: pos, durationSeconds: dur, eventAt: Date.now(), deviceId: deviceId };
+          rpc("UpdateWatchPosition", evt).catch(function () { C.queueWatchEvent(evt); });
+        });
         return;
       }
       // New playback session on the reused <video> singleton: drop the

@@ -3,7 +3,7 @@
 //  - Cache-first for /stream/* ONLY on 200 full-file reads of a downloaded
 //    title (the download flow adds &dl=1); range requests never cache.
 //  - Never cache: auth, refresh, RPC POSTs, WS, internal endpoints.
-const VERSION = "niva-static-v38"; // v16: worldwide coming shelf + live countdowns, native connect tickets, logout revocation, hardened login card. v15: trailer modal + smart thumbnails + episodes UX. // v15: trailer modal + smart thumbnails + episodes UX (progressive list, scrollable season tabs) + desktop mpv hand-off. v12: drop dead NETWORK_FIRST whitelist, quota-safe cache.put. v11: admin dashboard. v10: UPDATE 13 track menus in the player (audio/subtitle selects + per-track links)
+const VERSION = "niva-static-v46"; // v16: worldwide coming shelf + live countdowns, native connect tickets, logout revocation, hardened login card. v15: trailer modal + smart thumbnails + episodes UX. // v15: trailer modal + smart thumbnails + episodes UX (progressive list, scrollable season tabs) + desktop mpv hand-off. v12: drop dead NETWORK_FIRST whitelist, quota-safe cache.put. v11: admin dashboard. v10: UPDATE 13 track menus in the player (audio/subtitle selects + per-track links)
 const CORE = [
   "/",
   "/index.html",
@@ -69,16 +69,19 @@ self.addEventListener("fetch", (event) => {
   // Any other API or auth call is live only: never cache account data here.
   if (/^\/(api|auth)\//.test(url.pathname)) return;
 
+  // App shell: network first, so a deploy shows up at once. The cache is only
+  // the offline fallback.
   event.respondWith(
     caches.open(VERSION).then(async (cache) => {
-      const cached = await cache.match(req, { ignoreSearch: false });
-      const refresh = fetch(req)
-        .then((res) => {
-          if (res && res.ok) cache.put(req, res.clone()).catch(() => {});
-          return res;
-        })
-        .catch(() => cached);
-      return cached || refresh;
+      try {
+        const res = await fetch(req, { cache: "no-cache" });
+        if (res.ok) cache.put(req, res.clone()).catch(() => {});
+        return res;
+      } catch (e) {
+        const cached = await cache.match(req);
+        if (cached) return cached;
+        throw e;
+      }
     }),
   );
 });
