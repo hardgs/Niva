@@ -1,4 +1,23 @@
+## v55 — download pipeline performance: eliminate redundant metadata, reuse metainfo, classify failures
+
+- `plan_episodes.py`: pinned pack files need no metadata; otherwise fetch the
+  .torrent from itorrents.org (~1 s) and parse `info.files` in Python;
+  aria2 metadata-only is now a last resort (120 s / 300 s ceilings).
+- `acquire.yml`: download step fetches the verified .torrent from itorrents.org
+  before calling aria2, so aria2 skips the metadata round trip; falls back to
+  the magnet. aria2 exit code is captured and reported as a specific failure
+  class (DOWNLOAD_INTERRUPTED, DISK_SPACE_EXHAUSTED, INTEGRITY_FAILURE,
+  METADATA_UNAVAILABLE, TRACKER_UNAVAILABLE, DOWNLOAD_STALLED, ...).
+- aria2: removed HTTP-only options and the unreachable I2P tracker;
+  bt-max-peers 300→150; bt-stop-timeout 900→300 s; added tracker connect/
+  response timeouts.
+- GitHub Actions: install aria2/ffmpeg only when missing.
+- Docs: docs/DOWNLOAD_PERFORMANCE_RESEARCH.md, DOWNLOAD_PIPELINE_DESIGN.md,
+  DOWNLOAD_PERFORMANCE_REPORT.md, DOWNLOAD_FAILURE_TAXONOMY.md,
+  DOWNLOAD_VERIFICATION.md.
+
 ## v54 — UI/UX transformation: cinema UI across every screen, verified in Chromium
+: cinema UI across every screen, verified in Chromium
 
 Research: `docs/UI_RESEARCH.md` (Netflix, Apple TV, Disney+, Max, Prime Video,
 Hulu — navigation, home, discovery, details, playback, TV, motion; sources and
