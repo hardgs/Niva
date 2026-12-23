@@ -1,3 +1,34 @@
+## v53 — backend and Rust core verified, default profile fix, premium UI (2026-12-23)
+
+Environment: Node 24, Wrangler local (`wrangler dev` with D1), Rust 1.100.1.
+
+- `cd backend && npx tsc --noEmit` → **pass**.
+- `cd backend && npx vitest run` → **293 passed, 5 skipped, 0 failed**
+  (21 files passed, 1 skipped; skips = `indexers.live.test.ts`).
+- Real Worker: `wrangler dev` on `127.0.0.1:8787` (14 D1 migrations),
+  `/healthz` ok. `node scripts/smoke-backend.mjs` → **50/50 checks passed**
+  (health, sign-up/login, refresh, RPC auth, default profile, profile
+  create/PIN/switch/delete, favorites isolation, history, watch sync,
+  watchlist, player settings, export, year in review, time machine, stream
+  tokens, admin permissions, auth config, flags, discover, SPA fallback,
+  last-profile guard).
+- Rust core: `cargo test --manifest-path core/Cargo.toml --features insecure-tls`
+  → **25 passed, 0 failed**.
+- `node backend/scripts/sync-ui.mjs` → UI synced to backend, desktop and mobile
+  bundles. `node --check` on `app.js`, `tv.js`, `player.js`,
+  `stub-server.mjs`, `preview-server.mjs`, `smoke-backend.mjs` → pass.
+- UI budget: `node scripts/budget.mjs` → 144.6 KB gz.
+- Android tooling: JDK 17 Temurin, Android SDK platform 34, build-tools 34,
+  NDK 27.2.12479018 installed in user space. Tauri Android project generated
+  and patched. `libniva_mobile_lib.so` (aarch64) built and linked into the
+  project. **The Gradle build did not finish** (the environment reset during
+  the Gradle download), so **no APK exists**. NOT VERIFIED.
+- Real stream playback, screen reader, Android device/emulator, desktop Tauri
+  build, Cloudflare AI binding → NOT VERIFIED.
+- v53 CSS layer (259 lines added to `ui/public/styles.css`): **not checked in
+  a browser** in this round (cloud browser resource limit). Screenshots and
+  axe for v53 are still open; v52 screenshots remain in `docs/screenshots/`.
+
 ## v52 — general media platform pass (2026-12-22)
 
 Environment: Node 24, Chromium cloud browser against the stub API

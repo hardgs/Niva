@@ -2,6 +2,16 @@
 
 **Your personal IMDb + streaming service — discover titles, grab the best release with AI subtitles, watch anywhere.**
 
+> **2026-12-23 — v53 verification and fixes.** Verified the backend against a
+> real local Worker (50/50 smoke checks) and the Rust core (25/25 tests).
+> Fixed a real bug: new accounts had no profile, so profile-scoped writes were
+> lost; sign-up, login, watch and RPC calls now ensure a default "Main"
+> profile and adopt old empty-profile rows. The last profile can no longer be
+> deleted. Added a "Premium Finish" CSS layer in `ui/public/styles.css`
+> (research in `docs/RESEARCH.md` §8). The Android APK build did not finish in
+> this environment, and the v53 CSS was not checked in a browser yet. See
+> CHANGELOG v53, VERIFY v53, `docs/AUDIT.md`.
+
 > **2026-12-22 — v52 general platform pass.** Niva is a general media platform:
 > the separate Anime section is removed (`#/anime` redirects to Discover) and
 > anime stays as compact shelves inside Home and Discover plus an "Anime"

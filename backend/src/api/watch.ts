@@ -12,6 +12,7 @@ import { ConnectError, json } from "../http";
 import { uuid } from "../util";
 import { requireUser } from "../auth/session";
 import { WATCHED_FRACTION, applyRewatch } from "../lib/watch";
+import { ensureDefaultProfile } from "../lib/profiles";
 
 export interface WatchEventInput {
   profileId?: string;
@@ -33,7 +34,9 @@ function keyOf(season: number | null | undefined, episode: number | null | undef
 }
 
 export async function ownProfile(env: Env, user: UserRow, profileId: string): Promise<string> {
-  if (!profileId) return "";
+  // v53: no profile id means the account's default profile — never "" — so
+  // rows stay namespaced under a real profile from day one.
+  if (!profileId) return ensureDefaultProfile(env, user);
   const row = await env.DB.prepare("SELECT id FROM profiles WHERE id = ? AND user_id = ?").bind(profileId, user.id).first();
   if (!row) throw new ConnectError("invalid_argument", "unknown profile for this user");
   return profileId;

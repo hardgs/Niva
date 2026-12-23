@@ -7,6 +7,19 @@ Everything below was checked against source code. "Verified" means a test or
 check ran in this environment. "Not verified" means the code exists but was
 not executed here (no browser, Cargo, Gradle, or Cloudflare account).
 
+## v53 — backend/core verification and fixes (2026-12-23)
+
+| Item | Previous behavior | Defect | Change | Status |
+| --- | --- | --- | --- | --- |
+| Default profile | New user had no profile row; UI used synthetic id `""` | Profile-scoped writes stored with `profile_id = ''` and vanished | `ensureDefaultProfile()` creates "Main" and adopts legacy `''` rows; wired into signup, session, watch, credentials, RPC | VERIFIED: unit tests + real Worker smoke |
+| Last profile delete | Allowed | User left with no profile | `DeleteProfile` returns 400 `failed_precondition` | VERIFIED (real Worker smoke) |
+| Stale UI profile | Kept the missing id | Writes failed after profile delete | UI falls back to first real profile | Code checked; browser NOT VERIFIED in v53 |
+| Backend tests | 290 passed | — | +3 profile tests → 293 passed, 5 skipped | VERIFIED |
+| Real Worker | Not tested | — | `scripts/smoke-backend.mjs`, 50 checks | VERIFIED 50/50 |
+| Rust core | Not tested | — | `cargo test --features insecure-tls` | VERIFIED 25/25 |
+| Premium CSS layer | — | — | 259-line layer (motion, depth, hero, hover, TV) | Budget and syntax VERIFIED; browser NOT VERIFIED |
+| Android APK | Not tested | — | JDK 17, SDK 34, NDK r27c, Rust `.so` built | Gradle build did NOT finish; NOT VERIFIED |
+
 ## v52 — general platform pass (2026-12-22)
 
 | Item | Previous behavior | Defect | Change | Status |

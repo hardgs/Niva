@@ -18,6 +18,7 @@ import { findEpisodeInPackFiles, getPackFileList } from "../adapters/filelist";
 import type { FilteredRow } from "../adapters/episodes";
 import type { SearchOpts } from "../adapters/types";
 import { syncLibrary } from "../drive/sync";
+import { ensureDefaultProfile } from "../lib/profiles";
 import { jobLog } from "../jobs/log";
 import { dispatchJob } from "../jobs/pipeline";
 import { enforceRateLimit } from "../lib/ratelimit";
@@ -218,7 +219,8 @@ function requireStr(body: Record<string, unknown>, ...keys: string[]): string {
 
 async function ownProfileId(c: RpcContext): Promise<string> {
   const pid = getStr(c.body, "profileId", "profile_id");
-  if (!pid) return "";
+  // v53: an omitted profile id resolves to the account's default profile.
+  if (!pid) return ensureDefaultProfile(c.env, c.user);
   const row = await c.env.DB.prepare("SELECT id FROM profiles WHERE id = ? AND user_id = ?")
     .bind(pid, c.user.id)
     .first();
@@ -247,6 +249,8 @@ function registerApiRoutes(): void {
   unary("GetMe", async (c) => ({ ...toUserJSON(c.user), isAdmin: await isDriveAdmin(c.env, c.user) }));
 
   unary("ListProfiles", async (c) => {
+    // v53: a fresh account always has its "Main" profile.
+    await ensureDefaultProfile(c.env, c.user);
     const rows = await c.env.DB.prepare("SELECT * FROM profiles WHERE user_id = ? ORDER BY created_at ASC")
       .bind(c.user.id)
       .all();
@@ -280,6 +284,14 @@ function registerApiRoutes(): void {
       .bind(id, c.user.id)
       .first();
     if (!row) throw new ConnectError("not_found", "profile not found");
+    // v53: keep at least one profile, otherwise the account falls back to a
+    // synthetic empty id and its rows lose their home.
+    const countRow = await c.env.DB.prepare("SELECT COUNT(*) AS n FROM profiles WHERE user_id = ?")
+      .bind(c.user.id)
+      .first<{ n: number }>();
+    if ((countRow?.n ?? 0) <= 1) {
+      throw new ConnectError("failed_precondition", "cannot delete the last profile — create another one first");
+    }
     await c.env.DB.batch([
       c.env.DB.prepare("DELETE FROM profiles WHERE id = ?").bind(id),
       c.env.DB.prepare("DELETE FROM favorites WHERE user_id = ? AND profile_id = ?").bind(c.user.id, id),

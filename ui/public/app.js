@@ -5302,14 +5302,25 @@
 
     function refreshProfileUI() {
       profilesBox.replaceChildren();
-      profilesBox.append(profileRow("", "Main", "adult"));
+      profileSelect.replaceChildren();
+      // v53: every account now has a real "Main" profile from signup. Only an
+      // old account with an empty list shows the synthetic fallback row.
+      if (!state.profiles.length) {
+        profilesBox.append(profileRow("", "Main", "adult"));
+        profileSelect.append(h("option", { value: "" }, "Main"));
+      }
       state.profiles.forEach(function (p) {
         profilesBox.append(profileRow(p.id, p.name, p.kind || (p.isKid ? "kids" : "adult"), p.pinLocked));
       });
-      profileSelect.replaceChildren(h("option", { value: "" }, "Main"));
       state.profiles.forEach(function (p) {
         profileSelect.append(h("option", { value: p.id, selected: state.activeProfile === p.id }, p.name + (p.kind === "kids" ? " (kid)" : p.kind === "moral" ? " (moral)" : "")));
       });
+      // A stale saved id (deleted profile, or "" from before v53) falls back to
+      // the default profile.
+      if (state.profiles.length && !state.profiles.some(function (p) { return p.id === state.activeProfile; })) {
+        setActiveProfile(state.profiles[0].id);
+        profileSelect.value = state.profiles[0].id;
+      }
     }
 
     function profileRow(id, name, kind, pinLocked) {
@@ -6341,6 +6352,7 @@
     } catch (e) { /* keep cached list */ }
     if (seq !== state.routeSeq) return;
     var list = state.profiles || [];
+    if (list.length && !list.some(function (p) { return p.id === state.activeProfile; })) setActiveProfile(list[0].id);
     var grid = h("div", { class: "profile-grid", role: "list" });
     function labelFor(p) {
       var label = (p.id || "") ? (p.name || "Profile") : "Main";

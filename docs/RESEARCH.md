@@ -116,3 +116,62 @@ our own design choices.
   `java` toolchain exists in this environment, so no native build or device
   test ran. Shared UI changes are synced to both clients; contract changes must
   stay additive.
+- Update (v53): Rust 1.100.1 and JDK 17 + Android SDK 34 + NDK r27c were
+  installed in user space. `niva-core` unit tests run (25/25) and an Android
+  debug build was attempted (result in VERIFY v53). No device or emulator run.
+
+## 8. Premium finish: motion, depth and artwork (v53)
+
+- Sources:
+  - Apple HIG, "Motion" — fluid motion gives feedback and status; respect the
+    Reduce Motion setting.
+    https://developer.apple.com/design/human-interface-guidelines/motion
+  - Apple HIG, "Designing for tvOS" and "Focus and selection" — the focus
+    system gently highlights and expands the focused item; edge-to-edge
+    artwork and subtle motion make a cinematic experience readable from the
+    room.
+    https://developer.apple.com/design/human-interface-guidelines/tvos
+    https://developer.apple.com/design/human-interface-guidelines/focus-and-selection
+  - Apple HIG, "Dark Mode" — a dark palette with more perceptual contrast so
+    content stands out from the background.
+    https://developer.apple.com/design/human-interface-guidelines/dark-mode
+  - Apple Newsroom, "Apple TV brings a beautiful redesign and enhanced home
+    entertainment experience" (tvOS 26, June 2025) — the design keeps focus on
+    what is playing; the TV app shows cinematic poster art.
+    https://www.apple.com/newsroom/2025/06/apple-tv-brings-a-beautiful-redesign-and-enhanced-home-entertainment-experience
+  - Material Design 3, "Easing and duration" and "Elevation" — short utility
+    transitions use quick standard easing; elevation is a small fixed set of
+    levels, with the top levels kept for hover/drag (interacted) states.
+    https://m3.material.io/styles/motion/easing-and-duration/tokens-specs
+    https://m3.material.io/styles/elevation/applying-elevation
+  - Smashing Magazine, "Designing For TV: Principles, Patterns And Practical
+    Guidance (Part 2)" (2025) — scaling the focused item creates depth; focus
+    is the core of TV interaction.
+    https://www.smashingmagazine.com/2025/09/designing-tv-principles-patterns-practical-guidance
+  - Plex blog, "Choose your own adventure: Introducing Modern Layout" (2021)
+    and Luis Herrero's Plex TV layout case study — artwork first, UI supports
+    the poster; metadata at a glance; background colour taken from the art.
+    https://www.plex.tv/blog/choose-your-own-adventure-introducing-modern-layout
+    https://luisherrero.es/plex
+  - Plex blog, "Finding Your True Colors with Plex" (2021) — accent and focus
+    colours as design tokens so themes swap cleanly.
+    https://www.plex.tv/blog/finding-your-true-colors-with-plex
+  - Hulu design-token breakdown (community study, 2026) — near-black canvas,
+    two or three raised surfaces, accent glow under the primary CTA, tile
+    shadow on focus, 200–300 ms transitions, 4 px focus ring.
+    https://www.aiwebstyle.com/styles/hulu.html
+- Decision (Niva): a v53 "Premium Finish" CSS layer that only uses the
+  existing tokens and theme-aware `color-mix` colours, so all 7 themes and the
+  daylight theme keep their contrast:
+  - motion tokens `--dur-1..4` (120/200/320/480 ms) and `--ease-out/in/std`;
+  - one rest shadow and one lifted shadow for tiles, cards, rows and profile
+    cards; the accent glow sits only on the primary button and active pills;
+  - hero: taller frame, heavier title, 46 px CTAs, copy rise-in on slide
+    change, no dark scrim over hero artwork;
+  - artwork: poster zoom (1.055) and gradient base on hover (hover-capable
+    pointers only), 2-line title clamp, 8 px row scrollbar, larger TV cards;
+  - press feedback on buttons, pills and icon buttons; focus-within lift and
+    ring on tiles; `prefers-reduced-motion` removes all travel and animations.
+- Limits: measured only in headless Chromium at desktop and phone widths.
+  Motion feel, 10-foot TV viewing and Fluent/other platform conventions were
+  not tested on real hardware.

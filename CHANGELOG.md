@@ -1,3 +1,62 @@
+## v53 — backend and Rust core verified, default profile fix, premium UI finish
+
+### Fixed
+- **New accounts had no profile (real Worker bug).** Sign-up and login created
+  the user but no profile row. The UI showed a synthetic "Main" with id `""`,
+  so profile-scoped writes (favorites, history, watchlist, playlists, ratings)
+  were stored with `profile_id = ''` and disappeared as soon as a real profile
+  existed. `backend/src/lib/profiles.ts` now has `ensureDefaultProfile()`. It
+  creates an adult "Main" profile when the user has none and adopts old
+  `profile_id = ''` rows for that user. Sign-up, login/session, `ListProfiles`,
+  profile-scoped writes with an empty profile id and the profile view all call
+  it. It is idempotent and tolerates concurrent calls (unique name).
+- **Last profile could be deleted.** `DeleteProfile` now refuses with
+  `400 failed_precondition` when it would remove the user's only profile.
+- **UI kept a stale active profile.** When the stored profile id no longer
+  exists, the UI now falls back to the first real profile. It adds the
+  synthetic "Main" only when the server returns no profiles.
+- **Deleting the last profile left the shell without a profile.** Covered by
+  the backend guard; the UI refresh after delete picks a valid profile.
+
+### Added
+- **`scripts/smoke-backend.mjs`** — an end-to-end smoke test against a running
+  Worker (local `wrangler dev` with D1). It covers health, sign-up/login,
+  refresh, RPC auth and malformed input, default profile, profile create/PIN/
+  switch/delete, favorites isolation, history, watch sync (dedupe and bad-batch
+  isolation), watchlist, player settings, export, year in review, time machine,
+  stream tokens, admin permissions, auth config, flags, discover, SPA fallback
+  and the last-profile guard. Result: **50/50 checks passed**.
+- **`backend/tests/profiles.test.ts`** — 3 tests for the default profile:
+  idempotent creation, oldest profile returned, and legacy-row adoption for
+  the same user only. Backend suite: **293 passed, 5 skipped**.
+- **"Premium Finish" UI layer (`ui/public/styles.css`)** — motion tokens,
+  surface depth with rest/lift shadows, accent glow only on primary actions,
+  taller hero with copy rise-in, artwork zoom and gradient base on hover
+  (hover-capable pointers only), 2-line tile titles, styled row scrollbars,
+  press feedback, focus-within rings, larger 10-foot TV cards and focus, and a
+  reduced-motion mode that removes travel and animations. Sources and
+  decisions are in `docs/RESEARCH.md` §8.
+
+### Verified in this round
+- Rust core: `cargo test --manifest-path core/Cargo.toml --features insecure-tls`
+  → **25 passed, 0 failed** (cargo 1.100.1; OpenSSL headers from the Ubuntu
+  `libssl-dev` package extracted in user space).
+- Backend: `npx tsc --noEmit` pass; `npx vitest run` 293 passed, 5 skipped;
+  real Worker on `127.0.0.1:8787` (14 D1 migrations) → smoke 50/50.
+- Android tooling: JDK 17 (Temurin), Android SDK platform 34, build-tools 34
+  and NDK r27c were installed in user space; the Tauri Android project was
+  generated, `scripts/android-patch.mjs` applied, and the Rust
+  `libniva_mobile_lib.so` (aarch64) built and linked. The Gradle step was
+  still running when the environment reset, so **no APK was produced**. See
+  VERIFY v53.
+
+### Not verified
+- Android APK build, device or emulator run; desktop Tauri build; real stream
+  playback; screen-reader run; Cloudflare AI binding (needs a remote API
+  token); browser screenshots and axe for the v53 CSS layer (the cloud
+  browser hit its resource limit; the CSS layer was checked only by budget,
+  syntax and unit checks).
+
 ## v52 — general media platform pass: anime as shelves, accessibility fixes, context memory, TV focus
 
 ### Changed
