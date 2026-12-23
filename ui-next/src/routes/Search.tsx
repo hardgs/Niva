@@ -18,9 +18,9 @@ export function Search() {
     let cancelled = false;
     setLoading(true);
     setSearched(true);
-    rpc("SearchCatalog", { query: q }).then((r) => {
+    rpc("SearchTitles", { query: q }).then((r) => {
       if (cancelled) return;
-      setResults(r?.items || r?.titles || []);
+      setResults(r?.releases || r?.items || r?.titles || []);
       setLoading(false);
     }).catch(() => { if (!cancelled) setLoading(false); });
     return () => { cancelled = true; };

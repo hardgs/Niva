@@ -154,6 +154,8 @@ body {
   border: 1px solid var(--hairline);
 }
 .tile:hover { transform: translateY(-4px); box-shadow: var(--shadow-lift); }
+.tile:hover img { transform: scale(1.04); transition: transform var(--dur-3) var(--ease-out); }
+.tile img { transition: transform var(--dur-3) var(--ease-out); }
 .tile img { width: 100%; height: 100%; object-fit: cover; display: block; }
 .tile-meta { font-size: .78rem; color: var(--muted); }
 
@@ -295,6 +297,11 @@ dialog::backdrop { background: rgba(0,0,0,.6); backdrop-filter: blur(4px); }
 /* tile sizing */
 .tile-poster { aspect-ratio: 2/3; }
 .tile-title { font-size: .85rem; font-weight: 600; line-height: 1.2; }
+
+/* route content fade-in */
+.main > * { animation: routeIn var(--dur-3) var(--ease-out) both; }
+@keyframes routeIn { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: translateY(0); } }
+@media (prefers-reduced-motion: reduce) { .main > * { animation: none; } }
 
 /* staggered reveal for shelves (decorative) */
 @media (prefers-reduced-motion: no-preference) {
