@@ -19,6 +19,9 @@
     "test": "npm run test --workspace backend",
     "budget": "node scripts/budget.mjs",
     "a11y": "node scripts/a11y.mjs",
+    "ui-next:dev": "npm run dev --prefix ui-next",
+    "ui-next:build": "npm run build --prefix ui-next",
+    "ui-next:typecheck": "npm run typecheck --prefix ui-next",
     "cache-audit": "node scripts/cache-audit.mjs",
     "tauri": "npx --yes @tauri-apps/cli@^2"
   },
