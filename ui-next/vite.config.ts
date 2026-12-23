@@ -8,8 +8,8 @@ export default defineConfig({
   plugins: [preact(), tailwindcss()],
   resolve: { alias: { "@": resolve(__dirname, "src") } },
   build: {
-    outDir: "dist",
-    sourcemap: false,
+    outDir: "../ui/public",
+    emptyOutDir: true,
     target: "es2022",
   },
   server: {

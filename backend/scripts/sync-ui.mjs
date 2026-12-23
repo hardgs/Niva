@@ -18,18 +18,28 @@
 import "./gen-runner.mjs";
 import { cpSync, mkdirSync, rmSync } from "node:fs";
 
-const src = new URL("../../ui/public/", import.meta.url);
+// Web client (backend/public) ships the new ui-next build (ui/public).
+// Native clients (desktop/mobile) still ship the legacy vanilla client
+// (ui/legacy) until ui-next gains the native boot/connect flow.
+const webSrc = new URL("../../ui/public/", import.meta.url);
+const nativeSrc = new URL("../../ui/legacy/", import.meta.url);
 
-const targets = [
-  new URL("../public/", import.meta.url),
-  new URL("../../clients/desktop/ui-src/", import.meta.url),
-  new URL("../../clients/mobile/ui-dist/", import.meta.url),
-];
-
-for (const dst of targets) {
+// Web
+{
+  const dst = new URL("../public/", import.meta.url);
   rmSync(dst, { recursive: true, force: true });
   mkdirSync(dst, { recursive: true });
-  cpSync(src, dst, { recursive: true });
+  cpSync(webSrc, dst, { recursive: true });
+}
+
+// Native
+for (const dst of [
+  new URL("../../clients/desktop/ui-src/", import.meta.url),
+  new URL("../../clients/mobile/ui-dist/", import.meta.url),
+]) {
+  rmSync(dst, { recursive: true, force: true });
+  mkdirSync(dst, { recursive: true });
+  cpSync(nativeSrc, dst, { recursive: true });
 }
 // The connect screen stays on the local origin and hands over to the Rust
 // core — the webview never navigates to the backend origin. Both native
@@ -42,5 +52,5 @@ for (const dst of [
   cpSync(connectSrc, new URL("connect.html", dst));
 }
 console.log(
-  "synced ui/public -> backend/public, clients/desktop/ui-src (+connect.html), clients/mobile/ui-dist (+connect.html)",
+  "synced ui/public -> backend/public (ui-next); ui/legacy -> clients/desktop/ui-src, clients/mobile/ui-dist (+connect.html)",
 );

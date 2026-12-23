@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Niva — Your media, one click away</title>
+  <meta name="description" content="Niva — ultra-optimized media platform. Username sign-in, smart release search with AI subtitles, cloud streaming, offline sync, kid mode.">
+  <meta name="theme-color" content="#070a18">
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/icons/icon-192.png">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <!-- Apply the saved theme + appearance before first paint (no flash). -->
+  <script>
+    (function () {
+      try {
+        var root = document.documentElement;
+        var th = localStorage.getItem("niva.theme");
+        if (th) root.dataset.theme = th;
+        var a = JSON.parse(localStorage.getItem("niva.appearance") || "{}");
+        if (a.accent && /^#[0-9a-f]{6}$/i.test(a.accent)) {
+          var m = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(a.accent);
+          root.style.setProperty("--accent", a.accent);
+          root.style.setProperty("--ring", "rgba(" + parseInt(m[1], 16) + "," + parseInt(m[2], 16) + "," + parseInt(m[3], 16) + ",.22)");
+        }
+        root.dataset.density = a.density === "compact" ? "compact" : "comfortable";
+        root.dataset.poster = a.poster === "small" || a.poster === "large" ? a.poster : "medium";
+        root.dataset.motion = a.motion === "reduced" ? "reduced" : "auto";
+        var scale = Number(a.scale);
+        if (scale >= 85 && scale <= 130 && scale !== 100) root.style.fontSize = scale + "%";
+        var radii = { sharp: ["8px", "6px", "4px"], soft: ["16px", "10px", "8px"], round: ["22px", "16px", "12px"] }[a.radius || "soft"];
+        if (radii) {
+          root.style.setProperty("--radius", radii[0]);
+          root.style.setProperty("--radius-sm", radii[1]);
+          root.style.setProperty("--radius-xs", radii[2]);
+        }
+      } catch (e) { /* private mode */ }
+    })();
+  </script>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <div id="app"></div>
+  <noscript>
+    <div style="max-width:34rem;margin:20vh auto;padding:0 1.5rem;font-family:system-ui;color:#e8eef7">
+      <h1>Niva</h1>
+      <p>The interactive app needs JavaScript. Sign in with your username and password once it is enabled.</p>
+    </div>
+  </noscript>
+  <script src="/icons.js" defer></script>
+  <script src="/app.js" defer></script>
+  <script src="/player.js" defer></script>
+  <script src="/tv.js" defer></script>
+</body>
+</html>

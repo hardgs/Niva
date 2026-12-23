@@ -34,6 +34,8 @@ No backend changes are required. Auth, profiles, parental gates and native
 clients are unaffected because this UI is a separate build.
 
 ## Promotion to `ui/public`
-When ready, build with `outDir` pointed at `../ui/public` and copy the
-static PWA assets (manifest, service worker, icons, favicon, connect.html).
-Until then, `ui/public` ships the vanilla client.
+Promoted: `vite.config.ts` now builds into `../ui/public` (`emptyOutDir: true`),
+and static PWA assets live in `ui-next/public/`. Run `npm run build` to
+regenerate `ui/public` (this overwrites the vanilla client — backed up at
+`ui/legacy/`). Native clients still ship the legacy vanilla client until
+ui-next gains the native boot/connect flow.

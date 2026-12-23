@@ -1,0 +1,8 @@
+User-agent: *
+Allow: /
+Disallow: /api/
+Disallow: /niva.v1.Api/
+Disallow: /ws/
+Disallow: /stream/
+Disallow: /internal/
+Disallow: /auth/
