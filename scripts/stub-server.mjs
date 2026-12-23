@@ -361,6 +361,7 @@ const ROOT = new URL("../ui/public/", import.meta.url).pathname;
 export const FIXTURES = {
   title: {
     id: "t1", name: "Dune: Part Two", year: 2024, kind: "movie", createdAt: 1,
+    posterUrl: SEED.titles.find((t) => t.imdbId === "tt15239678")?.poster || "",
     releases: [{
       releaseName: "Dune.Part.Two.2024.1080p.WEB.h265", source: "knaben", sizeBytes: 4200000000,
       seeders: 220, magnet: "", infohash: "", score: 0.92, reasons: ["HEVC/x265", "1080p"],
@@ -395,7 +396,13 @@ export function rpcReplies(fix) {
     ListFavorites: { favorites: [] },
     ListWatchlist: { items: [] },
     ListHomeRows: { continueWatching: [fix.rowCard], watchNext: [], recentlyWatched: [] },
-    ListHistory: { items: [] },
+    ListHistory: {
+      items: [
+        { titleId: "t1", file: "Dune.Part.Two.2024.1080p.mkv", season: null, episode: null, positionSeconds: 9960, durationSeconds: 9960, progressFraction: 1, watchCount: 1, completedAt: Date.now() - 2 * 86400_000, updatedAt: Date.now() - 2 * 86400_000, name: "Dune: Part Two", year: 2024 },
+        { titleId: "t1", file: "Dune.Part.Two.2024.1080p.mkv", season: null, episode: null, positionSeconds: 4200, durationSeconds: 9960, progressFraction: 0.42, watchCount: 0, completedAt: null, updatedAt: Date.now() - 5 * 3600_000, name: "Dune: Part Two", year: 2024 },
+        { titleId: "t2", file: "Severance.S01E01.mkv", season: 1, episode: 1, positionSeconds: 3000, durationSeconds: 3000, progressFraction: 1, watchCount: 1, completedAt: Date.now() - 9 * 86400_000, updatedAt: Date.now() - 9 * 86400_000, name: "Severance", year: 2022 },
+      ],
+    },
     GetStreamToken: { url: "/stream/t1/Dune.mp4", token: "tok", mode: "STREAM_MODE_DIRECT", expiresAt: Date.now() + 3600_000 },
     GetPlayerSettings: {},
     GetSharedPlaylist: { name: "Cozy rewatch", description: "shared with you", items: [{ titleId: "t1", name: "Dune: Part Two", year: 2024, kind: "movie", season: null, episode: null }] },
@@ -425,9 +432,20 @@ export function restReplies(fix) {
     "/api/session": fix.session,
     "/api/drive": { connected: true, admin: true, usage: { limit: 15_000_000_000_000, usage: 4_200_000_000 } },
     "/api/incoming": { comingSoon: [], newThisWeek: [] },
+    "/api/coming": { sources: ["tvmaze", "anilist"], items: (() => {
+      const poster = (title) => SEED.titles.find((t) => t.title === title)?.poster || "";
+      const now = Date.now();
+      return [
+        { id: "anime:154587:12", title: "Frieren: Beyond Journey's End", kind: "anime", season: 1, episode: 12, episodeName: "A Real Hero", network: "Nippon TV", country: "JP", imdbId: "", posterUrl: poster("Attack on Titan"), weight: 9, airStamp: now + 2 * 3600_000, airDate: "2026-12-22" },
+        { id: "anime:176496:3", title: "Solo Leveling", kind: "anime", season: 2, episode: 3, episodeName: "The Hunt", network: "Tokyo MX", country: "JP", imdbId: "", posterUrl: poster("Jujutsu Kaisen"), weight: 8, airStamp: now + 20 * 3600_000, airDate: "2026-12-23" },
+        { id: "anime:21:1090", title: "One Piece", kind: "anime", season: 21, episode: 1090, episodeName: "A New Dawn", network: "Fuji TV", country: "JP", imdbId: "", posterUrl: poster("Klaus"), weight: 7, airStamp: now + 58 * 3600_000, airDate: "2026-12-24" },
+        { id: "tv:9001", title: "Stranger Things", kind: "series", season: 5, episode: 4, episodeName: "The Turn", network: "Netflix", country: "US", imdbId: "tt4574334", posterUrl: poster("Stranger Things"), weight: 9, airStamp: now + 30 * 3600_000, airDate: "2026-12-23" },
+        { id: "movie:tt15239678", title: "Dune: Part Two", kind: "movie", season: 0, episode: 0, episodeName: "", network: "", country: "US", imdbId: "tt15239678", posterUrl: poster("Dune: Part Two"), weight: 6, airStamp: now + 3 * 86400_000, airDate: "2026-12-25" },
+      ];
+    })() },
     "/api/calendar": { month: "2026-12", items: [] },
     "/api/family/row": { items: [], badge: "" },
-    "/api/discover": { mood: "All", items: [{ titleId: "t1", name: "Dune: Part Two", year: 2024, score: 0.8 }] },
+    "/api/discover": { mood: "All", items: [{ titleId: "t1", name: "Dune: Part Two", year: 2024, score: 0.8, kind: "movie" }] },
     "/api/year-in-review": { year: 2026, stats: { totalMinutesWatched: 42000, totalTitlesWatched: 34, topGenres: [{ genre: "Sci-Fi", count: 9 }], topDecade: 2020, monthBreakdown: [{ month: 3, minutes: 900, titles: 4 }], busiestDay: { date: "2026-07-04", minutes: 310 }, rewatchedTitles: ["Dune"], newVsRewatchRatio: 0.9 } },
     "/api/sessions": { sessions: [], now: Date.now() },
     "/api/connect": { drive: { connected: true }, github: { connected: true, login: "ava", last4: "a1b2", connectedAt: Date.now() } },
@@ -486,6 +504,12 @@ export async function startStubServer({ session = true } = {}) {
       return send(fix.session);
     }
     if (req.method === "GET" && url.pathname in rest) return send(rest[url.pathname]);
+    if (req.method === "GET" && url.pathname.startsWith("/api/parents/")) {
+      return send({ imdbId: url.pathname.split("/").pop(), source: "stub", categories: { violence: "moderate", language: "mild", frightening: "moderate", drugs: "none", nudity: "none" }, goreAdvisory: false });
+    }
+    if (req.method === "GET" && url.pathname.startsWith("/api/screenwise/")) {
+      return send({ safe: 78, wholesome: 64, recommendedAge: 13 });
+    }
     if (req.method === "GET" && url.pathname.startsWith("/api/")) return send({ items: [], stats: rest["/api/year-in-review"].stats });
     if (url.pathname.startsWith("/stream/")) {
       // UPDATE 13 — audio-track exports get REAL playable bytes (a 1 s 8 kHz
@@ -635,6 +659,20 @@ export async function startStubServer({ session = true } = {}) {
           seasons,
           trailerId: "HhesaQXLuRY",
           local: null,
+        });
+      }
+      if (method === "GetCatalogTitle") {
+        let payload = {};
+        try { payload = JSON.parse(body); } catch {}
+        const seed = SEED.titles.find((t) => t.imdbId === payload.imdbId);
+        if (!seed) return send({ error: "not found" });
+        return send({
+          imdbId: seed.imdbId, title: seed.title, year: seed.year, kind: seed.kind,
+          poster: seed.poster, posterFull: seed.posterFull, stars: seed.stars, rank: seed.rank,
+          plot: "A deterministic catalog entry from the bundled IMDb seed (" + seed.title + ").",
+          imdbRating: 8.6, runtimeMinutes: seed.kind === "movie" ? 128 : 52, mpaa: "PG-13",
+          genres: ["Drama", "Sci-Fi"], director: "", cast: String(seed.stars || "").split(", "),
+          seasons: [], local: null, trailerId: "",
         });
       }
       if (method === "SetWanted") {

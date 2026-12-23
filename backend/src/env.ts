@@ -43,6 +43,9 @@ export interface Env {
   //   npx wrangler secret put TMDB_API_READ_ACCESS_TOKEN
   // NEVER exposed to frontend code, never committed.
   TMDB_API_READ_ACCESS_TOKEN?: string;
+  // Alternative to the Bearer token: the v3 API key (32 hex chars) passed as
+  // the `api_key` query parameter. Either one enables TMDB.
+  TMDB_API_KEY?: string;
   // Optional (UPDATE 3e) — simkl.org incoming calendar
   SIMKL_CLIENT_ID?: string;
   // Optional (UPDATE 5f) — Trakt bidirectional sync (device flow)

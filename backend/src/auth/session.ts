@@ -12,6 +12,7 @@ import { cookie, parseCookies, randomToken, sha256Hex, uuid } from "../util";
 import type { Env, UserRow } from "../env";
 import { ConnectError, json } from "../http";
 import { signJwt, verifyJwt } from "./jwt";
+import { ensureDefaultProfile } from "../lib/profiles";
 
 export const AT_COOKIE = "niva_at";
 export const RT_COOKIE = "niva_rt";
@@ -224,6 +225,8 @@ export function refreshedCookieHeaders(rotated: RotatedSession): string[] {
 export async function handleSession(req: Request, env: Env): Promise<Response> {
   const { user } = await requireUser(env, req);
   const access = await signJwt({ sub: user.id, email: user.email, name: user.name }, env.JWT_SECRET, AT_TTL_SECONDS);
+  // v53: accounts created before the default-profile fix get one here too.
+  await ensureDefaultProfile(env, user);
   const profiles = await env.DB.prepare(
     "SELECT * FROM profiles WHERE user_id = ? ORDER BY created_at ASC",
   )

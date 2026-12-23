@@ -232,7 +232,8 @@ export async function handleDiscover(req: Request, env: Env, url: URL, execCtx?:
   }
   const center = centroid(seedFps) as Fingerprint;
 
-  const out: { titleId: string; name: string; year: number; score: number }[] = [];
+  // v52: `kind` lets clients filter Discover by movie / series / anime.
+  const out: { titleId: string; name: string; year: number; score: number; kind: string }[] = [];
   for (let i = 0; i < titles.length; i++) {
     const t = titles[i];
     const fp = fps[i];
@@ -256,7 +257,7 @@ export async function handleDiscover(req: Request, env: Env, url: URL, execCtx?:
     const { score: tasteScore } = scoreTitle(taste, fp);
     const simScore = seedFps.length > 0 ? scoreFingerprints(center, fp).total : 0.5;
     const score = seedFps.length > 0 ? 0.65 * tasteScore + 0.35 * simScore : tasteScore > 0 ? tasteScore : 0.5;
-    out.push({ titleId: t.id, name: t.name, year: t.year, score: Math.round(score * 1000) / 1000 });
+    out.push({ titleId: t.id, name: t.name, year: t.year, score: Math.round(score * 1000) / 1000, kind: t.kind || "movie" });
   }
   out.sort((a, b) => b.score - a.score || a.titleId.localeCompare(b.titleId));
   return json({ mood: mood?.name ?? "All", items: out.slice(0, 40) });

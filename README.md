@@ -2,6 +2,48 @@
 
 **Your personal IMDb + streaming service — discover titles, grab the best release with AI subtitles, watch anywhere.**
 
+> **2026-12-23 — v54 UI/UX transformation.** Researched six streaming
+> platforms (`docs/UI_RESEARCH.md`), wrote the design system
+> (`docs/UI_DESIGN_SYSTEM.md`), audited every screen (`docs/UI_AUDIT.md`) and
+> verified the result in Chromium (`docs/UI_VERIFICATION.md`): 154
+> viewport-route checks, 27 axe checks and 7 themes with 0 problems. Highlights:
+> height-capped hero (46 % of the screen instead of ~64 %), ranked Top 10 row,
+> poster cards and clear filters in Discover, library name filter, a real
+> Downloads center with failed/expired/cancelled states and Retry, a proper
+> About card and Parents guide (7 categories with severity), live Appearance
+> Studio preview, 24px seek bar, focusable poster links for TV/keyboard, and
+> 4K scaling. Screenshots: `docs/screenshots/v54-*`.
+
+> **2026-12-23 — v53 verification and fixes.** Verified the backend against a
+> real local Worker (50/50 smoke checks) and the Rust core (25/25 tests).
+> Fixed a real bug: new accounts had no profile, so profile-scoped writes were
+> lost; sign-up, login, watch and RPC calls now ensure a default "Main"
+> profile and adopt old empty-profile rows. The last profile can no longer be
+> deleted. Added a "Premium Finish" CSS layer in `ui/public/styles.css`
+> (research in `docs/RESEARCH.md` §8). The Android APK build did not finish in
+> this environment, and the v53 CSS was not checked in a browser yet. See
+> CHANGELOG v53, VERIFY v53, `docs/AUDIT.md`.
+
+> **2026-12-22 — v52 general platform pass.** Niva is a general media platform:
+> the separate Anime section is removed (`#/anime` redirects to Discover) and
+> anime stays as compact shelves inside Home and Discover plus an "Anime"
+> media-type pill on Discover. Home puts Continue Watching under the hero;
+> Discover and Library remember their filters; `/api/discover` returns `kind`;
+> axe-core WCAG A/AA checks pass with 0 violations on 9 routes; TV mode keeps
+> focus on the hero action after every render. Research notes in
+> `docs/RESEARCH.md`, CHANGELOG v52, VERIFY v52.
+
+> **2026-12-22 — v51 UI round.** Collapsible sidebar with a Profiles route,
+> Home hero carousel, rebuilt Discover (type pills, text filter, quick filters,
+> upcoming hero and shelves; the separate Anime hub from this round was removed
+> in v52), Library watch diary from real
+> watch history, debounced search with recent searches, Profiles picker,
+> Appearance Studio theme cards with Sunset and Forest themes and accent
+> presets, and player fixes (missing icons, Escape order, auto-hide focus).
+> Fixed a blocking `titleCache is not defined` error on Home/Library. Verified
+> in Chromium at 8 viewports against the stub API; screenshots in
+> `docs/screenshots/v51-*.png`. See CHANGELOG v51 and VERIFY v51.
+
 > **2026-12-22 — v50 applied (audit pass).** Content gate rewritten (explicit
 > category rules, fail-closed unknown data, warning mode), 12 missing RPC
 > schemas added to `wire.json` + `.proto`, anime fairness in `/api/coming`,

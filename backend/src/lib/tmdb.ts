@@ -55,10 +55,15 @@ export interface NormalizedMeta {
   overview: string;
   mpaa: string;
   totalSeasons: number;
+  status: string;
+  lastEpisodeAirDate: string;
+  nextEpisodeAirDate: string;
 }
 
 export function tmdbEnabled(env: Env): boolean {
-  return typeof env.TMDB_API_READ_ACCESS_TOKEN === "string" && env.TMDB_API_READ_ACCESS_TOKEN.length > 10;
+  const t = env.TMDB_API_READ_ACCESS_TOKEN;
+  const k = env.TMDB_API_KEY;
+  return (typeof t === "string" && t.length > 10) || (typeof k === "string" && k.length > 10);
 }
 
 // ------------------------------------------------------------------ raw fetch
@@ -67,17 +72,19 @@ type TmdbParams = Record<string, string | number | undefined>;
 
 async function tmdbFetch<T>(env: Env, path: string, params: TmdbParams = {}): Promise<T | null> {
   const token = env.TMDB_API_READ_ACCESS_TOKEN;
-  if (!token) return null;
+  const key = env.TMDB_API_KEY;
+  if (!token && !key) return null;
   const url = new URL(`${API}${path}`);
   for (const [k, v] of Object.entries(params)) {
     if (v !== undefined && v !== "") url.searchParams.set(k, String(v));
   }
   url.searchParams.set("language", String(params.language ?? "en-US"));
+  if (key && !token) url.searchParams.set("api_key", key);
   metricTmdbCall(env); // sampled — Free-plan upstream budget visibility
   let res: Response;
   try {
     res = await fetch(url.toString(), {
-      headers: { accept: "application/json", authorization: `Bearer ${token}` },
+      headers: token ? { accept: "application/json", authorization: `Bearer ${token}` } : { accept: "application/json" },
       signal: AbortSignal.timeout(8000),
     });
   } catch {
@@ -159,10 +166,12 @@ interface TmdbTvRaw {
   credits?: { crew?: TmdbCrew[]; cast?: TmdbCastMember[] };
   created_by?: { id: number; name: string }[];
   number_of_seasons?: number;
+  status?: string;
   content_ratings?: {
     results?: { iso_3166_1: string; rating: string }[];
   };
-  last_episode_to_air?: { air_date?: string } | null;
+  last_episode_to_air?: { air_date?: string; name?: string; season_number?: number; episode_number?: number; still_path?: string | null } | null;
+  next_episode_to_air?: { air_date?: string; name?: string; season_number?: number; episode_number?: number; still_path?: string | null } | null;
 }
 
 /** US certification from movie release_dates (type 3 = theatrical). */
@@ -218,6 +227,9 @@ export function normalizeMovie(d: TmdbMovieRaw): NormalizedMeta {
     overview: (d.overview ?? "").slice(0, 600),
     mpaa: mpaaFromReleaseDates(d.release_dates) || "Unrated",
     totalSeasons: 0,
+    status: "Released",
+    lastEpisodeAirDate: "",
+    nextEpisodeAirDate: "",
   };
 }
 
@@ -247,6 +259,9 @@ export function normalizeTv(d: TmdbTvRaw): NormalizedMeta {
     overview: (d.overview ?? "").slice(0, 600),
     mpaa: tvCertToMpaa((d.content_ratings?.results ?? []).find((r) => r.iso_3166_1 === "US")?.rating ?? "") || "Unrated",
     totalSeasons: Number(d.number_of_seasons ?? 0),
+    status: String(d.status ?? ""),
+    lastEpisodeAirDate: String(d.last_episode_to_air?.air_date ?? ""),
+    nextEpisodeAirDate: String(d.next_episode_to_air?.air_date ?? ""),
   };
 }
 
@@ -608,3 +623,95 @@ export const STATIC_GENRES: { movie: GenreInfo[]; tv: GenreInfo[] } = {
     { id: 10768, name: "War & Politics" },
   ],
 };
+
+// ------------------------------------------------------------------ seasons / episodes (TMDB)
+
+export interface TmdbEpisode {
+  season: number;
+  episode: number;
+  name: string;
+  airdate: string;
+  runtime: number;
+  rating: number;
+  stillPath: string;
+  overview: string;
+}
+
+export interface TmdbSeason {
+  season: number;
+  name: string;
+  overview: string;
+  posterPath: string;
+  airDate: string;
+  episodes: TmdbEpisode[];
+}
+
+interface TmdbSeasonRaw {
+  id: number;
+  name: string;
+  overview?: string;
+  poster_path?: string | null;
+  air_date?: string;
+  season_number: number;
+  episodes?: {
+    id: number;
+    name: string;
+    overview?: string;
+    episode_number: number;
+    air_date?: string;
+    still_path?: string | null;
+    runtime?: number | null;
+    vote_average?: number;
+  }[];
+}
+
+export async function tmdbTvSeason(
+  env: Env,
+  tmdbId: number,
+  seasonNumber: number,
+  execCtx?: ExecutionContext,
+): Promise<TmdbSeason | null> {
+  if (!tmdbEnabled(env)) return null;
+  return getOrFetch<TmdbSeason | null>(
+    env,
+    `v2:tmdb:season:${tmdbId}:${seasonNumber}`,
+    DETAILS_TTL,
+    async () => {
+      const d = await tmdbFetch<TmdbSeasonRaw>(env, `/tv/${tmdbId}/season/${seasonNumber}`);
+      if (!d) return null;
+      return {
+        season: Number(d.season_number ?? seasonNumber),
+        name: d.name ?? `Season ${seasonNumber}`,
+        overview: (d.overview ?? "").slice(0, 400),
+        posterPath: d.poster_path ?? "",
+        airDate: d.air_date ?? "",
+        episodes: (d.episodes ?? []).map((e) => ({
+          season: Number(d.season_number ?? seasonNumber),
+          episode: Number(e.episode_number),
+          name: e.name ?? `Episode ${e.episode_number}`,
+          airdate: e.air_date ?? "",
+          runtime: Number(e.runtime ?? 0),
+          rating: Number(e.vote_average ?? 0),
+          stillPath: e.still_path ?? "",
+          overview: (e.overview ?? "").slice(0, 400),
+        })),
+      };
+    },
+    { swr: true, waitUntil: execCtx ? (p) => execCtx.waitUntil(p) : undefined, namespace: "v2:tmdb" },
+  );
+}
+
+export async function tmdbTvAllSeasons(
+  env: Env,
+  tmdbId: number,
+  totalSeasons: number,
+  execCtx?: ExecutionContext,
+): Promise<TmdbSeason[]> {
+  if (!tmdbEnabled(env) || totalSeasons <= 0) return [];
+  const seasons = await Promise.all(
+    Array.from({ length: Math.min(totalSeasons, 30) }, (_, i) => i + 1).map((n) =>
+      tmdbTvSeason(env, tmdbId, n, execCtx),
+    ),
+  );
+  return seasons.filter((s): s is TmdbSeason => !!s);
+}

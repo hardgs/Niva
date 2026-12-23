@@ -106,18 +106,45 @@
     // if there is no neighbor we let the browser try (native scroll) — focus never disappears
   }
 
+  // v52: route renders replace the DOM, which used to drop focus to <body>.
+  // Put focus on the featured action after each render (research: TV apps
+  // should focus the featured item on launch, not the menu).
+  var provisionalEl = null;
+  function ensureFocus() {
+    if (!tvOn) return;
+    var heroBtn = document.querySelector(".hero-slide.on .fh-actions .btn, .hero-carousel .fh-actions .btn, main .fh-actions .btn");
+    var a = document.activeElement;
+    var free = !a || a === document.body;
+    // A provisional menu link may be replaced by the hero action once it loads.
+    if (!free && !(heroBtn && provisionalEl && a === provisionalEl)) return;
+    var el = heroBtn || document.querySelector("main .btn, main a[href], .side-link, .bottom-nav a");
+    if (!el) return;
+    provisionalEl = heroBtn ? null : el;
+    focusWithScroll(el);
+  }
+
+  var focusTimer = null;
+  function scheduleFocus() {
+    clearTimeout(focusTimer);
+    focusTimer = setTimeout(ensureFocus, 650);
+    setTimeout(ensureFocus, 1600);
+  }
+
   function enable() {
     if (tvOn) return;
     tvOn = true;
     document.body.classList.add("tv");
     document.addEventListener("keydown", onKey, true);
-    // focus the brand or first nav link so the entry point is obvious
-    setTimeout(function () {
-      if (!document.activeElement || document.activeElement === document.body) {
-        var first = document.querySelector(".side-link, .bottom-nav a, .btn");
-        if (first) focusWithScroll(first);
-      }
-    }, 600);
+    window.addEventListener("hashchange", scheduleFocus);
+    var host = document.getElementById("app");
+    if (host && window.MutationObserver) {
+      new MutationObserver(function () {
+        if (!tvOn) return;
+        var a = document.activeElement;
+        if (!a || a === document.body || (provisionalEl && a === provisionalEl)) scheduleFocus();
+      }).observe(host, { childList: true });
+    }
+    scheduleFocus();
   }
 
   function disable() {

@@ -103,6 +103,9 @@ describe("fingerprint v2", () => {
       overview: "…",
       mpaa: "PG-13",
       totalSeasons: 0,
+      status: "Released",
+      lastEpisodeAirDate: "",
+      nextEpisodeAirDate: "",
     });
     expect(fp.keywords.map((k) => k.name)).toEqual(["dystopia"]); // no genre-word splitting, short junk filtered
     expect(fp.runtime).toBe("long");

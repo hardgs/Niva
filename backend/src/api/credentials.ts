@@ -13,6 +13,7 @@ import { issueSessionJson, issueSessionResponse, requireUser } from "../auth/ses
 import { enforceRateLimit } from "../lib/ratelimit";
 import { hmacB64u, timingSafeEq } from "../util";
 import { getAdminSettings, getStatusMap, setUserStatus } from "../lib/admin-settings";
+import { ensureDefaultProfile } from "../lib/profiles";
 
 const PROVIDERS = ["groq", "google", "openai", "openrouter"];
 const enc = new TextEncoder();
@@ -43,6 +44,9 @@ export async function insertPasswordUser(env: Env, username: string, password: s
     env.DB.prepare("INSERT INTO user_passwords (user_id, salt, hash) VALUES (?, ?, ?)")
       .bind(id, b64(salt), await derive(password, salt)),
   ]);
+  // v53: a new account starts with a real "Main" profile so every
+  // profile-scoped write has a valid profile_id (previously "").
+  await ensureDefaultProfile(env, { id });
   return id;
 }
 

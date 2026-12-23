@@ -1,3 +1,147 @@
+## v54 — UI/UX transformation (2026-12-23)
+
+Environment: Node 24.22.1, Playwright Chromium (headless shell with system
+libraries extracted in user space), stub API via `scripts/stub-server.mjs`.
+Full details: `docs/UI_VERIFICATION.md`.
+
+- `node scripts/ui-verify.mjs` → **154 checks (11 viewports × 14 routes), 0
+  problems**: no horizontal overflow, no broken visible images, no clipped
+  elements, no page/console errors. Viewports: 360×800, 390×844, 430×932,
+  600×900, 768×1024, 1024×768, 1280×800, 1440×900, 1920×1080 (TV), 2560×1440,
+  3840×2160.
+- `node scripts/ui-verify.mjs --axe --vp=360x800,1440x900,1920x1080-tv\n  --routes=home,discover,library,downloads,search,catalog,player,settings,profiles`
+  → **27 checks, 0 violations** (WCAG 2.0/2.1/2.2 A+AA).
+- Seven themes × Home (axe A+AA) → 0 violations each (Midnight, Aurora,
+  Sunset, Forest, Noir, Daylight, Matcha).
+- `node scripts/visual-check.mjs` → 25/25 desktop + 6/6 mobile (390×844).
+- `node scripts/a11y.mjs` → 5/5 routes OK, gate passed.
+- `node scripts/budget.mjs` → 152.9 KB gz (was 144.6 KB; no limit set).
+  `node backend/scripts/sync-ui.mjs` → synced to backend, desktop, mobile.
+- `cd backend && npx tsc --noEmit` → pass; `npx vitest run` → 293 passed,
+  5 skipped (backend unchanged this round).
+- Hero height measured: 368px (46 %) at 360×800, 388px (46 %) at 390×844,
+  414px (46 %) at 1440×900, 540px (50 %) at 1920×1080 TV, 600px (42 %) at
+  2560×1440 (root 20px), 900px (42 %) at 3840×2160 (root 26px).
+- TV remote flow (Chromium, `?tv=1`): focus on "Resume" → ArrowDown →
+  "Open Dune: Part Two" → ArrowRight → "Open Baby Reindeer" → Enter →
+  `#/catalog/tt13649112`. Keyboard player: `k` toggles pause; seek target 24px.
+- Downloads with seeded local fixture: downloading 62 %, queued, failed with
+  error + Retry, completed, expired without Play (`v54-downloads-states`).
+- NOT VERIFIED: real stream playback; Android/desktop native builds (UI
+  bundles synced only); screen reader; iOS Safari/Firefox; low-end performance;
+  7-theme axe ran before the last poster-link tweak (no color change).
+
+## v53 — backend and Rust core verified, default profile fix, premium UI (2026-12-23)
+
+Environment: Node 24, Wrangler local (`wrangler dev` with D1), Rust 1.100.1.
+
+- `cd backend && npx tsc --noEmit` → **pass**.
+- `cd backend && npx vitest run` → **293 passed, 5 skipped, 0 failed**
+  (21 files passed, 1 skipped; skips = `indexers.live.test.ts`).
+- Real Worker: `wrangler dev` on `127.0.0.1:8787` (14 D1 migrations),
+  `/healthz` ok. `node scripts/smoke-backend.mjs` → **50/50 checks passed**
+  (health, sign-up/login, refresh, RPC auth, default profile, profile
+  create/PIN/switch/delete, favorites isolation, history, watch sync,
+  watchlist, player settings, export, year in review, time machine, stream
+  tokens, admin permissions, auth config, flags, discover, SPA fallback,
+  last-profile guard).
+- Rust core: `cargo test --manifest-path core/Cargo.toml --features insecure-tls`
+  → **25 passed, 0 failed**.
+- `node backend/scripts/sync-ui.mjs` → UI synced to backend, desktop and mobile
+  bundles. `node --check` on `app.js`, `tv.js`, `player.js`,
+  `stub-server.mjs`, `preview-server.mjs`, `smoke-backend.mjs` → pass.
+- UI budget: `node scripts/budget.mjs` → 144.6 KB gz.
+- Android tooling: JDK 17 Temurin, Android SDK platform 34, build-tools 34,
+  NDK 27.2.12479018 installed in user space. Tauri Android project generated
+  and patched. `libniva_mobile_lib.so` (aarch64) built and linked into the
+  project. **The Gradle build did not finish** (the environment reset during
+  the Gradle download), so **no APK exists**. NOT VERIFIED.
+- Real stream playback, screen reader, Android device/emulator, desktop Tauri
+  build, Cloudflare AI binding → NOT VERIFIED.
+- v53 CSS layer (259 lines added to `ui/public/styles.css`): **not checked in
+  a browser** in this round (cloud browser resource limit). Screenshots and
+  axe for v53 are still open; v52 screenshots remain in `docs/screenshots/`.
+
+## v52 — general media platform pass (2026-12-22)
+
+Environment: Node 24, Chromium cloud browser against the stub API
+(`scripts/preview-server.mjs`). `cargo`, `gradle` and `java` are not installed.
+
+- `cd backend && npx tsc --noEmit` → **pass** (`api/recs.ts` now returns `kind`).
+- `cd backend && npx vitest run` → **290 passed, 5 skipped, 0 failed**
+  (20 files passed, 1 skipped; skips = `indexers.live.test.ts`).
+- `node --check` on `ui/public/app.js`, `ui/public/tv.js`, `ui/public/player.js`,
+  `scripts/stub-server.mjs`, `scripts/preview-server.mjs` → **pass**.
+- `node backend/scripts/sync-ui.mjs` → UI synced to backend/public, desktop and
+  mobile bundles.
+- Navigation: sidebar is Home, Discover, Library, Downloads, Search, then
+  Manage: Calendar, Playlists, Jobs, Year in Review, Profiles, Settings. No
+  Anime item. `#/anime` redirects to `#/discover`. Bottom dock has 5 items.
+- Home shelf order checked: Continue Watching → Coming worldwide → Anime coming.
+- Discover: `/api/discover` stub row has `kind: "movie"`; Movie pill + "dune"
+  filter keeps 1 row; opening a title and going Back restores type "Movie",
+  query "dune" and the anime shelf; quick filter "Anime coming" scrolls to the
+  shelf (3 tiles).
+- Library: filter "Movie" + sort "name" persist after reload.
+- Axe-core (WCAG 2.0/2.1/2.2 A + AA tags) in Chromium on `#/home`, `#/discover`,
+  `#/library`, `#/downloads`, `#/profiles`, `#/settings`, `#/search`,
+  `#/catalog/tt15239678`, `#/watch/t1` → **0 violations** after fixes (before:
+  target-size on hero dots, aria-required-parent on coming tiles,
+  aria-required-children on diary, unlabeled settings controls).
+- Responsive matrix: 8 viewports (360×800, 390×844, 430×932, 768×1024,
+  1024×768, 1280×800, 1440×900, 1920×1080) × 6 routes (Home, Discover, Library,
+  Downloads, Profiles, Settings) = **48 checks**, no horizontal overflow, no
+  page errors. Mobile hero dot hit area measured 38×24 (active).
+- TV mode (`?tv=1`): `body.tv` on, no overflow; focus moves from a provisional
+  sidebar link to the hero "Resume" button on Home and to "Find releases" on
+  Discover. Polled timeline confirmed focus is on the hero action after load.
+- Screenshots: `docs/screenshots/v52-home-desktop.png`, `v52-mobile-home.png`,
+  `v52-discover.png`, `v52-discover-anime-shelf.png`, `v52-tv-discover.png`.
+- Not verified: real TV hardware/remote, screen-reader run, native builds
+  (no cargo/gradle/java), production Worker/D1/Drive, real stream playback.
+
+## v51 — UI/UX transformation round (2026-12-22)
+
+Environment: Node 24, backend dependencies installed. UI checks ran in a real
+Chromium cloud browser against the deterministic stub API
+(`scripts/preview-server.mjs`), at the chat preview hostname. The production
+Worker, native clients and real streams were not used.
+
+- `cd backend && npx tsc --noEmit` → **pass** (exit 0).
+- `cd backend && npx vitest run` → **290 passed, 5 skipped, 0 failed**
+  (20 files passed, 1 skipped; skips = `indexers.live.test.ts`). Backend code
+  did not change in this round.
+- `node --check ui/public/app.js`, `ui/public/player.js`,
+  `scripts/stub-server.mjs`, `scripts/preview-server.mjs` → **pass**.
+- `node scripts/budget.mjs` → 142.4 KB gzipped (no limit).
+- `node backend/scripts/sync-ui.mjs` → UI copies synced (`backend/public`,
+  `clients/desktop/ui-src`, `clients/mobile/ui-dist`).
+- Browser matrix (Chromium, stub API): 8 viewports × 9 routes = **72 checks**;
+  no horizontal document overflow (`scrollWidth <= clientWidth`) and no
+  uncaught page errors. Viewports: 360×800, 390×844, 430×932, 768×1024,
+  1024×768, 1280×800, 1440×900, 1920×1080. Routes: Home, Discover, Library,
+  Downloads, Anime, Profiles, Settings, Search, catalog details.
+- Browser interaction checks (stub API): hero next arrow/dots change the active
+  slide and update `aria-hidden`/`inert`; Discover type pill + text filter
+  show/clear results; search debounce returns results and stores a recent
+  search; sidebar collapse stores `niva.sidebar` and hides labels; Appearance
+  Studio applies Sunset/Midnight themes; watch diary shows 31 days with 3
+  active days; player has 11 working control buttons with valid icons, `m`
+  mutes, Settings opens and Escape closes the sheet, `?` opens the shortcut
+  help with the new shortcut list.
+- Console errors before the fixes: `titleCache is not defined`, two
+  `<path d="undefined">` from the player, and HTTP 403/404 for the manifest and
+  `sw.js` from the stub proxy. After fixes: no app errors on the tested routes;
+  the manifest/`sw.js` responses are preview/stub artifacts.
+- Screenshots (real Chromium, stub API): `docs/screenshots/v51-home-desktop.png`,
+  `v51-home-1920.png`, `v51-mobile-home.png`, `v51-discover-desktop.png`,
+  `v51-library-tablet.png`, `v51-title-details.png`,
+  `v51-player.png`, `v51-appearance.png`, `v51-sidebar-collapsed.png`.
+- Not verified: playback of a real stream (stub has no duration; video shows
+  0:00), production Worker + D1 + Drive, TV layout with a remote, native
+  Tauri/Android builds, axe/automated accessibility gate, Cargo, Gradle, live
+  indexer tests, Cloudflare deploy.
+
 ## v50 — audit pass (2026-12-22)
 
 Environment: Node 24, backend dependencies installed with `npm ci`.

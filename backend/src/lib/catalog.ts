@@ -21,6 +21,15 @@ import seedJson from "./catalog-seed.json";
 import { ConnectError } from "../http";
 import { getOrFetch } from "./cache";
 import { fetchTitleMeta } from "./meta";
+import {
+  tmdbEnabled,
+  tmdbFindByImdb,
+  tmdbMovieDetails,
+  tmdbTvDetails,
+  tmdbTvAllSeasons,
+  tmdbImage,
+  type NormalizedMeta,
+} from "./tmdb";
 import type { Env } from "../env";
 
 export interface CatalogItem {
@@ -140,6 +149,7 @@ export interface CatalogDetails {
   kind: string;
   poster: string;
   posterFull: string;
+  backdrop: string;
   stars: string;
   rank: number;
   // OMDb extras (null-safe when OMDB_API_KEY is not configured):
@@ -153,6 +163,9 @@ export interface CatalogDetails {
   // TVMaze extras (series only):
   totalSeasons: number;
   seasons: CatalogSeason[];
+  status: string;
+  lastAirDate: string;
+  nextAirDate: string;
 }
 
 interface TvmazeShow {
@@ -289,6 +302,71 @@ export async function getCatalogDetails(
     `v2:catalog:${imdbId}`,
     86400,
     async (): Promise<CatalogDetails | null> => {
+      // TMDB primary path — richer metadata (posters, backdrops, episode
+      // stills, airing dates, ratings). Falls through to the keyless path on
+      // any failure so the catalog never depends on TMDB being configured.
+      if (tmdbEnabled(env)) {
+        try {
+          const found = await tmdbFindByImdb(env, imdbId);
+          const isTv = !!found?.tv && !found?.movie;
+          const tmdbId = isTv ? (found?.tv ?? null) : (found?.movie ?? found?.tv ?? null);
+          if (tmdbId) {
+            const meta = isTv
+              ? await tmdbTvDetails(env, tmdbId)
+              : await tmdbMovieDetails(env, tmdbId);
+            if (meta) {
+              const kind = isTv ? "series" : "movie";
+              let seasons: CatalogSeason[] = [];
+              let totalSeasons = meta.totalSeasons;
+              if (kind === "series" && meta.totalSeasons > 0) {
+                const tmdbSeasons = await tmdbTvAllSeasons(env, meta.tmdbId, meta.totalSeasons);
+                seasons = tmdbSeasons.map((s) => ({
+                  season: s.season,
+                  episodes: s.episodes.map((e) => ({
+                    episode: e.episode,
+                    name: e.name,
+                    airdate: e.airdate,
+                    runtimeMinutes: e.runtime,
+                    rating: e.rating,
+                    image: tmdbImage(e.stillPath, "w300"),
+                    imageFull: tmdbImage(e.stillPath, "original"),
+                    summary: e.overview,
+                    season: e.season,
+                  })),
+                }));
+                totalSeasons = seasons.length || totalSeasons;
+              }
+              const details: CatalogDetails = {
+                imdbId,
+                title: meta.title,
+                year: meta.year,
+                kind,
+                poster: tmdbImage(meta.posterPath, "w342"),
+                posterFull: tmdbImage(meta.posterPath, "original"),
+                backdrop: tmdbImage(meta.backdropPath, "w1280"),
+                stars: meta.cast.map((c) => c.name).slice(0, 4).join(", "),
+                rank: Math.round(meta.votes),
+                plot: meta.overview,
+                genres: meta.genres.map((g) => g.name),
+                runtimeMinutes: meta.runtimeMinutes,
+                mpaa: meta.mpaa,
+                imdbRating: meta.rating,
+                director: meta.director || meta.creators.map((c) => c.name).join(", "),
+                cast: meta.cast.map((c) => c.name),
+                totalSeasons,
+                seasons,
+                status: meta.status,
+                lastAirDate: meta.lastEpisodeAirDate,
+                nextAirDate: meta.nextEpisodeAirDate,
+              };
+              return details;
+            }
+          }
+        } catch {
+          /* fall through to keyless path */
+        }
+      }
+
       const hit = await imdbById(imdbId);
       if (!hit) return null;
       const kind = hit.qid === "tvSeries" || hit.qid === "tvMiniSeries" ? "series" : hit.qid === "movie" ? "movie" : "other";
@@ -323,6 +401,7 @@ export async function getCatalogDetails(
         kind,
         poster: poster.replace(/\._V1_\.jpg$/, "._V1_QL75_UX420_.jpg"),
         posterFull: poster,
+        backdrop: "",
         stars: hit.s ?? "",
         rank: Number(hit.rank ?? 0),
         plot: meta?.plot ?? "",
@@ -334,6 +413,9 @@ export async function getCatalogDetails(
         cast: meta?.cast ?? [],
         totalSeasons,
         seasons,
+        status: "",
+        lastAirDate: "",
+        nextAirDate: "",
       };
       return details;
     },

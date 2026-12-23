@@ -137,7 +137,10 @@
     var I = { play: "M8 5v14l11-7z", pause: "M6 5h4v14H6zm8 0h4v14h-4z", back: "M11 6 2.5 12l8.5 6zm10 0-8.5 6 8.5 6z", fwd: "M13 6l8.5 6-8.5 6zM3 6l8.5 6L3 18z",
       vol: "M3 9v6h4l5 5V4L7 9H3zm13.5 3A4.5 4.5 0 0 0 14 8v8a4.5 4.5 0 0 0 2.5-4z", mute: "M3 9v6h4l5 5V4L7 9H3zm12 0 2 2 2-2 1.4 1.4-2 2 2 2L19 15.8l-2-2-2 2-1.4-1.4 2-2-2-2z",
       cc: "M4 4h16a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2zm2 6v4h5v-2H8v0h3v-2zm7 0v4h5v-2h-3v0h3v-2z",
-      gear: "M4 6h10v2H4zm12-2h2v6h-2zM4 16h4v2H4zm6-2h2v6h-2zm4 2h6v2h-6zM18 6h2v2h-2z", pip: "M3 5h18v14H3zm2 2v10h14V7zm7 5h6v4h-6z", full: "M4 4h6v2H6v4H4zm10 0h6v6h-2V6h-4zM4 14h2v4h4v2H4zm14 0h2v6h-6v-2h4z" };
+      gear: "M4 6h10v2H4zm12-2h2v6h-2zM4 16h4v2H4zm6-2h2v6h-2zm4 2h6v2h-6zM18 6h2v2h-2z", pip: "M3 5h18v14H3zm2 2v10h14V7zm7 5h6v4h-6z", full: "M4 4h6v2H6v4H4zm10 0h6v6h-2V6h-4zM4 14h2v4h4v2H4zm14 0h2v6h-6v-2h4z",
+      // v51: these two buttons existed but had no icon path (empty SVG).
+      grid: "M19 5H5a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2zm0 12H5V7h14v10z",
+      info: "M11 7h2v2h-2V7zm0 4h2v6h-2v-6zm1-9a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm0 18a8 8 0 1 1 0-16 8 8 0 0 1 0 16z" };
     function icon(n) { return '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="' + I[n] + '"/></svg>'; }
     function b(n, label, fn) { var el = h("button", { class: "yt-btn", type: "button", "aria-label": label, title: label }); el.innerHTML = icon(n); el.addEventListener("click", function () { fn(); wake(); }); return el; }
     function on(target, ev, fn) { target.addEventListener(ev, fn, { signal: signal }); }
@@ -147,7 +150,12 @@
     function wake() {
       wrap.classList.add("yt-show");
       clearTimeout(hideTimer);
-      hideTimer = setTimeout(function () { if (!video.paused && !sheet.classList.contains("on")) wrap.classList.remove("yt-show"); }, 2800);
+      hideTimer = setTimeout(function () {
+        // v51: never hide the controls while a menu is open or a control has keyboard focus.
+        var ae = document.activeElement;
+        var focusInControls = !!(ae && ae !== video && ae !== document.body && wrap.contains(ae));
+        if (!video.paused && !sheet.classList.contains("on") && !focusInControls) wrap.classList.remove("yt-show");
+      }, 2800);
     }
     function releaseOrient() {
       // v47: the landscape lock survived exiting fullscreen — the whole
@@ -251,7 +259,13 @@
       if (!dragging) bar.value = d ? String((at / d) * 1000) : "0";
       var buf = d && video.buffered.length ? (video.buffered.end(video.buffered.length - 1) / d) * 100 : 0;
       var pos = d ? (at / d) * 100 : 0;
-      bar.style.background = "linear-gradient(to right,#f33 " + pos + "%,#fff8 " + pos + "%,#fff8 " + Math.max(pos, buf) + "%,#fff3 0)";
+      // v54: the 4px track is painted with a centered background layer inside a
+      // 24px-tall input, so the seek control meets the 24px target-size rule.
+      bar.style.backgroundImage = "linear-gradient(to right, var(--accent) 0 " + pos + "%, rgba(255,255,255,.5) " + pos + "% " + Math.max(pos, buf) + "%, rgba(255,255,255,.2) " + Math.max(pos, buf) + "% 100%)";
+      bar.style.backgroundSize = "100% 4px";
+      bar.style.backgroundPosition = "center";
+      bar.style.backgroundRepeat = "no-repeat";
+      bar.style.backgroundColor = "transparent";
       time.textContent = fmtTime(at) + " / " + fmtTime(d);
     }
     function state_() {
@@ -274,12 +288,21 @@
     });
     on(gestures, "dblclick", function () { if (kind === "mouse") full(); });
     on(wrap, "pointermove", function (ev) { if (ev.pointerType === "mouse") wake(); });
+    on(wrap, "focusin", function () { wake(); });
+    on(wrap, "focusout", function () { wake(); });
     on(document, "keydown", function (ev) {
       if (typingInInput() || !wrap.isConnected || ev.ctrlKey || ev.metaKey) return;
       var k = ev.key;
+      if (k === "Escape") {
+        // v51: Escape closes the topmost overlay first, then leaves fullscreen.
+        if (sheet.classList.contains("on")) { sheet.classList.remove("on"); wake(); return; }
+        if (document.fullscreenElement) { document.exitFullscreen().catch(function () {}); return; }
+        if (wrap.classList.contains("yt-full")) wrap.classList.remove("yt-full");
+        wake();
+        return;
+      }
       if (k === "f") full(); else if (k === "m") video.muted = !video.muted; else if (k === "c") captions();
       else if (k === "a") cycleAspect(); else if (k === "i") toggleStats();
-      else if (k === "Escape") wrap.classList.remove("yt-full");
       else if (k === "ArrowUp" || k === "ArrowDown") { ev.preventDefault(); video.volume = Math.max(0, Math.min(1, video.volume + (k === "ArrowUp" ? 0.05 : -0.05))); vol.value = String(video.volume); }
       wake();
     });
@@ -1068,6 +1091,12 @@
     function keyHandler(ev) {
       if (typingInInput()) return; // shortcuts disabled while sidebar/search focused
       if (state.view !== "library" || !document.body.contains(video)) return;
+      // v51: Escape closes the shortcuts help overlay first.
+      if (ev.key === "Escape" && helpOverlay.classList.contains("on")) {
+        ev.preventDefault();
+        helpOverlay.classList.remove("on");
+        return;
+      }
       switch (ev.key) {
         case " ":
         case "k": ev.preventDefault(); video.paused ? video.play() : video.pause(); break;
@@ -1089,10 +1118,13 @@
       h("h3", null, t("help_shortcuts")),
       h("div", { class: "small" },
         "Space / K — play/pause", h("br"),
-        "J / L — ±10 s", h("br"),
-        "← / → — ±5 s", h("br"),
+        "J / L — ±10 s · ← / → — ±5 s", h("br"),
+        "↑ / ↓ — volume · M — mute", h("br"),
+        "F — fullscreen · C — subtitles · A — aspect ratio", h("br"),
+        "I — playback stats", h("br"),
         "[ / ] — subtitle sync ±0.5 s", h("br"),
         "R — replay sentence · Shift+R — previous", h("br"),
+        "Esc — close menu, then exit fullscreen", h("br"),
         "? — this help"),
       h("div", { style: "margin-top:.75rem" }, btn("Close", "close", { class: "btn btn-ghost btn-small", onclick: toggleHelp })));
     function toggleHelp() {

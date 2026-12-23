@@ -1,3 +1,233 @@
+## v55 — download pipeline performance: eliminate redundant metadata, reuse metainfo, classify failures
+
+- `plan_episodes.py`: pinned pack files need no metadata; otherwise fetch the
+  .torrent from itorrents.org (~1 s) and parse `info.files` in Python;
+  aria2 metadata-only is now a last resort (120 s / 300 s ceilings).
+- `acquire.yml`: download step fetches the verified .torrent from itorrents.org
+  before calling aria2, so aria2 skips the metadata round trip; falls back to
+  the magnet. aria2 exit code is captured and reported as a specific failure
+  class (DOWNLOAD_INTERRUPTED, DISK_SPACE_EXHAUSTED, INTEGRITY_FAILURE,
+  METADATA_UNAVAILABLE, TRACKER_UNAVAILABLE, DOWNLOAD_STALLED, ...).
+- aria2: removed HTTP-only options and the unreachable I2P tracker;
+  bt-max-peers 300→150; bt-stop-timeout 900→300 s; added tracker connect/
+  response timeouts.
+- GitHub Actions: install aria2/ffmpeg only when missing.
+- Docs: docs/DOWNLOAD_PERFORMANCE_RESEARCH.md, DOWNLOAD_PIPELINE_DESIGN.md,
+  DOWNLOAD_PERFORMANCE_REPORT.md, DOWNLOAD_FAILURE_TAXONOMY.md,
+  DOWNLOAD_VERIFICATION.md.
+
+## v54 — UI/UX transformation: cinema UI across every screen, verified in Chromium
+: cinema UI across every screen, verified in Chromium
+
+Research: `docs/UI_RESEARCH.md` (Netflix, Apple TV, Disney+, Max, Prime Video,
+Hulu — navigation, home, discovery, details, playback, TV, motion; sources and
+limits). System: `docs/UI_DESIGN_SYSTEM.md`. Audit: `docs/UI_AUDIT.md`.
+Verification: `docs/UI_VERIFICATION.md`. Screenshots: `docs/screenshots/v54-*`.
+
+### Fixed
+- **Tofu glyph on every poster save button.** The full-width "＋" was missing
+  from the UI font and rendered as a box. Now an SVG plus icon; save-menu rows
+  use "+".
+- **Hero consumed the viewport.** The v53 height rule used a descendant
+  selector that never matched, so Home/catalog heroes were ~58–64 % of the
+  screen. The compound selector `.feature-hero.hero-carousel` plus `--hero-h`
+  tokens give 46 % at 360–1440, 50 % on TV and 42 % at 2560/3840.
+- **Title pages lost their About card.** A v38 rule hid the heading and every
+  paragraph after it, so synopsis, director and cast rendered as an empty bar.
+  The About card is back as synopsis + a facts grid.
+- **Episode summaries** are visible again (2-line clamp, not under 640px).
+- **Downloads center showed wrong or missing states.** Failed downloads were
+  invisible; cancelled rows read "Completed"; expired rows still had Play
+  because `d.expired` was never set. Failed rows now show the error and a real
+  Retry; expired is computed from `expiresAt`; cancelled is labelled.
+- **Player seek slider** was 4px tall (axe serious `target-size` at 390px). It
+  is now a 24px target with a 4px painted track and 16px accent thumb.
+- **TV/keyboard users could not open a poster.** Tile actions are hidden on TV
+  and only the Save button was focusable. Every poster now has an overlay link
+  (`.poster-open`, "Open <title>") as its first focus stop, with a card-sized
+  focus ring.
+- **Large screens:** the ≥1900px type rule never applied (`html` lost to
+  `:root { font-size: 16px }`). Root is now 112.5 % ≥1900, 125 % ≥2400
+  (20px) and 162.5 % ≥3200 (26px) with wider page and sidebar.
+
+### Changed
+- **Home**: height-capped hero with stronger scrims, TV-sized variant; ranked
+  "Top 10 movies" row with CSS-counter numbers; single poster badge (time
+  left) instead of overlapping chips.
+- **Discover**: real poster result cards with Play/Details, clearer empty
+  state with "Clear filters", shorter placeholder, mood name in the count.
+- **Library**: name filter (persisted in `niva.libq`), result count, "Movies" /
+  "Watchlist" labels, aligned toolbar that stacks on phones.
+- **Downloads**: summary card (in progress / completed / failed / expired)
+  with browser storage meter, row icons and status pills, error line, and a
+  designed empty state.
+- **Parents guide**: all seven categories with a 4-step severity meter,
+  "No data" for unknown, gore advisory, official rating, Screenwise meters
+  and the active-profile rule. Same backend data; safety info stays visible.
+- **Appearance Studio**: live preview card driven by the real theme tokens;
+  round accent swatch; live preview text.
+- **Search**: idle state explaining the three search tabs with links.
+- **Player**: 24px seek target, accent thumb, white focus ring on controls,
+  full-bleed video stage on phones.
+- **TV**: 20px base, 48px icon buttons, 44px pills, larger Top 10 numbers,
+  strong focus ring with glow.
+
+### Verified in this round
+- Viewport matrix: 11 viewports × 14 routes = **154 checks, 0 problems** (no
+  overflow, no broken images, no console/page errors).
+- axe-core WCAG 2.0/2.1/2.2 A+AA: 3 viewports × 9 routes = **27 checks, 0
+  violations**. Seven themes × Home: 0 violations.
+- Existing checks: `visual-check.mjs` 25/25 + 6/6 mobile; `a11y.mjs` gate
+  passed; `tsc --noEmit` pass; `vitest run` 293 passed, 5 skipped.
+- TV remote flow in Chromium: Resume → ↓ poster link → → next card → Enter
+  opens the catalog page. Keyboard player: `k` toggles pause, seek is 24px.
+- UI budget: 152.9 KB gzipped (was 144.6 KB). Bundles synced to backend,
+  desktop and mobile.
+
+### Not verified
+- Real stream playback; Android APK/WebView and desktop Tauri builds (UI
+  bundles synced only); screen reader; iOS Safari/Firefox; throttled
+  performance; bulk library selection and per-stage download pipeline (not
+  implemented — no backend contract).
+
+## v53 — backend and Rust core verified, default profile fix, premium UI finish
+
+### Fixed
+- **New accounts had no profile (real Worker bug).** Sign-up and login created
+  the user but no profile row. The UI showed a synthetic "Main" with id `""`,
+  so profile-scoped writes (favorites, history, watchlist, playlists, ratings)
+  were stored with `profile_id = ''` and disappeared as soon as a real profile
+  existed. `backend/src/lib/profiles.ts` now has `ensureDefaultProfile()`. It
+  creates an adult "Main" profile when the user has none and adopts old
+  `profile_id = ''` rows for that user. Sign-up, login/session, `ListProfiles`,
+  profile-scoped writes with an empty profile id and the profile view all call
+  it. It is idempotent and tolerates concurrent calls (unique name).
+- **Last profile could be deleted.** `DeleteProfile` now refuses with
+  `400 failed_precondition` when it would remove the user's only profile.
+- **UI kept a stale active profile.** When the stored profile id no longer
+  exists, the UI now falls back to the first real profile. It adds the
+  synthetic "Main" only when the server returns no profiles.
+- **Deleting the last profile left the shell without a profile.** Covered by
+  the backend guard; the UI refresh after delete picks a valid profile.
+
+### Added
+- **`scripts/smoke-backend.mjs`** — an end-to-end smoke test against a running
+  Worker (local `wrangler dev` with D1). It covers health, sign-up/login,
+  refresh, RPC auth and malformed input, default profile, profile create/PIN/
+  switch/delete, favorites isolation, history, watch sync (dedupe and bad-batch
+  isolation), watchlist, player settings, export, year in review, time machine,
+  stream tokens, admin permissions, auth config, flags, discover, SPA fallback
+  and the last-profile guard. Result: **50/50 checks passed**.
+- **`backend/tests/profiles.test.ts`** — 3 tests for the default profile:
+  idempotent creation, oldest profile returned, and legacy-row adoption for
+  the same user only. Backend suite: **293 passed, 5 skipped**.
+- **"Premium Finish" UI layer (`ui/public/styles.css`)** — motion tokens,
+  surface depth with rest/lift shadows, accent glow only on primary actions,
+  taller hero with copy rise-in, artwork zoom and gradient base on hover
+  (hover-capable pointers only), 2-line tile titles, styled row scrollbars,
+  press feedback, focus-within rings, larger 10-foot TV cards and focus, and a
+  reduced-motion mode that removes travel and animations. Sources and
+  decisions are in `docs/RESEARCH.md` §8.
+
+### Verified in this round
+- Rust core: `cargo test --manifest-path core/Cargo.toml --features insecure-tls`
+  → **25 passed, 0 failed** (cargo 1.100.1; OpenSSL headers from the Ubuntu
+  `libssl-dev` package extracted in user space).
+- Backend: `npx tsc --noEmit` pass; `npx vitest run` 293 passed, 5 skipped;
+  real Worker on `127.0.0.1:8787` (14 D1 migrations) → smoke 50/50.
+- Android tooling: JDK 17 (Temurin), Android SDK platform 34, build-tools 34
+  and NDK r27c were installed in user space; the Tauri Android project was
+  generated, `scripts/android-patch.mjs` applied, and the Rust
+  `libniva_mobile_lib.so` (aarch64) built and linked. The Gradle step was
+  still running when the environment reset, so **no APK was produced**. See
+  VERIFY v53.
+
+### Not verified
+- Android APK build, device or emulator run; desktop Tauri build; real stream
+  playback; screen-reader run; Cloudflare AI binding (needs a remote API
+  token); browser screenshots and axe for the v53 CSS layer (the cloud
+  browser hit its resource limit; the CSS layer was checked only by budget,
+  syntax and unit checks).
+
+## v52 — general media platform pass: anime as shelves, accessibility fixes, context memory, TV focus
+
+### Changed
+- **Anime is no longer a separate section.** Removed the Anime navigation
+  item, the `#/anime` route and the anime hub. `#/anime` now redirects to
+  Discover. Anime stays as compact shelves inside Home and Discover ("Anime
+  coming"), and as an "Anime" media-type pill on Discover.
+- **Home order:** Continue Watching now sits directly below the hero, before
+  the IMDb catalog shelves.
+- **Discover keeps context:** chosen media type, mood and text filter survive
+  opening a title and going Back (`sessionStorage`, key `niva.discover`).
+- **Library keeps context:** filter tab and sort order persist across renders
+  and reloads (`niva.libfilter`, `niva.libsort`).
+- **Discover API adds `kind`:** `GET /api/discover` items now include
+  `kind` (movie / series / anime), so the media-type pills filter real rows.
+
+### Fixed
+- **Axe accessibility defects (WCAG 2.0/2.1/2.2 A+AA, 9 routes):**
+  - hero indicator dots were 9 px → 24 px tall hit areas around 10 px visuals
+    (SC 2.5.8 target size);
+  - coming tiles drew a nested `role="listitem"` inside the shelf wrapper
+    (critical `aria-required-parent` on Discover/Home);
+  - the watch diary used `role="grid"` without rows/cells → `role="group"`;
+  - Settings: AI subtitle selects/inputs had no label association; the
+    streaming-cache checkbox and backup passphrase had no accessible name.
+- **TV focus:** forced app re-renders dropped focus to `<body>` on every route
+  change. `tv.js` now restores focus after rendering and prefers the hero
+  primary action over the menu (verified with `?tv=1` in Chromium).
+- **False Play affordance:** catalog hero slides already fixed in v51; the
+  Discover quick-filter "Anime" link (which pointed at the removed route) is
+  now an "Anime coming" button that scrolls to the shelf.
+
+## v51 — UI/UX transformation round: shell, hero carousel, Discover, Diary, Profiles, Appearance Studio, player fixes
+
+### Fixed
+- **Home and Library were broken (`titleCache is not defined`).** After v50
+  removed a dead helper, `loadLibraryData()` still assigned `titleCache` in
+  strict mode. Declared `var titleCache = []` at module scope. Found in a real
+  browser; Home and Library now render.
+- **Player Aspect and Stats buttons had no icon.** `b("grid", …)` and
+  `b("info", …)` used names missing from the player's inline icon map, which
+  produced `<path d="undefined">`. Added both paths.
+- **Escape did not close overlays in order.** Escape now closes the settings
+  sheet, then exits fullscreen, and closes the shortcut help overlay.
+- **Player controls could auto-hide while focused.** `wake()` now keeps the
+  controls visible while a control has keyboard focus or a menu is open;
+  focusin/focusout wake the controls.
+- **Filter tabs were hidden off-screen on phones.** Library and Search filter
+  tabs now wrap at ≤767 px instead of scrolling horizontally.
+
+### Added
+- **App shell:** Profiles in navigation (`#/profiles`; an Anime item was added
+  here and removed again in v52), collapsible desktop sidebar with persisted state (`niva.sidebar`), aria
+  state, title tooltips and smooth width transition.
+- **Home hero carousel:** up to 6 slides (Continue Watching first, then vitrin
+  picks), crossfade, prev/next arrows, indicator dots, swipe, arrow keys, 7 s
+  auto-rotate paused on hover/focus, reduced-motion respected, progress bar for
+  Continue Watching. Catalog slides now say "Details" and "Find releases"
+  (the old "Play" button only opened details).
+- **Discover:** type pills (All/Movies/Series/Anime), text filter over results,
+  mood chips, quick-filter panel, featured upcoming hero from `/api/coming`,
+  anime and worldwide coming shelves with live countdowns, stale-response guard.
+- **Anime hub (superseded in v52 — anime is now shelves inside Home and
+  Discover):** top anime & animation shelf, local anime shelf, AniList hero
+  with countdown, next-48-hours and this-week shelves.
+- **Library watch diary:** month grid from real `ListHistory` rows (active
+  days, per-day list, watched time, prev/next month, empty state).
+- **Search:** 400 ms debounce, request sequence guard for catalog/releases/
+  transcripts, recent searches (`niva.recent`), empty-query hint, Ctrl/Cmd+K
+  and `/` focus shortcut.
+- **Profiles page:** profile cards with type/PIN chips, active indicator and
+  PIN dialog calling server-verified `SwitchProfile`.
+- **Appearance Studio:** theme cards with preview strip, new **Sunset** and
+  **Forest** themes, six accent presets; 3:1 contrast check unchanged.
+- Verification tooling: `scripts/preview-server.mjs` serves the UI against the
+  stub API; the stub now returns `/api/coming`, watch history, Parents Guide,
+  Screenwise and `GetCatalogTitle` fixtures.
+- Real screenshots from a Chromium browser in `docs/screenshots/v51-*.png`.
+
 ## v50 — audit pass: content-gate correctness, RPC contracts, anime fairness, artwork, Appearance Studio and Nova identity
 
 ### Fixed
