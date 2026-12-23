@@ -1,22 +1,55 @@
 import { useState, useEffect } from "preact/hooks";
 import { useLocation } from "preact-iso";
-import { rpc } from "@/lib/api";
+import { rpc, restJson } from "@/lib/api";
+import { activeProfile } from "@/lib/state";
 import { Empty } from "@/components/Empty";
 import { Skeleton } from "@/components/Skeleton";
+import { Shelf } from "@/components/Shelf";
 
 export function TitleDetail({ id }: { id?: string }) {
   const { route } = useLocation();
   const [item, setItem] = useState<any>(null);
   const [loading, setLoading] = useState(true);
   const [err, setErr] = useState("");
+  const [wanted, setWanted] = useState(false);
+  const [parents, setParents] = useState<any>(null);
+  const [screenwise, setScreenwise] = useState<any>(null);
+  const [similar, setSimilar] = useState<any[]>([]);
+  const [season, setSeason] = useState<number | null>(null);
+  const [showAllEps, setShowAllEps] = useState(false);
+  const [trailerOpen, setTrailerOpen] = useState(false);
 
   useEffect(() => {
     if (!id) return;
     let cancelled = false;
+    setLoading(true); setErr("");
     (async () => {
       try {
-        const r = await rpc("GetCatalogDetails", { id });
-        if (!cancelled) { setItem(r); setLoading(false); }
+        const params: any = /^tt\d+$/.test(id) ? { imdbId: id } : { id };
+        const r = await rpc("GetCatalogTitle", params);
+        if (cancelled) return;
+        setItem(r);
+        setWanted(!!r?.wanted);
+        if (r?.seasons?.length) setSeason(r.seasons[0].season);
+        setLoading(false);
+        // parents + screenwise
+        if (r?.imdbId) {
+          Promise.allSettled([
+            restJson("/api/parents/" + encodeURIComponent(r.imdbId)).catch(() => null),
+            restJson("/api/screenwise/" + encodeURIComponent(r.imdbId)).catch(() => null),
+          ]).then(([p, s]) => {
+            if (cancelled) return;
+            if (p.status === "fulfilled") setParents(p.value);
+            if (s.status === "fulfilled") setScreenwise(s.value);
+          });
+        }
+        // similar
+        try {
+          const cat = await rpc("BrowseCatalog", { profileId: activeProfile.value });
+          const all = (cat?.rows || []).reduce((acc: any[], rw: any) => acc.concat(rw.items || []), []);
+          const sim = all.filter((x: any) => x.imdbId !== r.imdbId && (x.kind === r.kind)).slice(0, 12);
+          if (!cancelled) setSimilar(sim);
+        } catch {}
       } catch (e: any) {
         if (!cancelled) { setErr(e?.message || "Failed"); setLoading(false); }
       }
@@ -30,39 +63,160 @@ export function TitleDetail({ id }: { id?: string }) {
 
   const title = item.title || item.name || "Untitled";
   const backdrop = item.backdrop || item.backdropUrl || item.poster;
+  const local = item.local || null;
+  const localFile = local && local.readyFile;
+  const seasons = item.seasons || [];
+  const currentSeason = seasons.find((s: any) => s.season === season) || seasons[0];
+  const eps = currentSeason?.episodes || [];
+  const visibleEps = showAllEps ? eps : eps.slice(0, 24);
+
+  async function toggleWanted() {
+    const next = !wanted;
+    try {
+      const r = await rpc("SetWanted", { imdbId: item.imdbId, on: next, title, year: item.year || 0 });
+      setWanted(!!r?.on);
+    } catch (e: any) { /* ignore */ }
+  }
+
+  const LEVELS = ["none", "mild", "moderate", "severe"];
+  const PL: Record<string, string> = { nudity: "Nudity", sex: "Sexual content", violence: "Violence", gore: "Gore", language: "Language", drugs: "Drugs & alcohol", frightening: "Frightening scenes" };
 
   return (
     <div>
       <button class="btn btn-ghost btn-small mb-4" onClick={() => history.back()}>← Back</button>
+
       <section class="hero mb-6">
-        {backdrop && <img class="backdrop" src={backdrop} alt="" />}
+        {backdrop && <img class="backdrop" src={backdrop} alt="" loading="eager" decoding="async" />}
         <div class="scrim" />
         <div class="content">
-          <h1 class="hero-title">{title}</h1>
-          <div class="flex gap-2 flex-wrap mt-2">
-            {item.year && <span class="badge">{item.year}</span>}
-            {item.runtimeMinutes && <span class="badge">{item.runtimeMinutes} min</span>}
-            {item.mpaa && <span class="badge badge-accent">{item.mpaa}</span>}
-            {item.status && <span class="badge">{item.status}</span>}
+          <h1 class="hero-title">{title}{item.year ? " (" + item.year + ")" : ""}</h1>
+          <div class="hero-meta">
+            {item.year && <span>{item.year}</span>}
+            {item.kind && <span class="badge badge-accent">{item.kind === "series" ? "Series" : "Movie"}</span>}
+            {item.imdbRating ? <span class="badge">IMDb {Number(item.imdbRating).toFixed(1)}</span> : null}
+            {item.runtimeMinutes ? <span>{item.runtimeMinutes} min</span> : null}
+            {item.mpaa ? <span class="badge">{item.mpaa}</span> : null}
+            {(item.genres || []).slice(0, 3).map((g: string) => <span key={g} class="badge">{g}</span>)}
+            {item.rank ? <span class="badge">IMDb #{item.rank}</span> : null}
+            {item.status ? <span class="badge">{item.status}</span> : null}
+            {item.nextAirDate ? <span class="badge badge-accent">Next {item.nextAirDate}</span> : null}
+            {local?.releaseCount ? <span class="badge badge-accent">In your library</span> : null}
           </div>
-          {item.overview && <p class="text-sm text-[var(--muted)] mt-3 max-w-2xl">{item.overview}</p>}
+          {item.plot && <p class="text-sm text-[var(--muted)] line-clamp-3 max-w-2xl mt-2">{item.plot}</p>}
+          {item.stars && <p class="text-xs text-[var(--muted)] mt-1">{item.stars}</p>}
           <div class="flex gap-2 mt-4 flex-wrap">
-            <button class="btn btn-primary" onClick={() => route("/play/" + id)}>▶ Play</button>
-            <button class="btn btn-ghost" onClick={() => route("/search?q=" + encodeURIComponent(title))}>Find releases</button>
+            {localFile ? (
+              <button class="btn btn-primary" onClick={() => route("/play/" + local.titleId + "?file=" + encodeURIComponent(localFile))}>▶ Play</button>
+            ) : (
+              <button class="btn btn-primary" onClick={() => route("/search?q=" + encodeURIComponent(title + (item.kind === "series" ? " s01e01" : (item.year ? " " + item.year : ""))))}>⬇ Get</button>
+            )}
+            {item.trailerId && (
+              <button class="btn btn-ghost" onClick={() => setTrailerOpen(true)}>▶ Trailer</button>
+            )}
+            {item.kind !== "series" && (
+              <button class="btn btn-ghost" onClick={() => route("/search?q=" + encodeURIComponent(title + (item.year ? " " + item.year : "")))}>Find releases</button>
+            )}
+            <button class={"btn btn-ghost " + (wanted ? "bg-[var(--panel-2)]" : "")} onClick={toggleWanted}>{wanted ? "✓ My list" : "+ My list"}</button>
+            {local && <button class="btn btn-ghost" onClick={() => route("/title/" + local.titleId)}>Save</button>}
           </div>
         </div>
       </section>
-      {item.genres?.length ? (
-        <div class="flex gap-2 flex-wrap mb-4">
-          {item.genres.map((g: string) => <span key={g} class="badge">{g}</span>)}
+
+      {/* About */}
+      <section class="card mb-4">
+        <h2 class="font-semibold mb-2">About</h2>
+        {item.plot ? <p class="text-sm text-[var(--muted)] mb-3">{item.plot}</p> : <p class="text-sm text-[var(--muted)] mb-3">Plot metadata is not configured.</p>}
+        <dl class="grid grid-cols-2 sm:grid-cols-3 gap-3 text-sm">
+          <div><dt class="text-[var(--muted)]">Type</dt><dd>{item.kind === "series" ? "Series" : "Movie"}</dd></div>
+          {item.year ? <div><dt class="text-[var(--muted)]">Year</dt><dd>{item.year}</dd></div> : null}
+          {item.runtimeMinutes ? <div><dt class="text-[var(--muted)]">Runtime</dt><dd>{item.runtimeMinutes} min</dd></div> : null}
+          {item.mpaa ? <div><dt class="text-[var(--muted)]">Rated</dt><dd>{item.mpaa}</dd></div> : null}
+          {item.imdbRating ? <div><dt class="text-[var(--muted)]">IMDb</dt><dd>{Number(item.imdbRating).toFixed(1)}/10</dd></div> : null}
+          {item.genres?.length ? <div class="col-span-2 sm:col-span-3"><dt class="text-[var(--muted)]">Genres</dt><dd>{item.genres.join(", ")}</dd></div> : null}
+          {item.director ? <div class="col-span-2 sm:col-span-3"><dt class="text-[var(--muted)]">Director</dt><dd>{item.director}</dd></div> : null}
+          {item.cast?.length ? <div class="col-span-2 sm:col-span-3"><dt class="text-[var(--muted)]">Cast</dt><dd>{item.cast.slice(0, 16).join(", ")}</dd></div> : null}
+          <div><dt class="text-[var(--muted)]">IMDb id</dt><dd>{item.imdbId}</dd></div>
+        </dl>
+      </section>
+
+      {/* Seasons */}
+      {item.kind === "series" && seasons.length > 0 && (
+        <section class="card mb-4">
+          <h2 class="font-semibold mb-2">Episodes</h2>
+          <div class="flex gap-2 flex-wrap mb-3">
+            {seasons.map((sn: any) => (
+              <button key={sn.season} class={"btn btn-small " + (sn.season === season ? "btn-primary" : "btn-ghost")} onClick={() => { setSeason(sn.season); setShowAllEps(false); }}>S{sn.season}</button>
+            ))}
+          </div>
+          <div class="flex flex-col gap-2">
+            {visibleEps.map((ep: any, i: number) => (
+              <div key={i} class="flex items-center gap-3 p-2 rounded-[var(--radius-sm)] hover:bg-[var(--panel-2)]">
+                {ep.image && <img src={ep.image} alt="" class="w-24 h-14 object-cover rounded" loading="lazy" />}
+                <div class="flex-1 min-w-0">
+                  <div class="font-semibold text-sm truncate">S{ep.season}E{ep.episode} · {ep.name}</div>
+                  <div class="text-xs text-[var(--muted)]">{ep.airdate || ""}{ep.runtimeMinutes ? " · " + ep.runtimeMinutes + " min" : ""}{ep.rating ? " · ★ " + ep.rating : ""}</div>
+                  {ep.summary && <div class="text-xs text-[var(--muted)] line-clamp-2 mt-1">{ep.summary}</div>}
+                </div>
+                <button class="btn btn-small btn-ghost" onClick={() => route("/search?q=" + encodeURIComponent(title + " s" + String(ep.season).padStart(2, "0") + "e" + String(ep.episode).padStart(2, "0")))}>Find</button>
+              </div>
+            ))}
+          </div>
+          {eps.length > 24 && !showAllEps && (
+            <button class="btn btn-ghost btn-small mt-2" onClick={() => setShowAllEps(true)}>Show all {eps.length} episodes</button>
+          )}
+        </section>
+      )}
+
+      {/* Parents guide */}
+      <section class="card mb-4">
+        <h2 class="font-semibold mb-2">Parents guide</h2>
+        {parents || screenwise ? (
+          <div class="grid gap-4 md:grid-cols-2">
+            <div>
+              <ul class="space-y-2">
+                {Object.keys(PL).map((k) => {
+                  const cats = (parents?.categories) || {};
+                  const raw = String(cats[k] || "unknown").toLowerCase();
+                  const sev = LEVELS.includes(raw) ? raw : "unknown";
+                  const rank = sev === "none" ? 0 : sev === "mild" ? 1 : sev === "moderate" ? 2 : sev === "severe" ? 3 : -1;
+                  return (
+                    <li key={k} class="flex items-center gap-2 text-sm">
+                      <span class="w-32 text-[var(--muted)]">{PL[k]}</span>
+                      <span class="flex gap-0.5">
+                        {[0,1,2,3].map((i) => <span key={i} class={"inline-block w-3 h-1.5 rounded-sm " + (rank > i ? "bg-[var(--accent)]" : "bg-[var(--panel-3)]")} />)}
+                      </span>
+                      <span class="text-xs">{sev === "unknown" ? "No data" : sev}</span>
+                    </li>
+                  );
+                })}
+              </ul>
+            </div>
+            {screenwise && (
+              <div class="space-y-2 text-sm">
+                <div class="flex items-center gap-2"><span class="text-[var(--muted)] w-24">Safety</span><div class="flex-1 h-1.5 rounded-full bg-[var(--panel-3)] overflow-hidden"><div class="h-full bg-[var(--accent)]" style={`width:${Math.max(0, Math.min(100, screenwise.safe || 0))}%`} /></div><b>{screenwise.safe ?? "—"}</b></div>
+                <div class="flex items-center gap-2"><span class="text-[var(--muted)] w-24">Wholesome</span><div class="flex-1 h-1.5 rounded-full bg-[var(--panel-3)] overflow-hidden"><div class="h-full bg-[var(--accent)]" style={`width:${Math.max(0, Math.min(100, screenwise.wholesome || 0))}%`} /></div><b>{screenwise.wholesome ?? "—"}</b></div>
+                {screenwise.recommendedAge != null && <div><span class="text-[var(--muted)]">Recommended age: </span><b>{screenwise.recommendedAge}+</b></div>}
+              </div>
+            )}
+          </div>
+        ) : (
+          <p class="text-sm text-[var(--muted)]">Loading advisories… or no data available.</p>
+        )}
+      </section>
+
+      {/* Similar */}
+      {similar.length > 0 && (
+        <Shelf title="More like this" items={similar.map((x: any) => ({ ...x, id: x.imdbId }))} />
+      )}
+
+      {/* Trailer modal */}
+      {trailerOpen && item.trailerId && (
+        <div class="fixed inset-0 z-50 grid place-items-center bg-black/70 p-4" onClick={() => setTrailerOpen(false)}>
+          <div class="w-full max-w-3xl aspect-video bg-black rounded-[var(--radius-lg)] overflow-hidden" onClick={(e) => e.stopPropagation()}>
+            <iframe class="w-full h-full" src={"https://www.youtube.com/embed/" + item.trailerId + "?autoplay=1"} title="Trailer" allow="autoplay; encrypted-media" allowFullScreen />
+          </div>
         </div>
-      ) : null}
-      {item.cast?.length ? (
-        <div class="card">
-          <h3 class="font-semibold mb-2">Cast</h3>
-          <p class="text-sm text-[var(--muted)]">{item.cast.slice(0, 16).join(", ")}</p>
-        </div>
-      ) : null}
+      )}
     </div>
   );
 }

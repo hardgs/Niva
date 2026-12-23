@@ -7,6 +7,10 @@ const ITEMS = [
   { label: "Library", href: "/library", icon: " “" },
   { label: "My Cinema", href: "/mycinema", icon: "▶" },
   { label: "Downloads", href: "/downloads", icon: "↓" },
+  { label: "Calendar", href: "/calendar", icon: " “" },
+  { label: "Playlists", href: "/playlists", icon: " “" },
+  { label: "Jobs", href: "/jobs", icon: " “" },
+  { label: "Profiles", href: "/profiles", icon: " “" },
   { label: "Settings", href: "/settings", icon: "⚙" },
 ];
 

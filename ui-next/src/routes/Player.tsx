@@ -4,7 +4,7 @@ import { rpc } from "@/lib/api";
 import { Empty } from "@/components/Empty";
 
 export function Player({ id }: { id?: string }) {
-  const { route } = useLocation();
+  const { url, route } = useLocation();
   const videoRef = useRef<HTMLVideoElement>(null);
   const [src, setSrc] = useState<string | null>(null);
   const [err, setErr] = useState("");
@@ -15,16 +15,34 @@ export function Player({ id }: { id?: string }) {
     let cancelled = false;
     (async () => {
       try {
-        const r = await rpc("GetStreamToken", { titleId: id });
-        const url = r?.url || r?.streamUrl || r?.tokenUrl;
-        if (!url) throw new Error("No stream URL");
-        if (!cancelled) { setSrc(url); setLoading(false); }
+        const params = new URLSearchParams(url.split("?")[1] || "");
+        let file = params.get("file") || "";
+        if (!file) {
+          // Resolve a ready file from the library entry.
+          try {
+            const t = await rpc("GetTitle", { id });
+            const releases = t?.releases || [];
+            for (const r of releases) {
+              if (r?.file) { file = r.file; break; }
+              if (Array.isArray(r?.tracks)) {
+                const v = r.tracks.find((tr: any) => tr?.kind === "video" || /\.(mp4|mkv|webm|m3u8)$/i.test(tr?.path || tr?.name || ""));
+                if (v) { file = v.path || v.name; break; }
+              }
+            }
+          } catch {}
+        }
+        if (!file) throw new Error("No playable file for this title");
+        const r = await rpc("GetStreamToken", { titleId: id, file });
+        const streamUrl = r?.url || r?.streamUrl || r?.tokenUrl;
+        if (!streamUrl) throw new Error("No stream URL");
+        const finalUrl = r?.token ? streamUrl + (streamUrl.includes("?") ? "&" : "?") + "t=" + encodeURIComponent(r.token) : streamUrl;
+        if (!cancelled) { setSrc(finalUrl); setLoading(false); }
       } catch (e: any) {
         if (!cancelled) { setErr(e?.message || "Failed to load stream"); setLoading(false); }
       }
     })();
     return () => { cancelled = true; };
-  }, [id]);
+  }, [id, url]);
 
   useEffect(() => {
     const v = videoRef.current;

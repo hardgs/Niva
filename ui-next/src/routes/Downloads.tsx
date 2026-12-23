@@ -1,5 +1,6 @@
 import { useState, useEffect } from "preact/hooks";
 import { rpc } from "@/lib/api";
+import { activeProfile } from "@/lib/state";
 import { Empty } from "@/components/Empty";
 import { Skeleton } from "@/components/Skeleton";
 
@@ -10,7 +11,7 @@ export function Downloads() {
 
   useEffect(() => {
     let cancelled = false;
-    rpc("ListDownloads", {}).then((r) => {
+    rpc("ListPendingDownloads", { profileId: activeProfile.value }).then((r) => {
       if (cancelled) return;
       setItems(r?.items || r?.downloads || []);
       setLoading(false);
@@ -36,19 +37,13 @@ export function Downloads() {
       {items.length === 0 ? <Empty icon="↓" title="No downloads" hint="Downloaded titles appear here for offline viewing." /> : null}
       <div class="flex flex-col gap-3">
         {items.map((d: any, i: number) => {
-          const pct = d.progress != null ? Math.round(d.progress * 100) : null;
           return (
             <div key={i} class="card flex items-center gap-4">
               <div class="flex-1 min-w-0">
-                <div class="font-semibold truncate">{d.title || d.name || "Download"}</div>
-                <div class="text-sm text-[var(--muted)]">{d.status || "queued"}</div>
-                {pct != null && (
-                  <div class="mt-2 h-1.5 rounded-full bg-[var(--panel-3)] overflow-hidden">
-                    <div class="h-full bg-[var(--accent)] transition-all" style={`width:${pct}%`} />
-                  </div>
-                )}
+                <div class="font-semibold truncate">{d.name || d.title || "Download"}</div>
+                <div class="text-sm text-[var(--muted)]">{d.reason || "pending"} · {d.createdAt ? new Date(d.createdAt).toLocaleDateString() : ""}</div>
               </div>
-              {pct != null && <div class="text-sm font-semibold tabular-nums">{pct}%</div>}
+              <span class="badge">pending</span>
             </div>
           );
         })}
