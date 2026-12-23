@@ -47,7 +47,7 @@ jobs:
             backend/actions
       - id: p
         run: |
-          command -v aria2c >/dev/null || { sudo apt-get update -qq; sudo apt-get install -y -qq aria2; }
+          command -v aria2c >/dev/null || sudo apt-get install -y -qq aria2
           echo "episodes=$(python3 backend/actions/plan_episodes.py | tail -n 1)" >> "$GITHUB_OUTPUT"
   run:
     needs: plan
@@ -84,9 +84,8 @@ jobs:
 
       - name: Install tools
         run: |
-          sudo rm -f /var/lib/man-db/auto-update
-          command -v aria2c >/dev/null 2>&1 || { sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends aria2; }
-          command -v ffmpeg >/dev/null 2>&1 || { sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends ffmpeg; }
+          # ubuntu-latest already ships ffmpeg; install aria2 only if missing (no apt update).
+          command -v aria2c >/dev/null 2>&1 || sudo apt-get install -y -qq --no-install-recommends aria2
 
       - name: Watch for cancel
         env:
@@ -472,11 +471,9 @@ jobs:
       USENET_PASS: ${{ secrets.USENET_PASS }}
       P: ${{ toJSON(github.event.client_payload) }}
     steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 1
-          sparse-checkout: |
-            backend/actions
       - run: |
+          JOB="$(jq -r .jobId <<<"$P")"
           if [ "${{ needs.run.result }}" = "success" ]; then S=done; D="library updated"; else S=failed; D="some episodes failed: Retry"; fi
-          bash backend/actions/report.sh "$(jq -r .jobId <<<"$P")" finalize "$S" 1.0 "$D"
+          BODY=$(jq -n --arg j "$JOB" --arg s finalize --arg st "$S" --argjson p 1.0 --arg d "$D" --arg e "" '{jobId:$j, stage:$s, status:$st, progress:$p, detail:$d, error:$e}')
+          SIG=$(printf '%s' "$BODY" | openssl dgst -sha256 -hmac "$NIVA_INTERNAL_SECRET" -binary | openssl base64 -A | tr '+/' '-_' | tr -d '=')
+          curl -fsS --retry 2 -X POST "$NIVA_WORKER_URL/internal/job-update" -H "content-type: application/json" -H "x-niva-signature: $SIG" -d "$BODY" >/dev/null || true
