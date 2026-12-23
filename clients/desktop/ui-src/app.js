@@ -2114,10 +2114,13 @@
     if (d.mpaa) meta.append(chip(d.mpaa));
     (d.genres || []).slice(0, 3).forEach(function (g) { meta.append(chip(g)); });
     if (d.rank) meta.append(chip("IMDb #" + d.rank, ""));
+    if (d.status) meta.append(chip(d.status, ""));
+    if (d.nextAirDate) meta.append(chip(t("next_episode", "Next") + " " + d.nextAirDate, "accent"));
     if (local && local.releaseCount) meta.append(chip(t("in_library", "In your library"), "ok", "check"));
 
+    var heroArt = d.backdrop ? h("div", { class: "art art-backdrop art-wide" }, h("img", { src: d.backdrop, alt: "", loading: "eager", decoding: "async" })) : catalogArt(d, "art-backdrop art-wide");
     var hero = h("section", { class: "feature-hero", "aria-label": d.title },
-      catalogArt(d, "art-backdrop art-wide"),
+      heroArt,
       h("div", { class: "hero-overlay" },
         h("h1", { class: "fh-title" }, d.title + (d.year ? "  (" + d.year + ")" : "")),
         meta,

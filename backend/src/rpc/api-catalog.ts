@@ -102,9 +102,10 @@ unary("GetCatalogTitle", async (c) => {
       ? await getCatalogDetails(c.env, lookupImdb, c.execCtx)
       : {
           imdbId: "", title: String(row.name), year: Number(row.year ?? 0),
-          kind: String(row.kind ?? "movie"), poster: "", posterFull: "", stars: "",
+          kind: String(row.kind ?? "movie"), poster: "", posterFull: "", backdrop: "", stars: "",
           rank: 0, plot: "", genres: [], runtimeMinutes: 0, mpaa: "", imdbRating: 0,
           director: "", cast: [], totalSeasons: 0, seasons: [], trailerId: "",
+          status: "", lastAirDate: "", nextAirDate: "",
         } as unknown as CatalogDetails;
   } else {
     details = await getCatalogDetails(c.env, lookupImdb, c.execCtx);
