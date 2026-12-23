@@ -259,7 +259,13 @@
       if (!dragging) bar.value = d ? String((at / d) * 1000) : "0";
       var buf = d && video.buffered.length ? (video.buffered.end(video.buffered.length - 1) / d) * 100 : 0;
       var pos = d ? (at / d) * 100 : 0;
-      bar.style.background = "linear-gradient(to right,#f33 " + pos + "%,#fff8 " + pos + "%,#fff8 " + Math.max(pos, buf) + "%,#fff3 0)";
+      // v54: the 4px track is painted with a centered background layer inside a
+      // 24px-tall input, so the seek control meets the 24px target-size rule.
+      bar.style.backgroundImage = "linear-gradient(to right, var(--accent) 0 " + pos + "%, rgba(255,255,255,.5) " + pos + "% " + Math.max(pos, buf) + "%, rgba(255,255,255,.2) " + Math.max(pos, buf) + "% 100%)";
+      bar.style.backgroundSize = "100% 4px";
+      bar.style.backgroundPosition = "center";
+      bar.style.backgroundRepeat = "no-repeat";
+      bar.style.backgroundColor = "transparent";
       time.textContent = fmtTime(at) + " / " + fmtTime(d);
     }
     function state_() {

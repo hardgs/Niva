@@ -810,7 +810,7 @@
     var back = h("div", { class: "save-back", onclick: function (e) { if (e.target === back) back.remove(); } }, box);
     document.body.append(back);
     function row(label, on, fn) {
-      var el = h("button", { class: "ctx-item" + (on ? " on" : ""), type: "button" }, (on ? "✓ " : "＋ ") + label);
+      var el = h("button", { class: "ctx-item" + (on ? " on" : ""), type: "button" }, (on ? "✓ " : "+ ") + label);
       el.addEventListener("click", function () {
         fn().then(draw).catch(function (e) { toast(e.message, "error"); });
       });
@@ -860,8 +860,12 @@
         kid.setAttribute("aria-hidden", "true");
       });
     }
+    // v54: the poster itself is a real link — keyboard and TV-remote users get
+    // one clear focus stop per card (the old build had only the Save button).
+    art.append(h("a", { class: "poster-open", href: "#/title/" + tt.id, "aria-label": "Open " + tt.name }));
     art.append(h("button", { class: "save-btn", type: "button", "aria-label": "Save " + tt.name,
-      onclick: function (e) { e.stopPropagation(); saveMenu(tt.id, tt.name); } }, "＋"));
+      title: "Save " + tt.name,
+      onclick: function (e) { e.stopPropagation(); saveMenu(tt.id, tt.name); } }, window.icon ? window.icon("plus") : document.createTextNode("+")));
     return tile;
   }
 
@@ -1824,9 +1828,10 @@
       // via the title text and the Details button below.
       (function () {
         var art = catalogArt(item);
-        art.setAttribute("aria-hidden", "true");
+        // v54: decorative children are hidden, the card link is the focus stop.
+        Array.prototype.forEach.call(art.children, function (kid) { kid.setAttribute("aria-hidden", "true"); });
         art.style.cursor = "pointer";
-        art.addEventListener("click", function () { location.hash = "#/catalog/" + item.imdbId; });
+        art.append(h("a", { class: "poster-open", href: "#/catalog/" + item.imdbId, "aria-label": "Open " + item.title }));
         return art;
       })(),
       h("div", { class: "tile-body" },
@@ -2162,30 +2167,33 @@
         onclick: function () { trailerModal(d.title, d.trailerId); },
       }));
     }
-    actionBar.append(
-      d.kind === "series" ? h("span") : btn(t("find_torrents", "Find torrents"), "search", {
+    if (d.kind !== "series") {
+      actionBar.append(btn(t("find_torrents", "Find torrents"), "search", {
         class: "btn btn-ghost",
         onclick: function () {
           torrentPicker({ title: d.title, year: d.year || 0, imdbId: d.imdbId, query: d.title + (d.kind === "series" ? "" : d.year ? " " + d.year : "") });
         },
-      }),
-      listBtn,
-      local ? btn("Save", "plus", { class: "btn btn-ghost", onclick: function () { saveMenu(local.titleId, d.title); } }) : h("span"),
-      h("span"));
+      }));
+    }
+    actionBar.append(listBtn);
+    if (local) actionBar.append(btn("Save", "plus", { class: "btn btn-ghost", onclick: function () { saveMenu(local.titleId, d.title); } }));
 
-    // ---- info card ----
-    var infoCard = h("div", { class: "card", style: "margin-top:1rem" },
+    // ---- about card (v54): synopsis + a real facts grid ----
+    function fact(label, value) { return h("div", { class: "fact" }, h("dt", null, label), h("dd", null, value)); }
+    var facts = h("dl", { class: "fact-grid" },
+      fact("Type", d.kind === "series" ? t("kind_series", "Series") : t("kind_movie", "Movie")),
+      d.year ? fact("Year", String(d.year)) : null,
+      d.runtimeMinutes ? fact("Runtime", d.runtimeMinutes + " " + t("min_short", "min")) : null,
+      d.mpaa ? fact("Rated", d.mpaa) : null,
+      d.imdbRating ? fact("IMDb", Number(d.imdbRating).toFixed(1) + "/10") : null,
+      d.genres && d.genres.length ? fact("Genres", d.genres.join(", ")) : null,
+      d.director ? fact(t("director", "Director"), d.director) : null,
+      (d.cast || []).length ? fact(t("cast", "Cast"), d.cast.slice(0, 6).join(", ")) : null,
+      fact("IMDb id", d.imdbId));
+    var infoCard = h("section", { class: "card about-card", "aria-label": t("about", "About") },
       h("h2", { class: "about-h" }, t("about", "About")),
-      h("p", { class: "muted small" },
-        (d.kind === "series" ? t("kind_series", "Series") : t("kind_movie", "Movie")) +
-        (d.year ? " · " + d.year : "") +
-        (d.runtimeMinutes ? " · " + d.runtimeMinutes + " " + t("min_short", "min") : "") +
-        (d.mpaa ? " · " + d.mpaa : "") +
-        " · " + d.imdbId +
-        (d.genres && d.genres.length ? " · " + d.genres.join(", ") : "")),
-      d.director ? h("p", { class: "muted small" }, t("director", "Director") + ": " + d.director) : null,
-      (d.cast || []).length ? h("p", { class: "muted small" }, t("cast", "Cast") + ": " + d.cast.slice(0, 6).join(", ")) : null,
-      d.plot ? h("p", null, d.plot) : h("p", { class: "muted" }, t("no_plot", "Plot metadata is not configured (set OMDB_API_KEY for full plots).")));
+      d.plot ? h("p", { class: "about-plot" }, d.plot) : h("p", { class: "muted" }, t("no_plot", "Plot metadata is not configured (set OMDB_API_KEY for full plots).")),
+      facts);
 
     // ---- seasons + episodes (Netflix-style) ----
     var seasonsCard = null;
@@ -2333,33 +2341,69 @@
     }).slice(0, 12);
     var similarShelf = similar.length ? shelf(t("more_like_this"), similar.map(function (x) { return catalogTile(x); })) : null;
 
-    // Parents guide (v50): advisory categories from the backend; never invented.
+    // Parents guide (v50 logic, v54 design): seven advisory categories with a
+    // severity scale, Screenwise meters and the active profile's rule. Every
+    // value comes from the backend — unknown data is shown as "No data".
     var PL = { nudity: "Nudity", sex: "Sexual content", violence: "Violence", gore: "Gore", language: "Language", drugs: "Drugs & alcohol", frightening: "Frightening scenes" };
-    var guideCard = h("div", { class: "card", style: "margin-top:1rem" }, h("h2", null, t("parents_guide", "Parents guide")));
+    var guideCard = h("section", { class: "card guide-card", "aria-label": t("parents_guide", "Parents guide") },
+      h("div", { class: "shelf-head" }, h("h2", null, t("parents_guide", "Parents guide")), h("span", { class: "muted small" }, "Advisory data from the source")));
+    var guideBusy = h("p", { class: "muted small" }, "Loading advisories…");
+    guideCard.append(guideBusy);
     if (/^tt\d+$/.test(d.imdbId)) {
       Promise.all([
         rest("/api/parents/" + encodeURIComponent(d.imdbId)).then(function (r) { return r.ok ? r.json() : null; }).catch(function () { return null; }),
         rest("/api/screenwise/" + encodeURIComponent(d.imdbId)).then(function (r) { return r.ok ? r.json() : null; }).catch(function () { return null; }),
       ]).then(function (res) {
-        var g = res[0], s = res[1], cats = (g && g.categories) || {}, badges = h("div", { class: "adv-badges" }), lines = [];
+        if (seq !== state.routeSeq) return;
+        var g = res[0], s = res[1], cats = (g && g.categories) || {};
+        var LEVELS = ["none", "mild", "moderate", "severe"];
+        var list = h("ul", { class: "adv-list" });
+        var anyKnown = false;
         Object.keys(PL).forEach(function (k) {
-          var sev = String(cats[k] || (k === "nudity" && g ? g.nuditySeverity : "") || "unknown").toLowerCase();
-          if (sev === "unknown") return;
-          badges.append(chip(PL[k] + ": " + sev, sev === "none" ? "ok" : sev === "severe" ? "danger" : sev === "mild" ? "" : "warn"));
+          var raw = String(cats[k] || (k === "nudity" && g ? g.nuditySeverity : "") || "unknown").toLowerCase();
+          var sev = LEVELS.indexOf(raw) >= 0 ? raw : "unknown";
+          if (sev !== "unknown") anyKnown = true;
+          var rank = sev === "none" ? 0 : sev === "mild" ? 1 : sev === "moderate" ? 2 : sev === "severe" ? 3 : -1;
+          var meter = h("span", { class: "adv-meter", "aria-hidden": "true" });
+          for (var i = 0; i < 4; i++) meter.append(h("span", { class: "adv-seg" + (rank > i ? " on" : "") }));
+          list.append(h("li", { class: "adv-row adv-" + sev },
+            h("span", { class: "adv-cat" }, PL[k]),
+            meter,
+            h("span", { class: "adv-sev" }, sev === "unknown" ? "No data" : sev.charAt(0).toUpperCase() + sev.slice(1))));
         });
-        if (g && g.goreAdvisory && !(cats.gore && cats.gore !== "unknown")) badges.append(chip("Gore / intense content", "warn"));
-        if (d.mpaa) lines.push("Official rating: " + d.mpaa + ".");
-        if (s && s.safe >= 0) lines.push("Screenwise: safety " + s.safe + ", wholesome " + s.wholesome + ", recommended age " + s.recommendedAge + "+.");
-        if (!badges.children.length) lines.push("No category advisories are available for this title — the source has no entry or did not respond.");
+        if (g && g.goreAdvisory && !(cats.gore && cats.gore !== "unknown")) {
+          list.append(h("li", { class: "adv-row adv-moderate" },
+            h("span", { class: "adv-cat" }, "Gore / intense content"),
+            h("span", { class: "adv-meter", "aria-hidden": "true" }, h("span", { class: "adv-seg on" }), h("span", { class: "adv-seg on" }), h("span", { class: "adv-seg" }), h("span", { class: "adv-seg" })),
+            h("span", { class: "adv-sev" }, "Advisory")));
+        }
+        var side = h("div", { class: "adv-side" });
+        var ratingBlock = h("div", { class: "adv-rating" },
+          d.mpaa ? h("span", { class: "adv-rating-badge" }, d.mpaa) : null,
+          h("span", { class: "muted small" }, d.mpaa ? "Official rating" : "No official rating"));
+        side.append(ratingBlock);
+        if (s && s.safe >= 0) {
+          function meterRow(label, val, max) {
+            var pct = Math.max(0, Math.min(100, Math.round((val / max) * 100)));
+            return h("div", { class: "sw-row" }, h("span", { class: "muted small" }, label), h("span", { class: "progress sw-bar", "aria-hidden": "true" }, h("span", { style: "width:" + pct + "%" })), h("b", null, String(val)));
+          }
+          side.append(h("div", { class: "sw-group", "aria-label": "Screenwise" }, meterRow("Safety", s.safe, 100), meterRow("Wholesome", s.wholesome, 100), h("div", { class: "sw-row" }, h("span", { class: "muted small" }, "Recommended age"), h("b", null, s.recommendedAge + "+"))));
+        }
         var prof = state.profiles.filter(function (p) { return p.id === state.activeProfile; })[0];
         var kind = prof ? (prof.kind || "adult") : "adult";
-        lines.push(kind === "kids" ? "Kids profile: titles without advisory data are hidden (fail closed)."
-          : kind === "moral" ? "Moral profile: the official rating still applies when advisory data is missing; custom category rules always apply."
-          : "Adult profile: no content filters apply.");
-        guideCard.append(badges, h("p", { class: "muted small adv-note" }, lines.join(" ")));
+        var ruleText = kind === "kids" ? "Titles without advisory data are hidden on this profile (fail closed)."
+          : kind === "moral" ? "The official rating still applies when advisory data is missing; custom category rules always apply."
+          : "No content filters apply on an adult profile.";
+        var rule = h("div", { class: "adv-profile adv-profile-" + kind },
+          window.icon ? window.icon(kind === "adult" ? "user" : "shield") : null,
+          h("div", null, h("b", null, "This profile: " + ((prof && prof.name) || "Main")), h("span", { class: "muted small" }, ruleText)));
+        var foot = h("p", { class: "muted small adv-note" },
+          anyKnown || (g && g.goreAdvisory) ? "Advisory levels come from the source and may be incomplete." : "No category advisories are available for this title — the source has no entry or did not respond.");
+        var grid = h("div", { class: "adv-layout" }, list, side);
+        guideCard.replaceChildren(h("div", { class: "shelf-head" }, h("h2", null, t("parents_guide", "Parents guide")), h("span", { class: "muted small" }, "Advisory data from the source")), grid, rule, foot);
       });
     } else {
-      guideCard.append(h("p", { class: "muted small" }, "No advisory lookup is possible without an IMDb id."));
+      guideBusy.textContent = "No advisory lookup is possible without an IMDb id.";
     }
 
     content.replaceChildren(
@@ -2769,6 +2813,7 @@
     var sortBy = localStorage.getItem("niva.libsort") || "recent";
     if (["recent", "name", "year"].indexOf(sortBy) < 0) sortBy = "recent";
     var viewMode = localStorage.getItem("niva.libview") || "grid";
+    var libQuery = localStorage.getItem("niva.libq") || "";
 
     var parts = [h("h1", null, t("nav_library"))];
 
@@ -2783,10 +2828,10 @@
     var tabsEl = h("div", { class: "tabs", role: "tablist", "aria-label": t("filter", "Filter") });
     [
       ["all", t("filter_all", "All")],
-      ["movies", t("kind_movie", "Movies")],
+      ["movies", t("kind_movies", "Movies")],
       ["series", t("kind_series", "Series")],
       ["favorites", t("favorite")],
-      ["watchlist", t("watchlist_add")],
+      ["watchlist", t("watchlist_shelf", "Watchlist")],
       ["watched", t("watched")],
     ].forEach(function (pair) {
       tabsEl.append(h("button", {
@@ -2817,11 +2862,22 @@
       class: "icon-btn" + (viewMode === "list" ? " on" : ""), "aria-label": t("view_list", "Compact list"), title: t("view_list", "Compact list"),
       onclick: function () { viewMode = "list"; localStorage.setItem("niva.libview", "list"); syncViewBtns(); drawGrid(); },
     }, window.icon ? window.icon("list") : null);
+    var libSearch = h("input", {
+      type: "search", class: "lib-search", value: libQuery,
+      placeholder: "Filter library…", "aria-label": "Filter library by name",
+    });
+    var libCount = h("span", { class: "muted small lib-count", role: "status", "aria-live": "polite" });
+    libSearch.addEventListener("input", function () {
+      libQuery = libSearch.value;
+      try { localStorage.setItem("niva.libq", libQuery); } catch (e) { /* private mode */ }
+      drawGrid();
+    });
     function syncViewBtns() {
       gridBtn.classList.toggle("on", viewMode === "grid");
       listBtn.classList.toggle("on", viewMode === "list");
     }
-    parts.push(h("div", { class: "filters" }, tabsEl, sortSel, gridBtn, listBtn));
+    parts.push(h("div", { class: "filters lib-toolbar" }, tabsEl,
+      h("div", { class: "lib-tools" }, libSearch, sortSel, gridBtn, listBtn, libCount)));
 
     var gridHost = h("div");
     var diaryHost = h("section", { class: "diary card", "aria-label": "Watch diary" });
@@ -2839,6 +2895,8 @@
         var p = state.progress[tt.id];
         return p && (p.progressFraction >= 0.9 || p.manual);
       });
+      var lq = libQuery.trim().toLowerCase();
+      if (lq) list = list.filter(function (tt) { return String(tt.name || "").toLowerCase().indexOf(lq) >= 0; });
       if (sortBy === "name") list.sort(function (a, b) { return String(a.name).localeCompare(String(b.name)); });
       else if (sortBy === "year") list.sort(function (a, b) { return (b.year || 0) - (a.year || 0); });
       else list.sort(function (a, b) { return b.createdAt - a.createdAt; });
@@ -2848,10 +2906,18 @@
     function drawGrid() {
       var list = filtered();
       gridHost.replaceChildren();
+      libCount.textContent = list.length + (list.length === 1 ? " title" : " titles");
       if (!list.length) {
+        var clear = libQuery.trim() ? btn("Clear search", "close", {
+          class: "btn btn-ghost btn-small",
+          onclick: function () { libQuery = ""; libSearch.value = ""; try { localStorage.removeItem("niva.libq"); } catch (e) {} drawGrid(); libSearch.focus(); },
+        }) : null;
         gridHost.append(h("div", { class: "empty" },
-          t("library_empty_filter", "Nothing matches this filter yet."), h("br"),
-          h("a", { href: "#/search" }, t("empty_search_cta", "Search for something to acquire"))));
+          h("div", { class: "empty-icon", "aria-hidden": "true" }, window.icon ? window.icon("film") : null),
+          h("h3", null, t("library_empty_filter", "Nothing matches this filter yet.")),
+          h("p", { class: "muted small" }, "Change a filter, or find a new title in Search."),
+          h("div", { class: "empty-actions" }, clear,
+            h("a", { class: "btn btn-primary btn-small", href: "#/search" }, t("empty_search_cta", "Search for something to acquire")))));
         return;
       }
       if (viewMode === "grid") {
@@ -3229,8 +3295,13 @@
       (function () {
         var art = artBox(tt, "art-poster");
         art.classList.add("tile-poster");
-        var badge = progressBadge(tt.id);
-        if (badge) { badge.classList.add("resume-chip"); art.append(badge); }
+        // v54: one poster badge only — the time-left chip. The "In progress" /
+        // "Watched" chips live in the metadata row below (no overlap on the art).
+        var pr = state.progress[tt.id];
+        if (pr && pr.progressFraction > 0.05 && pr.progressFraction < 0.9) {
+          var rem = (pr.durationSeconds || 0) - (pr.positionSeconds || 0);
+          if (rem > 0) art.append(h("span", { class: "resume-chip" }, fmtTime(rem) + " " + t("left", "left")));
+        }
         return art;
       })(),
       h(
@@ -3415,6 +3486,16 @@
 
     var inputTimer = null;
     var recentHost = h("div", { class: "recent-searches", "aria-live": "polite" });
+    function drawIdle() {
+      if (input.value.trim()) return;
+      results.replaceChildren(h("div", { class: "empty search-idle" },
+        h("div", { class: "empty-icon", "aria-hidden": "true" }, window.icon ? window.icon("search") : null),
+        h("h3", null, "Find something to watch"),
+        h("p", { class: "muted small" }, "Search the IMDb catalog for any movie or series. Use Releases to find files, or Inside to search subtitle transcripts."),
+        h("div", { class: "empty-actions" },
+          h("a", { class: "btn btn-ghost btn-small", href: "#/discover" }, t("nav_discover")),
+          h("a", { class: "btn btn-ghost btn-small", href: "#/library" }, t("nav_library")))));
+    }
     function drawRecent() {
       recentHost.replaceChildren();
       var list = loadRecentSearches();
@@ -3430,7 +3511,7 @@
     }
     input.addEventListener("input", function () {
       clearTimeout(inputTimer);
-      if (!input.value.trim()) { searchSeq++; results.replaceChildren(); drawRecent(); return; }
+      if (!input.value.trim()) { searchSeq++; results.replaceChildren(); drawRecent(); drawIdle(); return; }
       if (mode !== "catalog") return;
       // Debounce: never send one request per keystroke.
       inputTimer = setTimeout(function () { if (document.body.contains(input)) run(); }, 400);
@@ -3450,7 +3531,7 @@
         recentHost,
         h("div", { class: "filters" }, tabs)),
       results), "search");
-    if (q0) run(); else drawRecent();
+    if (q0) run(); else { drawRecent(); drawIdle(); }
   }
 
   function fmtTime(sec) {
@@ -3595,8 +3676,8 @@
       runtime.append(h("option", { value: pair[0] }, pair[1]));
     });
     var resultStatus = h("p", { class: "muted small", role: "status", "aria-live": "polite" });
-    var out = h("div", { class: "grid grid-cards discover-grid" });
-    var searchInput = h("input", { type: "search", placeholder: "Filter library results by name…", "aria-label": "Filter results by name", value: query });
+    var out = h("div", { class: "grid grid-posters discover-grid" });
+    var searchInput = h("input", { type: "search", placeholder: "Filter results by name…", "aria-label": "Filter results by name", value: query });
     var heroHost = h("div");
     var comingHost = h("div");
 
@@ -3610,23 +3691,52 @@
         if (q && String(item.name || "").toLowerCase().indexOf(q) < 0) return false;
         return true;
       });
+      var moodName = mood ? ((MOODS.filter(function (m) { return m.id === mood; })[0] || {}).name || "") : "";
       resultStatus.textContent = list.length
-        ? list.length + " title" + (list.length === 1 ? "" : "s") + " in your library"
+        ? list.length + " title" + (list.length === 1 ? "" : "s") + (moodName ? " for \u201c" + moodName + "\u201d" : " in Discover")
         : "";
       if (!list.length) {
-        out.append(h("div", { class: "empty" }, lastItems.length
-          ? "Nothing matches these filters. Clear a filter and try again."
-          : "Your library has no titles for this mood yet. Find a title in search, then acquire it first."));
+        var hasFilter = !!(lastItems.length && (query.trim() || type !== "all" || mood));
+        out.className = "discover-empty-host";
+        out.append(h("div", { class: "empty" },
+          h("div", { class: "empty-icon", "aria-hidden": "true" }, window.icon ? window.icon("search") : null),
+          h("h3", null, hasFilter ? "Nothing matches these filters." : "Nothing here for this mood yet."),
+          h("p", { class: "muted small" }, hasFilter
+            ? "Clear the search text or pick another media type to see more titles."
+            : "Discover reads your library. Find a title in Search, acquire it, then come back."),
+          h("div", { class: "empty-actions" }, hasFilter
+            ? btn("Clear filters", "close", { class: "btn btn-primary btn-small", onclick: function () {
+                query = ""; type = "all"; mood = ""; searchInput.value = "";
+                Array.prototype.forEach.call(typeTabs.children, function (c, i) { var on = i === 0; c.classList.toggle("on", on); c.setAttribute("aria-selected", String(on)); });
+                Array.prototype.forEach.call(chipsEl.children, function (c) { c.classList.remove("on"); c.setAttribute("aria-pressed", "false"); });
+                saveCtx(); load();
+              } })
+            : null,
+            h("a", { class: "btn btn-ghost btn-small", href: "#/search" }, t("empty_search_cta", "Find a title in Search")))));
         return;
       }
+      out.className = "grid grid-posters discover-grid";
       list.forEach(function (item) {
+        var localTitle = null;
+        for (var ti = 0; ti < titleCache.length; ti++) if (titleCache[ti].id === item.titleId) { localTitle = titleCache[ti]; break; }
+        function goPlay() { location.hash = "#/watch/" + item.titleId; }
+        var art = artBox({ name: item.name, posterUrl: (localTitle && localTitle.posterUrl) || "" }, "art-poster");
+        art.classList.add("tile-poster");
+        art.removeAttribute("aria-hidden");
+        Array.prototype.forEach.call(art.children, function (kid) { kid.setAttribute("aria-hidden", "true"); });
+        art.style.cursor = "pointer";
+        art.append(h("a", { class: "poster-open", href: localTitle ? "#/title/" + item.titleId : "#/watch/" + item.titleId, "aria-label": (localTitle ? "Open " : t("play") + " ") + item.name }));
         var meta = h("div", { class: "tile-meta" }, chip(kindLabel(item.kind), item.kind === "anime" ? "accent" : ""));
         if (item.year) meta.append(chip(String(item.year)));
-        out.append(h("div", { class: "row-item" },
-          h("div", { class: "row-main" },
-            h("div", { class: "row-title" }, item.name),
+        var card = h("article", { class: "tile discover-card" },
+          art,
+          h("div", { class: "tile-body" },
+            h("div", { class: "tile-title" }, item.name),
             meta),
-          btn(t("play"), "play", { class: "btn btn-primary", onclick: function () { location.hash = "#/watch/" + item.titleId; } })));
+          h("div", { class: "tile-actions" },
+            btn(t("play"), "play", { class: "btn btn-primary btn-small", onclick: goPlay }),
+            localTitle ? btn(t("details", "Details"), "info", { class: "btn btn-ghost btn-small", onclick: function () { location.hash = "#/title/" + item.titleId; } }) : null));
+        out.append(card);
       });
     }
 
@@ -4016,27 +4126,45 @@
     try { estimate = await navigator.storage.estimate(); } catch (e) { /* not supported */ }
     var quotaNote = estimate.quota ? fmtBytes(estimate.usage || 0) + " of " + fmtBytes(estimate.quota) + " used by this browser" : "Storage usage unknown in this browser";
 
-    var sections = { active: [], completed: [], expired: [] };
+    var sections = { active: [], completed: [], failed: [], expired: [] };
     var all = downloadsStore();
     all.forEach(function (d) {
       var expiredAt = d.expiresAt || 0;
       if (d.status === "done") sections[expiredAt && expiredAt < Date.now() ? "expired" : "completed"].push(d);
-      else if (d.status !== "cancelled") sections.active.push(d);
+      else if (d.status === "failed") sections.failed.push(d);
+      else if (d.status === "cancelled") sections.expired.push(d);
+      else sections.active.push(d);
     });
 
+    function statusOf(d) {
+      if (d.status === "downloading") return { label: "Downloading", cls: "running", icon: "download" };
+      if (d.status === "queued") return { label: t("queued", "Queued"), cls: "pending", icon: "clock" };
+      if (d.status === "failed") return { label: "Failed", cls: "failed", icon: "warn" };
+      if (d.status === "cancelled") return { label: "Cancelled", cls: "cancelled", icon: "close" };
+      if (d.expiresAt && d.expiresAt < Date.now()) return { label: t("expired"), cls: "cancelled", icon: "clock" };
+      return { label: t("completed"), cls: "done", icon: "check" };
+    }
+
     function downloadCard(d) {
+      // v54: an expired completed download is not the same as a live one —
+      // the old code never set d.expired, so expired rows still showed Play.
+      var isExpired = d.status === "done" && !!d.expiresAt && d.expiresAt < Date.now();
+      var st = statusOf(d);
       var bar = null;
       if (d.status === "downloading") {
         // Desktop native downloads are indeterminate (the core command is one
         // blocking call) — show a state line instead of a fake percent.
         if (d.progress !== null && d.progress !== undefined) {
-          bar = h("span", { class: "progress", "aria-hidden": "true" });
-          bar.append(h("span", { style: "width:" + Math.round((d.progress || 0) * 100) + "%" }));
+          var pct = Math.round((d.progress || 0) * 100);
+          bar = h("span", { class: "progress", role: "progressbar", "aria-label": "Download progress", "aria-valuemin": "0", "aria-valuemax": "100", "aria-valuenow": String(pct) },
+            h("span", { style: "width:" + pct + "%" }));
+        } else {
+          bar = h("span", { class: "progress progress-indeterminate", "aria-hidden": "true" }, h("span", null));
         }
       }
       var isNative = !!(d.path && (HAS_TAURI || window.NivaMpv));
-      var actions = h("span", { class: "tile-meta" });
-      if (d.status === "done" && !d.expired) {
+      var actions = h("span", { class: "tile-meta dl-actions" });
+      if (d.status === "done" && !isExpired) {
         actions.append(btn(t("play"), "play", {
           class: "btn btn-primary btn-small",
           onclick: function () { location.hash = "#/watch/" + d.titleId + "?file=" + encodeURIComponent(d.file) + "&offline=1"; },
@@ -4057,55 +4185,103 @@
           }));
         }
       }
-      if (d.status !== "cancelled") {
-        actions.append(btn("Remove", "close", {
-          class: "btn btn-danger btn-small",
+      if (d.status === "failed") {
+        actions.append(btn("Retry", "refresh", {
+          class: "btn btn-ghost btn-small",
           onclick: async function () {
-            if (isNative && window.NivaMpv) {
-              try { window.NivaMpv.removeFile(d.path); } catch (e) { /* already gone */ }
-            } else if (isNative && HAS_TAURI) {
-              try { await TAURI.invoke("delete_offline", { outDir: d.path.slice(0, d.path.lastIndexOf("/")), path: d.path }); }
-              catch (e) { /* file may be gone */ }
-            } else if (d.cacheUrl && "caches" in window) {
-              try {
-                var cache = await caches.open("niva-media-v1");
-                await cache.delete(d.cacheUrl);
-              } catch (e) { /* ignore */ }
-            }
-            saveDownloadsStore(downloadsStore().filter(function (x) { return x.id !== d.id; }));
-            renderDownloads(seq);
+            try {
+              var ttl = await rpc("GetTitle", { id: d.titleId });
+              var row = downloadsStore().filter(function (x) { return x.id === d.id; })[0];
+              if (!ttl || !row) throw new Error("This download can no longer be found.");
+              if (window.NivaCore && window.NivaCore.startPwaDownload) window.NivaCore.startPwaDownload(ttl, d.file, null, row);
+              renderDownloads(seq);
+            } catch (e) { toast(String(e.message || e), "error"); }
           },
         }));
       }
-      return h("div", { class: "row-item" },
+      actions.append(btn("Remove", "close", {
+        class: "btn btn-danger btn-small",
+        onclick: async function () {
+          if (isNative && window.NivaMpv) {
+            try { window.NivaMpv.removeFile(d.path); } catch (e) { /* already gone */ }
+          } else if (isNative && HAS_TAURI) {
+            try { await TAURI.invoke("delete_offline", { outDir: d.path.slice(0, d.path.lastIndexOf("/")), path: d.path }); }
+            catch (e) { /* file may be gone */ }
+          } else if (d.cacheUrl && "caches" in window) {
+            try {
+              var cache = await caches.open("niva-media-v1");
+              await cache.delete(d.cacheUrl);
+            } catch (e) { /* ignore */ }
+          }
+          saveDownloadsStore(downloadsStore().filter(function (x) { return x.id !== d.id; }));
+          renderDownloads(seq);
+        },
+      }));
+      var subline =
+        (d.status === "downloading" ? (d.progress === null || d.progress === undefined ? "Downloading…" : "Downloading " + Math.round((d.progress || 0) * 100) + "%") :
+          d.status === "queued" ? t("queued") :
+          d.status === "failed" ? "The download did not finish." :
+          d.status === "cancelled" ? "Cancelled before it finished." :
+          isExpired ? t("expired") + " — " + fmtDate(d.expiresAt) : t("completed")) +
+        (d.sizeBytes ? " · " + fmtBytes(d.sizeBytes) : "") +
+        (d.file ? " · " + d.file : "");
+      return h("div", { class: "row-item dl-row dl-" + st.cls },
+        h("div", { class: "dl-status-icon", "aria-hidden": "true" }, window.icon ? window.icon(st.icon) : null),
         h("div", { class: "row-main" },
-          h("div", { class: "row-title" }, d.name || d.titleId),
-          h("div", { class: "row-sub" },
-            (d.status === "downloading" ? (d.progress === null || d.progress === undefined ? "Downloading…" : "Downloading " + Math.round((d.progress || 0) * 100) + "%") :
-              d.status === "queued" ? t("queued") :
-              d.expired ? t("expired") + " — " + fmtDate(d.expiresAt) : t("completed")) +
-            (d.sizeBytes ? " · " + fmtBytes(d.sizeBytes) : "")),
+          h("div", { class: "dl-title-line" },
+            h("div", { class: "row-title" }, d.name || d.titleId),
+            h("span", { class: "dl-status status-" + st.cls }, h("span", { class: "dl-dot", "aria-hidden": "true" }), st.label)),
+          h("div", { class: "row-sub" }, subline),
+          d.error ? h("div", { class: "dl-error", role: "alert" }, window.icon ? window.icon("warn") : null, " ", d.error) : null,
           bar),
         actions);
     }
 
-    function section(titleKey, items) {
-      var wrap = h("div", null, h("h2", null, t(titleKey)));
-      if (!items.length) wrap.append(h("p", { class: "muted" }, "—"));
-      else {
-        var list = h("div", { class: "row-list" });
-        items.forEach(function (d) { list.append(downloadCard(d)); });
-        wrap.append(list);
-      }
+    function section(titleText, items) {
+      if (!items.length) return h("section", { class: "dl-section dl-empty-section", hidden: "" });
+      var wrap = h("section", { class: "dl-section" }, h("div", { class: "shelf-head" }, h("h2", null, titleText), h("span", { class: "muted small" }, String(items.length))));
+      var list = h("div", { class: "row-list" });
+      items.forEach(function (d) { list.append(downloadCard(d)); });
+      wrap.append(list);
       return wrap;
     }
 
+    var total = all.length;
+    var summary = h("section", { class: "dl-summary card", "aria-label": "Download summary" },
+      h("div", { class: "dl-stats" },
+        h("div", { class: "dl-stat" }, h("b", null, String(sections.active.length)), h("span", null, "In progress")),
+        h("div", { class: "dl-stat" }, h("b", null, String(sections.completed.length)), h("span", null, t("completed"))),
+        h("div", { class: "dl-stat" + (sections.failed.length ? " dl-stat-warn" : "") }, h("b", null, String(sections.failed.length)), h("span", null, "Failed")),
+        h("div", { class: "dl-stat" }, h("b", null, String(sections.expired.length)), h("span", null, t("expired")))),
+      h("div", { class: "dl-storage" },
+        h("span", { class: "muted small" }, quotaNote),
+        (estimate.quota ? (function () {
+          var pct = Math.min(100, Math.round(((estimate.usage || 0) / estimate.quota) * 100));
+          return h("span", { class: "progress dl-storage-bar", role: "progressbar", "aria-label": "Browser storage used", "aria-valuemin": "0", "aria-valuemax": "100", "aria-valuenow": String(pct) }, h("span", { style: "width:" + Math.max(pct, 1) + "%" }));
+        })() : null)));
+
+    var emptyAll = !total;
+    if (emptyAll) {
+      content.replaceChildren(
+        h("div", { class: "page-head" }, h("div", null, h("h1", null, t("nav_downloads")), h("p", { class: "muted" }, "Keep titles on this device to watch offline."))),
+        summary,
+        h("div", { class: "empty dl-empty" },
+          h("div", { class: "empty-icon", "aria-hidden": "true" }, window.icon ? window.icon("download") : null),
+          h("h3", null, "No downloads yet"),
+          h("p", { class: "muted small" }, "Open a title and choose Download. Offline files play without a connection. " + quotaNote + "."),
+          h("div", { class: "empty-actions" },
+            h("a", { class: "btn btn-primary", href: "#/discover" }, t("nav_discover")),
+            h("a", { class: "btn btn-ghost", href: "#/library" }, t("nav_library")))));
+      return;
+    }
+
     content.replaceChildren(
-      h("h1", null, t("nav_downloads")),
-      h("p", { class: "muted" }, quotaNote),
-      section("in_progress", sections.active),
-      section("completed", sections.completed),
-      section("expired", sections.expired),
+      h("div", { class: "page-head" }, h("div", null, h("h1", null, t("nav_downloads")), h("p", { class: "muted" }, "Titles kept on this device for offline watching."))),
+      summary,
+      section(t("in_progress"), sections.active),
+      section("Failed", sections.failed),
+      section(t("completed"), sections.completed),
+      section(sections.expired.some(function (d) { return d.status === "cancelled"; }) ? "Expired or cancelled" : t("expired"), sections.expired),
     );
   }
 
@@ -5765,7 +5941,23 @@
         renderSettings();
       },
     });
-    appearanceCard.append(swatches, studio, h("div", { style: "display:flex;gap:.5rem;flex-wrap:wrap;margin-top:.4rem" }, resetBtn));
+    // v54: live preview — built from the real theme tokens, so theme, accent,
+    // shape, text size and density changes show up here immediately.
+    function spTile(letter) {
+      return h("span", { class: "sp-tile" }, h("span", { class: "sp-art" }, letter), h("span", { class: "sp-line" }), h("span", { class: "sp-line short" }));
+    }
+    var preview = h("div", { class: "studio-preview-wrap" },
+      h("div", { class: "studio-preview", "aria-hidden": "true" },
+        h("div", { class: "sp-top" }, h("span", { class: "sp-mark" }, window.icon ? window.icon("spark") : null), h("b", null, "Niva"), h("span", { class: "sp-nav" }, h("span", { class: "on" }, "Home"), h("span", null, "Discover"), h("span", null, "Library"))),
+        h("div", { class: "sp-hero" },
+          h("span", { class: "sp-kicker" }, "Featured"),
+          h("strong", { class: "sp-title" }, "Dune: Part Two"),
+          h("span", { class: "sp-meta" }, "2024 · Movie · 166 min"),
+          h("span", { class: "sp-btns" }, h("span", { class: "sp-btn primary" }, window.icon ? window.icon("play") : null, "Play"), h("span", { class: "sp-btn" }, "Details"))),
+        h("div", { class: "sp-row" }, spTile("D"), spTile("S"), spTile("B"), spTile("O")),
+        h("span", { class: "sp-progress" }, h("span", null))),
+      h("p", { class: "muted small", style: "margin:.4rem 0 0" }, "Live preview — theme, accent, shape, text size and density update it immediately."));
+    appearanceCard.append(preview, swatches, studio, h("div", { style: "display:flex;gap:.5rem;flex-wrap:wrap;margin-top:.4rem" }, resetBtn));
 
     // ---- integrations + data ----
     var integrationCard = h("div", { class: "card", style: "margin-bottom:1rem" }, h("h2", null, t("import") + " & sync"));

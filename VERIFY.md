@@ -1,3 +1,36 @@
+## v54 — UI/UX transformation (2026-12-23)
+
+Environment: Node 24.22.1, Playwright Chromium (headless shell with system
+libraries extracted in user space), stub API via `scripts/stub-server.mjs`.
+Full details: `docs/UI_VERIFICATION.md`.
+
+- `node scripts/ui-verify.mjs` → **154 checks (11 viewports × 14 routes), 0
+  problems**: no horizontal overflow, no broken visible images, no clipped
+  elements, no page/console errors. Viewports: 360×800, 390×844, 430×932,
+  600×900, 768×1024, 1024×768, 1280×800, 1440×900, 1920×1080 (TV), 2560×1440,
+  3840×2160.
+- `node scripts/ui-verify.mjs --axe --vp=360x800,1440x900,1920x1080-tv\n  --routes=home,discover,library,downloads,search,catalog,player,settings,profiles`
+  → **27 checks, 0 violations** (WCAG 2.0/2.1/2.2 A+AA).
+- Seven themes × Home (axe A+AA) → 0 violations each (Midnight, Aurora,
+  Sunset, Forest, Noir, Daylight, Matcha).
+- `node scripts/visual-check.mjs` → 25/25 desktop + 6/6 mobile (390×844).
+- `node scripts/a11y.mjs` → 5/5 routes OK, gate passed.
+- `node scripts/budget.mjs` → 152.9 KB gz (was 144.6 KB; no limit set).
+  `node backend/scripts/sync-ui.mjs` → synced to backend, desktop, mobile.
+- `cd backend && npx tsc --noEmit` → pass; `npx vitest run` → 293 passed,
+  5 skipped (backend unchanged this round).
+- Hero height measured: 368px (46 %) at 360×800, 388px (46 %) at 390×844,
+  414px (46 %) at 1440×900, 540px (50 %) at 1920×1080 TV, 600px (42 %) at
+  2560×1440 (root 20px), 900px (42 %) at 3840×2160 (root 26px).
+- TV remote flow (Chromium, `?tv=1`): focus on "Resume" → ArrowDown →
+  "Open Dune: Part Two" → ArrowRight → "Open Baby Reindeer" → Enter →
+  `#/catalog/tt13649112`. Keyboard player: `k` toggles pause; seek target 24px.
+- Downloads with seeded local fixture: downloading 62 %, queued, failed with
+  error + Retry, completed, expired without Play (`v54-downloads-states`).
+- NOT VERIFIED: real stream playback; Android/desktop native builds (UI
+  bundles synced only); screen reader; iOS Safari/Firefox; low-end performance;
+  7-theme axe ran before the last poster-link tweak (no color change).
+
 ## v53 — backend and Rust core verified, default profile fix, premium UI (2026-12-23)
 
 Environment: Node 24, Wrangler local (`wrangler dev` with D1), Rust 1.100.1.

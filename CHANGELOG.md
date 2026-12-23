@@ -1,3 +1,76 @@
+## v54 — UI/UX transformation: cinema UI across every screen, verified in Chromium
+
+Research: `docs/UI_RESEARCH.md` (Netflix, Apple TV, Disney+, Max, Prime Video,
+Hulu — navigation, home, discovery, details, playback, TV, motion; sources and
+limits). System: `docs/UI_DESIGN_SYSTEM.md`. Audit: `docs/UI_AUDIT.md`.
+Verification: `docs/UI_VERIFICATION.md`. Screenshots: `docs/screenshots/v54-*`.
+
+### Fixed
+- **Tofu glyph on every poster save button.** The full-width "＋" was missing
+  from the UI font and rendered as a box. Now an SVG plus icon; save-menu rows
+  use "+".
+- **Hero consumed the viewport.** The v53 height rule used a descendant
+  selector that never matched, so Home/catalog heroes were ~58–64 % of the
+  screen. The compound selector `.feature-hero.hero-carousel` plus `--hero-h`
+  tokens give 46 % at 360–1440, 50 % on TV and 42 % at 2560/3840.
+- **Title pages lost their About card.** A v38 rule hid the heading and every
+  paragraph after it, so synopsis, director and cast rendered as an empty bar.
+  The About card is back as synopsis + a facts grid.
+- **Episode summaries** are visible again (2-line clamp, not under 640px).
+- **Downloads center showed wrong or missing states.** Failed downloads were
+  invisible; cancelled rows read "Completed"; expired rows still had Play
+  because `d.expired` was never set. Failed rows now show the error and a real
+  Retry; expired is computed from `expiresAt`; cancelled is labelled.
+- **Player seek slider** was 4px tall (axe serious `target-size` at 390px). It
+  is now a 24px target with a 4px painted track and 16px accent thumb.
+- **TV/keyboard users could not open a poster.** Tile actions are hidden on TV
+  and only the Save button was focusable. Every poster now has an overlay link
+  (`.poster-open`, "Open <title>") as its first focus stop, with a card-sized
+  focus ring.
+- **Large screens:** the ≥1900px type rule never applied (`html` lost to
+  `:root { font-size: 16px }`). Root is now 112.5 % ≥1900, 125 % ≥2400
+  (20px) and 162.5 % ≥3200 (26px) with wider page and sidebar.
+
+### Changed
+- **Home**: height-capped hero with stronger scrims, TV-sized variant; ranked
+  "Top 10 movies" row with CSS-counter numbers; single poster badge (time
+  left) instead of overlapping chips.
+- **Discover**: real poster result cards with Play/Details, clearer empty
+  state with "Clear filters", shorter placeholder, mood name in the count.
+- **Library**: name filter (persisted in `niva.libq`), result count, "Movies" /
+  "Watchlist" labels, aligned toolbar that stacks on phones.
+- **Downloads**: summary card (in progress / completed / failed / expired)
+  with browser storage meter, row icons and status pills, error line, and a
+  designed empty state.
+- **Parents guide**: all seven categories with a 4-step severity meter,
+  "No data" for unknown, gore advisory, official rating, Screenwise meters
+  and the active-profile rule. Same backend data; safety info stays visible.
+- **Appearance Studio**: live preview card driven by the real theme tokens;
+  round accent swatch; live preview text.
+- **Search**: idle state explaining the three search tabs with links.
+- **Player**: 24px seek target, accent thumb, white focus ring on controls,
+  full-bleed video stage on phones.
+- **TV**: 20px base, 48px icon buttons, 44px pills, larger Top 10 numbers,
+  strong focus ring with glow.
+
+### Verified in this round
+- Viewport matrix: 11 viewports × 14 routes = **154 checks, 0 problems** (no
+  overflow, no broken images, no console/page errors).
+- axe-core WCAG 2.0/2.1/2.2 A+AA: 3 viewports × 9 routes = **27 checks, 0
+  violations**. Seven themes × Home: 0 violations.
+- Existing checks: `visual-check.mjs` 25/25 + 6/6 mobile; `a11y.mjs` gate
+  passed; `tsc --noEmit` pass; `vitest run` 293 passed, 5 skipped.
+- TV remote flow in Chromium: Resume → ↓ poster link → → next card → Enter
+  opens the catalog page. Keyboard player: `k` toggles pause, seek is 24px.
+- UI budget: 152.9 KB gzipped (was 144.6 KB). Bundles synced to backend,
+  desktop and mobile.
+
+### Not verified
+- Real stream playback; Android APK/WebView and desktop Tauri builds (UI
+  bundles synced only); screen reader; iOS Safari/Firefox; throttled
+  performance; bulk library selection and per-stage download pipeline (not
+  implemented — no backend contract).
+
 ## v53 — backend and Rust core verified, default profile fix, premium UI finish
 
 ### Fixed

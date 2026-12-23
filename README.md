@@ -2,6 +2,18 @@
 
 **Your personal IMDb + streaming service — discover titles, grab the best release with AI subtitles, watch anywhere.**
 
+> **2026-12-23 — v54 UI/UX transformation.** Researched six streaming
+> platforms (`docs/UI_RESEARCH.md`), wrote the design system
+> (`docs/UI_DESIGN_SYSTEM.md`), audited every screen (`docs/UI_AUDIT.md`) and
+> verified the result in Chromium (`docs/UI_VERIFICATION.md`): 154
+> viewport-route checks, 27 axe checks and 7 themes with 0 problems. Highlights:
+> height-capped hero (46 % of the screen instead of ~64 %), ranked Top 10 row,
+> poster cards and clear filters in Discover, library name filter, a real
+> Downloads center with failed/expired/cancelled states and Retry, a proper
+> About card and Parents guide (7 categories with severity), live Appearance
+> Studio preview, 24px seek bar, focusable poster links for TV/keyboard, and
+> 4K scaling. Screenshots: `docs/screenshots/v54-*`.
+
 > **2026-12-23 — v53 verification and fixes.** Verified the backend against a
 > real local Worker (50/50 smoke checks) and the Rust core (25/25 tests).
 > Fixed a real bug: new accounts had no profile, so profile-scoped writes were
