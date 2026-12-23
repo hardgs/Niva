@@ -906,6 +906,7 @@
 
   var NAV_ITEMS = [
     ["home", "nav_home", "home"],
+    ["mycinema", "nav_mycinema", "film", "My Cinema"],
     ["discover", "nav_discover", "bolt"],
     ["library", "nav_library", "film"],
     ["downloads", "nav_downloads", "download"],
@@ -921,7 +922,7 @@
   // together in the primary nav and the mobile dock — Downloads was buried
   // in the "Manage" group, which hid a first-class section behind a label.
   var BOTTOM_ITEMS = ["home", "discover", "library", "downloads", "search"];
-  var MORE_ITEMS = ["playlists", "jobs", "year", "profiles", "settings"];
+  var MORE_ITEMS = ["mycinema", "playlists", "jobs", "year", "profiles", "settings"];
   var ADMIN_NAV = ["admin", "nav_admin", "shield"];
   function isAdminUser() { return !!(state.user && (state.user.isAdmin || state.user.is_admin)); }
   function moreItems() { return isAdminUser() ? MORE_ITEMS.concat(["admin"]) : MORE_ITEMS; }
@@ -2429,6 +2430,80 @@
    *  the IMDb catalog (vitrin / new / recommended / best …) so the home page
    *  is never empty — a title does not need a torrent or any source to exist.
    *  Local shelves (continue watching, downloaded, favorites) layer on top. */
+  async function renderMyCinema(seq) {
+    var content = loadingView("mycinema", "My Cinema");
+    var data;
+    try {
+      data = await loadLibraryData(seq);
+    } catch (err) {
+      if (seq !== state.routeSeq) return;
+      content.replaceChildren(h("h1", null, "My Cinema"), errorBox(err));
+      return;
+    }
+    if (!data) return;
+    var titles = data.titles;
+    var rows = data.rows;
+    var extra = data.extra;
+    var parts = [];
+
+    // ---- immersive hero from continue watching ----
+    var heroSlides = [];
+    (rows.continueWatching || []).slice(0, 3).forEach(function (card) {
+      var tt = findTitle(titles, card.titleId);
+      if (tt) heroSlides.push(localHeroSlide(tt, card));
+    });
+    if (heroSlides.length) parts.push(heroCarousel(heroSlides));
+
+    var s;
+    if ((rows.continueWatching || []).length) {
+      if ((s = shelf("Continue Watching", (rows.continueWatching || []).map(function (c) { return shelfTile(findTitle(titles, c.titleId) || c, c); }), "#/library"))) parts.push(s);
+    } else {
+      parts.push(emptyState("play", "Nothing to resume", "Start watching a title to see it here.", btn("Browse Home", "home", { class: "btn btn-primary btn-small", onclick: function () { location.hash = "#/home"; } })));
+    }
+    var wantedItems = Object.keys(state.wanted).map(function (k) { return state.wanted[k]; });
+    if (wantedItems.length && (s = shelf("My Watchlist", wantedItems.map(function (w) { return wantedTile(w); })))) parts.push(s);
+    if ((s = shelf("Favorites", favoriteTiles(titles).map(function (tt) { return shelfTile(tt); })))) parts.push(s);
+    if ((rows.recentlyWatched || []).length && (s = shelf("Recently Watched", (rows.recentlyWatched || []).map(function (c) { return shelfTile(findTitle(titles, c.titleId) || c, c); })))) parts.push(s);
+    var recent = titles.slice().sort(function (a, b) { return b.createdAt - a.createdAt; }).slice(0, 14);
+    if (recent.length && (s = shelf("Recently Added to Library", recent.map(function (tt) { return shelfTile(tt); })))) parts.push(s);
+    if ((extra.family || []).length) {
+      if ((s = shelf(extra.familyBadge || "Family", extra.family.map(function (c) { return shelfTile(findTitle(titles, c.titleId) || c); })))) parts.push(s);
+    }
+    // Acquisition activity from jobs (best-effort)
+    try {
+      var jobs = await rpc("ListJobs", {});
+      if (jobs && jobs.jobs && jobs.jobs.length) {
+        var jobShelf = h("section", { class: "card", style: "margin:1rem 0" },
+          h("h2", { class: "section-title" }, "Acquisition Activity"),
+          jobs.jobs.slice(0, 8).map(function (j) {
+            return h("div", { class: "row-item" },
+              h("div", { class: "row-main" },
+                h("div", { class: "row-title" }, j.title || j.id || "Job"),
+                h("div", { class: "row-sub" }, (j.status || "") + (j.progress != null ? " · " + Math.round(j.progress * 100) + "%" : ""))),
+              j.status === "failed" ? btn("Retry", "refresh", { class: "btn btn-ghost btn-small", onclick: function () { location.hash = "#/jobs"; } }) : null);
+          }));
+        parts.push(jobShelf);
+      }
+    } catch (e) { /* optional */ }
+
+    // Downloaded on this device
+    try {
+      var dl = (typeof downloadsStore === "function") ? downloadsStore() : [];
+      if (dl && dl.length) {
+        parts.push(shelf("Downloaded on This Device", dl.map(function (d) { return shelfTile(d.title || d, d); })));
+      }
+    } catch (e) { /* optional */ }
+
+    if (!parts.length) {
+      parts.push(emptyState("film", "Your cinema is empty", "Add titles to your Library, Watchlist or Downloads to build your personal hub.",
+        h("div", { class: "empty-actions" },
+          btn("Discover", "bolt", { class: "btn btn-primary btn-small", onclick: function () { location.hash = "#/discover"; } }),
+          btn("Library", "film", { class: "btn btn-ghost btn-small", onclick: function () { location.hash = "#/library"; } }))));
+    }
+
+    content.replaceChildren.apply(content, [h("h1", { class: "visually-hidden" }, "My Cinema")].concat(parts));
+  }
+
   async function renderHome(seq) {
     var content = loadingView("home", "nav_home");
     var data;
@@ -6597,6 +6672,7 @@
 
     switch (first) {
       case "home": renderHome(seq); break;
+      case "mycinema": renderMyCinema(seq); break;
       case "catalog": renderCatalogDetail(r.parts[1] || "", seq); break;
       case "library": renderLibrary(seq); break;
       case "title": renderTitleDetail(r.parts[1], seq); break;
