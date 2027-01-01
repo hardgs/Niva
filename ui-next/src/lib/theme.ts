@@ -1,7 +1,7 @@
 import { theme } from "./state";
 
 const COLORS: Record<string, string> = {
-  midnight: "#070a18", aurora: "#070810", sunset: "#12060f",
+  midnight: "#0c0b11", aurora: "#0a0918", sunset: "#140a12",
   forest: "#04120e", noir: "#0c0f0e", daylight: "#f2f5fc", matcha: "#0c120e",
 };
 
