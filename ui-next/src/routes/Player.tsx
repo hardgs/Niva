@@ -1,10 +1,9 @@
 import { useState, useEffect, useRef } from "preact/hooks";
-import { useLocation } from "preact-iso";
 import { rpc } from "@/lib/api";
 import { Empty } from "@/components/Empty";
+import { Icon } from "@/components/Icon";
 
 export function Player({ id }: { id?: string }) {
-  const { url, route } = useLocation();
   const videoRef = useRef<HTMLVideoElement>(null);
   const [src, setSrc] = useState<string | null>(null);
   const [err, setErr] = useState("");
@@ -15,7 +14,7 @@ export function Player({ id }: { id?: string }) {
     let cancelled = false;
     (async () => {
       try {
-        const params = new URLSearchParams(url.split("?")[1] || "");
+        const params = new URLSearchParams((typeof location !== "undefined" ? location.search : "") || "");
         let file = params.get("file") || "";
         if (!file) {
           // Resolve a ready file from the library entry.
@@ -42,7 +41,7 @@ export function Player({ id }: { id?: string }) {
       }
     })();
     return () => { cancelled = true; };
-  }, [id, url]);
+  }, [id]);
 
   useEffect(() => {
     const v = videoRef.current;
@@ -66,11 +65,13 @@ export function Player({ id }: { id?: string }) {
   if (err) return <Empty icon="▶" title="Playback unavailable" hint={err} />;
 
   return (
-    <div class="w-full">
-      <button class="btn btn-ghost btn-small mb-3" onClick={() => route("/home")}>← Back</button>
-      <div class="rounded-[var(--radius-lg)] overflow-hidden bg-black border border-[var(--hairline)] shadow-[var(--shadow-lg)]">
-        <video ref={videoRef} class="w-full aspect-video bg-black" controls autoPlay playsInline />
+    <div class="player-stage">
+      <div class="player-bar">
+        <button class="icon-btn" onClick={() => history.back()} aria-label="Back">
+          <Icon name="back" size={18} />
+        </button>
       </div>
+      <video ref={videoRef} controls autoPlay playsInline />
     </div>
   );
 }

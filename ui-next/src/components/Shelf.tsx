@@ -11,7 +11,7 @@ export function Shelf({ title, items, subtitle }: { title: string; items: any[];
         </div>
       </div>
       <div class="row-scroll">
-        {items.map((it, i) => <Tile key={i} item={it} class="w-36 sm:w-44" />)}
+        {items.map((it, i) => <Tile key={i} item={it} class="shelf-tile" />)}
       </div>
     </section>
   );

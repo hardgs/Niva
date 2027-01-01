@@ -16,7 +16,8 @@
 //   ADMIN_EMAIL                                   library owner (may connect Google Drive)
 //   GHA_TOKEN                                     dispatch jobs to GitHub Actions
 //   OMDB_API_KEY                                  optional OMDb fallback (MPAA, legacy fingerprints)
-//   TMDB_API_READ_ACCESS_TOKEN                    v49 PRIMARY metadata (details, genres, keywords, credits)
+//   TMDB_API_READ_ACCESS_TOKEN                    v49 PRIMARY metadata (Bearer token)
+//   TMDB_API_KEY                                  v49 PRIMARY metadata (v3 API key, alternative)
 // Flags: --rotate-internal   regenerate INTERNAL_HMAC_SECRET (Worker + GitHub)
 
 import { spawnSync } from "node:child_process";
@@ -60,6 +61,11 @@ const devVars = join(BACKEND, ".dev.vars");
 if (!process.env.OMDB_API_KEY && existsSync(devVars)) {
   const m = readFileSync(devVars, "utf8").match(/^\s*OMDB_API_KEY\s*=\s*(.*?)\s*$/m);
   if (m) process.env.OMDB_API_KEY = m[1].replace(/^["']|["']$/g, "");
+}
+// TMDB v3 key may also live in backend/.dev.vars (local dev): reuse it on deploy.
+if (!process.env.TMDB_API_KEY && existsSync(devVars)) {
+  const m = readFileSync(devVars, "utf8").match(/^\s*TMDB_API_KEY\s*=\s*(.*?)\s*$/m);
+  if (m) process.env.TMDB_API_KEY = m[1].replace(/^["']|["']$/g, "");
 }
 
 // v49 FIX (DEP0190): spawning with `shell: true` AND an args array is

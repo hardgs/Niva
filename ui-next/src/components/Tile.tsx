@@ -8,14 +8,14 @@ export function Tile({ item, class: className }: { item: any; class?: string }) 
   const id = item.id || item.catalogId || item.imdbId;
   return (
     <button class={`tile ${className || ""}`.trim()} onClick={() => route("/title/" + encodeURIComponent(id))} aria-label={title}>
-      <div class="tile-poster w-full overflow-hidden">
+      <div class="tile-poster">
         {poster
           ? <img src={poster} alt={title} loading="lazy" decoding="async" />
-          : <div class="w-full h-full grid place-items-center text-2xl font-bold" style="background:var(--grad-dim);font-family:var(--font-display)">{initials(title)}</div>}
+          : <div class="tile-fallback">{initials(title)}</div>}
       </div>
-      <div class="p-2">
+      <div class="tile-body">
         <div class="tile-title line-clamp-2">{title}</div>
-        {item.year && <div class="tile-meta mt-0.5">{item.year}</div>}
+        {item.year && <div class="tile-meta">{item.year}</div>}
       </div>
     </button>
   );

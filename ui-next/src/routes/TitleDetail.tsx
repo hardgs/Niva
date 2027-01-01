@@ -5,6 +5,7 @@ import { activeProfile } from "@/lib/state";
 import { Empty } from "@/components/Empty";
 import { Skeleton } from "@/components/Skeleton";
 import { Shelf } from "@/components/Shelf";
+import { Icon } from "@/components/Icon";
 
 export function TitleDetail({ id }: { id?: string }) {
   const { route } = useLocation();
@@ -57,7 +58,7 @@ export function TitleDetail({ id }: { id?: string }) {
     return () => { cancelled = true; };
   }, [id]);
 
-  if (loading) return <Skeleton className="h-72 w-full" />;
+  if (loading) return <Skeleton className="h-96 w-full" />;
   if (err) return <Empty icon="⚠" title="Could not load title" hint={err} />;
   if (!item) return <Empty icon="🎬" title="Not found" hint="This title may have been removed." />;
 
@@ -83,41 +84,56 @@ export function TitleDetail({ id }: { id?: string }) {
 
   return (
     <div>
-      <button class="btn btn-ghost btn-small mb-4" onClick={() => history.back()}>← Back</button>
-
-      <section class="hero mb-6">
+      <section class="meta-hero mb-6">
         {backdrop && <img class="backdrop" src={backdrop} alt="" loading="eager" decoding="async" />}
         <div class="scrim" />
-        <div class="content">
-          <h1 class="hero-title">{title}{item.year ? " (" + item.year + ")" : ""}</h1>
-          <div class="hero-meta">
-            {item.year && <span>{item.year}</span>}
-            {item.kind && <span class="badge badge-accent">{item.kind === "series" ? "Series" : "Movie"}</span>}
-            {item.imdbRating ? <span class="badge">IMDb {Number(item.imdbRating).toFixed(1)}</span> : null}
-            {item.runtimeMinutes ? <span>{item.runtimeMinutes} min</span> : null}
-            {item.mpaa ? <span class="badge">{item.mpaa}</span> : null}
-            {(item.genres || []).slice(0, 3).map((g: string) => <span key={g} class="badge">{g}</span>)}
-            {item.rank ? <span class="badge">IMDb #{item.rank}</span> : null}
-            {item.status ? <span class="badge">{item.status}</span> : null}
-            {item.nextAirDate ? <span class="badge badge-accent">Next {item.nextAirDate}</span> : null}
-            {local?.releaseCount ? <span class="badge badge-accent">In your library</span> : null}
+        <div class="meta-hero-inner">
+          <div class="meta-poster">
+            {item.poster
+              ? <img src={item.poster} alt={title} loading="eager" decoding="async" />
+              : <div class="meta-poster-fallback">{title}</div>}
           </div>
-          {item.plot && <p class="text-sm text-[var(--muted)] line-clamp-3 max-w-2xl mt-2">{item.plot}</p>}
-          {item.stars && <p class="text-xs text-[var(--muted)] mt-1">{item.stars}</p>}
-          <div class="flex gap-2 mt-4 flex-wrap">
-            {localFile ? (
-              <button class="btn btn-primary" onClick={() => route("/play/" + local.titleId + "?file=" + encodeURIComponent(localFile))}>▶ Play</button>
-            ) : (
-              <button class="btn btn-primary" onClick={() => route("/search?q=" + encodeURIComponent(title + (item.kind === "series" ? " s01e01" : (item.year ? " " + item.year : ""))))}>⬇ Get</button>
-            )}
-            {item.trailerId && (
-              <button class="btn btn-ghost" onClick={() => setTrailerOpen(true)}>▶ Trailer</button>
-            )}
-            {item.kind !== "series" && (
-              <button class="btn btn-ghost" onClick={() => route("/search?q=" + encodeURIComponent(title + (item.year ? " " + item.year : "")))}>Find releases</button>
-            )}
-            <button class={"btn btn-ghost " + (wanted ? "bg-[var(--panel-2)]" : "")} onClick={toggleWanted}>{wanted ? "✓ My list" : "+ My list"}</button>
-            {local && <button class="btn btn-ghost" onClick={() => route("/title/" + local.titleId)}>Save</button>}
+          <div class="meta-info">
+            <div class="meta-top">
+              <button class="icon-btn" onClick={() => history.back()} aria-label="Back">
+                <Icon name="back" size={18} />
+              </button>
+              <h1 class="meta-title">{title}</h1>
+              {item.year ? <span class="meta-year">({item.year})</span> : null}
+            </div>
+            <div class="hero-meta">
+              {item.kind && <span class="badge badge-accent">{item.kind === "series" ? "Series" : "Movie"}</span>}
+              {item.imdbRating ? <span class="badge">IMDb {Number(item.imdbRating).toFixed(1)}</span> : null}
+              {item.runtimeMinutes ? <span>{item.runtimeMinutes} min</span> : null}
+              {item.mpaa ? <span class="badge">{item.mpaa}</span> : null}
+              {(item.genres || []).slice(0, 3).map((g: string) => <span key={g} class="badge">{g}</span>)}
+              {item.rank ? <span class="badge">IMDb #{item.rank}</span> : null}
+              {item.status ? <span class="badge">{item.status}</span> : null}
+              {item.nextAirDate ? <span class="badge badge-accent">Next {item.nextAirDate}</span> : null}
+              {local?.releaseCount ? <span class="badge badge-accent">In your library</span> : null}
+            </div>
+            {item.plot && <p class="meta-overview">{item.plot}</p>}
+            {item.stars && <p class="meta-stars">{item.stars}</p>}
+            <div class="meta-actions">
+              {localFile ? (
+                <button class="btn btn-primary btn-lg" onClick={() => route("/play/" + local.titleId + "?file=" + encodeURIComponent(localFile))}>
+                  <Icon name="play" size={20} /> Watch
+                </button>
+              ) : (
+                <button class="btn btn-primary btn-lg" onClick={() => route("/search?q=" + encodeURIComponent(title + (item.kind === "series" ? " s01e01" : (item.year ? " " + item.year : ""))))}>
+                  <Icon name="play" size={20} /> Watch
+                </button>
+              )}
+              {item.trailerId && (
+                <button class="btn btn-secondary" onClick={() => setTrailerOpen(true)}>Trailer</button>
+              )}
+              {item.kind !== "series" && (
+                <button class="btn btn-secondary" onClick={() => route("/search?q=" + encodeURIComponent(title + (item.year ? " " + item.year : "")))}>Find releases</button>
+              )}
+              <button class={"btn " + (wanted ? "btn-primary" : "btn-secondary")} onClick={toggleWanted}>
+                {wanted ? "✓ In library" : "+ My list"}
+              </button>
+            </div>
           </div>
         </div>
       </section>
@@ -127,42 +143,42 @@ export function TitleDetail({ id }: { id?: string }) {
         <h2 class="font-semibold mb-2">About</h2>
         {item.plot ? <p class="text-sm text-[var(--muted)] mb-3">{item.plot}</p> : <p class="text-sm text-[var(--muted)] mb-3">Plot metadata is not configured.</p>}
         <dl class="grid grid-cols-2 sm:grid-cols-3 gap-3 text-sm">
-          <div><dt class="text-[var(--muted)]">Type</dt><dd>{item.kind === "series" ? "Series" : "Movie"}</dd></div>
-          {item.year ? <div><dt class="text-[var(--muted)]">Year</dt><dd>{item.year}</dd></div> : null}
-          {item.runtimeMinutes ? <div><dt class="text-[var(--muted)]">Runtime</dt><dd>{item.runtimeMinutes} min</dd></div> : null}
-          {item.mpaa ? <div><dt class="text-[var(--muted)]">Rated</dt><dd>{item.mpaa}</dd></div> : null}
-          {item.imdbRating ? <div><dt class="text-[var(--muted)]">IMDb</dt><dd>{Number(item.imdbRating).toFixed(1)}/10</dd></div> : null}
-          {item.genres?.length ? <div class="col-span-2 sm:col-span-3"><dt class="text-[var(--muted)]">Genres</dt><dd>{item.genres.join(", ")}</dd></div> : null}
-          {item.director ? <div class="col-span-2 sm:col-span-3"><dt class="text-[var(--muted)]">Director</dt><dd>{item.director}</dd></div> : null}
-          {item.cast?.length ? <div class="col-span-2 sm:col-span-3"><dt class="text-[var(--muted)]">Cast</dt><dd>{item.cast.slice(0, 16).join(", ")}</dd></div> : null}
-          <div><dt class="text-[var(--muted)]">IMDb id</dt><dd>{item.imdbId}</dd></div>
+          <div><dt class="text-[var(--faint)]">Type</dt><dd>{item.kind === "series" ? "Series" : "Movie"}</dd></div>
+          {item.year ? <div><dt class="text-[var(--faint)]">Year</dt><dd>{item.year}</dd></div> : null}
+          {item.runtimeMinutes ? <div><dt class="text-[var(--faint)]">Runtime</dt><dd>{item.runtimeMinutes} min</dd></div> : null}
+          {item.mpaa ? <div><dt class="text-[var(--faint)]">Rated</dt><dd>{item.mpaa}</dd></div> : null}
+          {item.imdbRating ? <div><dt class="text-[var(--faint)]">IMDb</dt><dd>{Number(item.imdbRating).toFixed(1)}/10</dd></div> : null}
+          {item.genres?.length ? <div class="col-span-2 sm:col-span-3"><dt class="text-[var(--faint)]">Genres</dt><dd>{item.genres.join(", ")}</dd></div> : null}
+          {item.director ? <div class="col-span-2 sm:col-span-3"><dt class="text-[var(--faint)]">Director</dt><dd>{item.director}</dd></div> : null}
+          {item.cast?.length ? <div class="col-span-2 sm:col-span-3"><dt class="text-[var(--faint)]">Cast</dt><dd>{item.cast.slice(0, 16).join(", ")}</dd></div> : null}
+          <div><dt class="text-[var(--faint)]">IMDb id</dt><dd>{item.imdbId}</dd></div>
         </dl>
       </section>
 
-      {/* Seasons */}
+      {/* Videos / episodes */}
       {item.kind === "series" && seasons.length > 0 && (
         <section class="card mb-4">
           <h2 class="font-semibold mb-2">Episodes</h2>
           <div class="flex gap-2 flex-wrap mb-3">
             {seasons.map((sn: any) => (
-              <button key={sn.season} class={"btn btn-small " + (sn.season === season ? "btn-primary" : "btn-ghost")} onClick={() => { setSeason(sn.season); setShowAllEps(false); }}>S{sn.season}</button>
+              <button key={sn.season} class={"btn btn-small " + (sn.season === season ? "btn-primary" : "btn-secondary")} onClick={() => { setSeason(sn.season); setShowAllEps(false); }}>Season {sn.season}</button>
             ))}
           </div>
           <div class="flex flex-col gap-2">
             {visibleEps.map((ep: any, i: number) => (
               <div key={i} class="flex items-center gap-3 p-2 rounded-[var(--radius-sm)] hover:bg-[var(--panel-2)]">
-                {ep.image && <img src={ep.image} alt="" class="w-24 h-14 object-cover rounded" loading="lazy" />}
+                {ep.image && <img src={ep.image} alt="" class="w-28 h-16 object-cover rounded-[6px]" loading="lazy" />}
                 <div class="flex-1 min-w-0">
                   <div class="font-semibold text-sm truncate">S{ep.season}E{ep.episode} · {ep.name}</div>
-                  <div class="text-xs text-[var(--muted)]">{ep.airdate || ""}{ep.runtimeMinutes ? " · " + ep.runtimeMinutes + " min" : ""}{ep.rating ? " · ★ " + ep.rating : ""}</div>
+                  <div class="text-xs text-[var(--faint)]">{ep.airdate || ""}{ep.runtimeMinutes ? " · " + ep.runtimeMinutes + " min" : ""}{ep.rating ? " · ★ " + ep.rating : ""}</div>
                   {ep.summary && <div class="text-xs text-[var(--muted)] line-clamp-2 mt-1">{ep.summary}</div>}
                 </div>
-                <button class="btn btn-small btn-ghost" onClick={() => route("/search?q=" + encodeURIComponent(title + " s" + String(ep.season).padStart(2, "0") + "e" + String(ep.episode).padStart(2, "0")))}>Find</button>
+                <button class="btn btn-small btn-secondary" onClick={() => route("/search?q=" + encodeURIComponent(title + " s" + String(ep.season).padStart(2, "0") + "e" + String(ep.episode).padStart(2, "0")))}>Find</button>
               </div>
             ))}
           </div>
           {eps.length > 24 && !showAllEps && (
-            <button class="btn btn-ghost btn-small mt-2" onClick={() => setShowAllEps(true)}>Show all {eps.length} episodes</button>
+            <button class="btn btn-secondary btn-small mt-2" onClick={() => setShowAllEps(true)}>Show all {eps.length} episodes</button>
           )}
         </section>
       )}

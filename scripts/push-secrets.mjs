@@ -52,6 +52,7 @@ const OPTIONAL = [
   "GITHUB_CLIENT_SECRET",
   "GHA_TOKEN",
   "TMDB_API_READ_ACCESS_TOKEN", // v49 — primary metadata provider (Bearer token)
+  "TMDB_API_KEY", // v49 — primary metadata provider (v3 API key, alternative to read access token)
   "OMDB_API_KEY",
   "ADMIN_EMAIL", // library owner who may connect Google Drive (default: first user to sign in)
   "ALLOW_SIGNUP", // "true" opens username/password sign-up until the admin picks a mode in the dashboard
